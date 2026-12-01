@@ -4691,45 +4691,12 @@ function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
     store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory' };
-  // Startseite: worauf die Prüfung schaut (Zahlen, Stand) und was zuletzt neu ins Board kam. Fehler bleiben still.
-  ctx.stand = block_(function () { return knowledgeStand_(req.c); })[0];
-  ctx.recent = block_(function () { return recentIssues_(req.c, RECENT_ROWS_); })[0] || [];
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
 
-var RECENT_ROWS_ = 6;
 var PREVIEW_MIN_CHARS_ = 20;
 var PREVIEW_ROWS_ = 4;
-
-/** Wie viele Tickets und Seiten durchsucht werden und von wann der letzte Abgleich ist. null = unbekannt. */
-function knowledgeStand_(c) {
-  var last = function (runs) {
-    var t = runs.filter(Boolean).map(function (x) { return new Date(x).getTime(); }).filter(isFinite);
-    return t.length ? new Date(Math.max.apply(null, t)).toISOString() : '';
-  };
-  if (c.store) {
-    var m = c.store.meta(), st = m.state || {};
-    return { jira: Object.keys(m.docs.jira || {}).length, confluence: Object.keys(m.docs.confluence || {}).length,
-      at: last([st.jira && st.jira.last_run, st.confluence && st.confluence.last_run]) };
-  }
-  if (c.bq) {
-    var rows = syncStatus_(c.bq), by = {};
-    rows.forEach(function (r) { by[r.source] = r.rows; });
-    return { jira: by.jira === undefined ? null : by.jira, confluence: by.confluence === undefined ? null : by.confluence,
-      at: last(rows.map(function (r) { return r.last_run; })) };
-  }
-  // Ohne eigenen Speicher: Jira kommt aus dem Cache; Confluence nur zählen, wenn es nichts kostet (Beispieldaten).
-  return { jira: c.jira.searchIssues().length, confluence: c.settings.dataSource === 'mock' ? c.confluence.pages().length : null, at: '' };
-}
-
-/** Die neuesten Tickets im Board (nach Anlagedatum). */
-function recentIssues_(c, n) {
-  var list = c.jira.dashboardIssues().filter(function (i) { return i.created; });
-  return sortBy(list, function (i) { return [-new Date(i.created).getTime(), i.key]; }).slice(0, n).map(function (i) {
-    return { key: i.key, title: i.summary, url: i.url, status: i.status, created: new Date(i.created).toISOString() };
-  });
-}
 
 /** Vorschau beim Tippen: nur die Suche (ohne Reranker und Sprachmodell), die ähnlichsten Tickets und Seiten. */
 function matchPreview_(req) {

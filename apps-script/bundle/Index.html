@@ -128,10 +128,10 @@ a { color: var(--accent-ink); text-underline-offset: 3px; }
 .stage.is-empty .scroll { flex: none; overflow: visible; }
 .stage.is-empty { overflow-y: auto; }
 .stage.is-empty .col { padding-bottom: 32px; }
-.hero { padding: 72px 0 4px; }
-.hero h1 { font-size: clamp(36px, 3.6vw, 48px); line-height: 1.05; letter-spacing: -.035em; font-weight: 650; }
-.hero .stand { margin-top: 12px; font-size: 16px; color: var(--ink-3); }
-.hero .stand .num { color: var(--ink); font-weight: 600; }
+.stage.is-empty { justify-content: center; padding-bottom: 14vh; }
+.stage.is-empty .col { max-width: calc(720px + 64px); }
+.hero { padding: 0 0 4px; text-align: center; }
+.hero h1 { font-size: clamp(30px, 2.6vw, 36px); line-height: 1.1; letter-spacing: -.03em; font-weight: 600; }
 .dock { flex: none; padding: 0 0 16px; }
 .stage:not(.is-empty) .dock { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; padding: 12px 0 8px; box-shadow: inset 0 1px 0 var(--line); }
 .stage:not(.is-empty) .scroll { padding-bottom: calc(var(--dock-h, 184px) + 16px); }
@@ -157,16 +157,12 @@ a { color: var(--accent-ink); text-underline-offset: 3px; }
 .dock-note { padding: 0 8px; font-size: 14px; }
 .dock-note:has(.err) { padding-top: 8px; }
 .dock-note .err { color: var(--dup); font-weight: 500; }
-.try { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; margin-top: 20px; padding: 0 8px; font-size: 14px; }
-.try > span { color: var(--ink-3); }
-.try button { min-height: 32px; color: var(--ink-2); font-weight: 500; text-align: left; text-decoration: underline 1px transparent; text-underline-offset: 4px; transition: color .15s, text-decoration-color .15s; }
-.try button:hover { color: var(--ink); text-decoration-color: currentColor; }
 .thread { padding: 8px 0 32px; display: flex; flex-direction: column; gap: 32px; }
 .turn { display: flex; flex-direction: column; gap: 16px; }
 .q { align-self: flex-end; max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .q-bubble { padding: 12px 16px; border-radius: 16px 16px 4px 16px; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .q-meta { display: flex; gap: 8px; font-size: 14px; color: var(--ink-3); }
-.a { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 20px; border-radius: var(--r-xl); background: var(--panel); box-shadow: var(--shadow-1); }
+.a { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 4px 0 0; }
 .think { display: flex; align-items: center; gap: 12px; color: var(--ink-2); min-height: 28px; }
 .think .orb { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-ink); animation: orb 1.2s ease-in-out infinite; }
 @keyframes orb { 0%, 100% { transform: scale(.6); opacity: .5; } 50% { transform: scale(1); opacity: 1; } }
@@ -300,7 +296,9 @@ button.pt-ref:hover, a.pt-ref:hover { text-decoration-color: currentColor; }
 .insp-body h3 { font-size: 14px; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; }
 .insp-foot { flex: none; display: flex; gap: 8px; padding: 12px 24px 16px; background: var(--bg); box-shadow: inset 0 1px 0 var(--line); }
 .insp-foot .btn { flex: 1; height: 48px; font-size: 16px; }
-.insp .sec h3 { display: none; }
+.insp .sec h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.insp .two { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.insp-body > .sec + .sec, .insp-body > .two + .sec, .insp-body > .sec + .two { padding-top: 16px; box-shadow: inset 0 1px 0 var(--line); }
 .insp .hits { gap: 12px; border-radius: 0; box-shadow: none; overflow: visible; }
 .insp .hit, .insp .hit + .hit { border-radius: var(--r-l); box-shadow: var(--shadow-1); transition: box-shadow .15s; }
 .insp .hit:hover, .insp .hit.is-lit { background: var(--panel); box-shadow: var(--shadow-2); }
@@ -785,11 +783,10 @@ flip: flip, morph: morph, pill: pill, count: count, swap: swap, words: words
 var TEXT = {
 de: {
 skip: 'Zum Inhalt', nav: 'Bereiche', match: 'Abgleich', data: 'Daten', fresh: 'Neue Anfrage', history: 'Verlauf',
-ctx_title: 'Kontext und Ergebnisse', tab_sources: 'Quellen ({n})', tab_draft: 'Entwurf', back: 'Zurück zu den Quellen', n_sources: ['1 Quelle zeigen', '{n} Quellen zeigen'], ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
+ctx_title: 'Überschneidungen', tab_sources: 'Überschneidungen ({n})', tab_draft: 'Entwurf', back: 'Zurück zu den Quellen', n_sources: ['1 Quelle zeigen', '{n} Quellen zeigen'], ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
 history_empty: 'Deine Anfragen erscheinen hier. Sie bleiben in diesem Browser.', lang: 'Sprache', theme_dark: 'Dunkle Ansicht einschalten', theme_light: 'Helle Ansicht einschalten',
 side_close: 'Seitenleiste einklappen', side_open: 'Seitenleiste ausklappen',
-hero: 'Gibt es das schon?', stand: 'Prüft gegen {j}\u00a0Jira-Tickets und {c}\u00a0Confluence-Seiten.', stand_jira: 'Prüft gegen {j}\u00a0Jira-Tickets.', try: 'Zum Beispiel',
-recent_title: 'Neu im Board', recent_empty: 'Sobald Tickets geladen sind, stehen hier die neuesten.', stand_at: 'Daten von {when}', d_today: 'heute', d_today_at: 'heute, {t}', d_yesterday: 'gestern',
+hero: 'Gibt es das schon?',
 preview_title: 'Ähnlich zu deiner Eingabe', preview_none: 'Noch nichts Ähnliches gefunden.', preview_note: 'Erste Treffer beim Tippen. Die genaue Prüfung startet mit Enter.', preview_say: ['1 ähnlicher Eintrag', '{n} ähnliche Einträge'],
 mode: 'Was möchtest du tun?', mode_check: 'Nur prüfen', mode_wish: 'Wunsch an International',
 hint_check: 'Zeigt, ob es das Thema in Jira oder Confluence schon gibt.', hint_wish: 'Zeigt zusätzlich, in welchen Stream der Wunsch gehört, und schreibt den Ticket-Text vor.',
@@ -835,11 +832,10 @@ failed: 'Das hat nicht geklappt', retry: 'Erneut versuchen', loading: 'Wird gela
 },
 en: {
 skip: 'Skip to content', nav: 'Sections', match: 'Check', data: 'Data', fresh: 'New request', history: 'History',
-ctx_title: 'Context and results', tab_sources: 'Sources ({n})', tab_draft: 'Draft', back: 'Back to sources', n_sources: ['Show 1 source', 'Show {n} sources'], ctx_wait: 'Sources appear here as soon as the answer is ready.',
+ctx_title: 'Overlaps', tab_sources: 'Overlaps ({n})', tab_draft: 'Draft', back: 'Back to sources', n_sources: ['Show 1 source', 'Show {n} sources'], ctx_wait: 'Sources appear here as soon as the answer is ready.',
 history_empty: 'Your requests appear here. They stay in this browser.', lang: 'Language', theme_dark: 'Switch to dark view', theme_light: 'Switch to light view',
 side_close: 'Collapse sidebar', side_open: 'Expand sidebar',
-hero: 'Does this exist already?', stand: 'Checks against {j}\u00a0Jira tickets and {c}\u00a0Confluence pages.', stand_jira: 'Checks against {j}\u00a0Jira tickets.', try: 'For example',
-recent_title: 'New on the board', recent_empty: 'The newest tickets appear here once they are loaded.', stand_at: 'Data from {when}', d_today: 'today', d_today_at: 'today, {t}', d_yesterday: 'yesterday',
+hero: 'Does this exist already?',
 preview_title: 'Similar to your text', preview_none: 'Nothing similar found yet.', preview_note: 'First matches while you type. Press Enter for the full check.', preview_say: ['1 similar entry', '{n} similar entries'],
 mode: 'What would you like to do?', mode_check: 'Check only', mode_wish: 'Request to International',
 hint_check: 'Shows whether the topic already exists in Jira or Confluence.', hint_wish: 'Also shows which stream the request belongs to and drafts the ticket text.',
@@ -1015,7 +1011,7 @@ var top = hits[topIdx];
 var vars = top ? { c: cite(turn, topIdx), id: esc(top.id), title: esc(top.title), n: num(top.score) } : null;
 var p = level === 'new' ? t('p_new') + (top ? ' ' + t('p_new_rel', vars) : '') : (top ? t('p_' + level, vars) : '');
 var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]].filter(function (x) { return x[1] > 0; }).map(function (x) { return plural(x[0], x[1]); });
-if (parts.length > 1) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
+if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
 var out = '<p class="prose">' + p + '</p>';
 if (r.modus === 'wunsch' && r.streams && r.streams.length) {
 out += '<p class="prose">' + t('p_stream', { name: esc(r.streams[0].name), n: num(r.streams[0].share) }) +
@@ -1024,6 +1020,7 @@ out += '<p class="prose">' + t('p_stream', { name: esc(r.streams[0].name), n: nu
 var url = top && level !== 'new' ? safeUrl(top.url) : '';
 var next = url ? '<a class="btn btn-primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + esc(t('open_in', { s: srcName(top.source) }) + ': ' + top.id) + '</span></a>' : '';
 if (level === 'new' && r.modus !== 'wunsch') next = '<button type="button" class="btn btn-primary" data-as-wish="' + turn.id + '">' + icon('draft') + '<span>' + t('as_wish') + '</span></button>';
+if (r.modus === 'wunsch' && r.draft && wide()) next += '<button type="button" class="btn' + (next ? '' : ' btn-primary') + '" data-turn="' + turn.id + '" data-draft>' + icon('draft') + '<span>' + t('draft_open') + '</span></button>';
 var pc = ptCounts(r), head = t('v_' + level);
 if (pc && pc.known && pc.fresh) head = pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
 else if (pc && pc.known && !pc.fresh) head = t('v_all_known', { n: num(pc.total) });
@@ -1096,6 +1093,13 @@ return '<li class="bar-row"><span class="bar-name">' + esc(s.name || s.id) + (s.
 '<span class="bar-val num">' + num(s.share) + ' %</span><div class="bar"><span style="--v:' + Math.max(0, Math.min(100, +s.share || 0)) + '"></span></div></li>';
 }).join('') + '</ul>';
 }
+function streamHtml(turn) {
+var r = turn.result;
+var streams = r.streams && r.streams.length ? barRows(r.streams.slice(0, 4)) : '<p class="fine">' + t('stream_none') + '</p>';
+var epics = r.epics && r.epics.length ? '<section class="sec"><div class="sec-head"><h3>' + icon('layers') + t('epic') + '</h3></div>' + barRows(r.epics.slice(0, 3)) + '</section>' : '';
+return '<div class="two"><section class="sec"><div class="sec-head"><h3>' + icon('route') + t('stream') + '</h3>' +
+(r.stream_basis && r.stream_basis !== 'none' ? '<span class="fine">' + t(r.stream_basis === 'tickets' ? 'stream_tickets' : 'stream_profile') + '</span>' : '') + '</div>' + streams + '</section>' + epics + '</div>';
+}
 function wishHtml(turn) {
 var r = turn.result, d = r.draft, g = r.guide, out = '';
 var open = S.insp && S.insp.turn === turn.id && S.insp.kind === 'draft';
@@ -1135,8 +1139,8 @@ return '<div class="note is-error" role="alert">' + icon('alert') + '<div><p><b>
 }
 var r = turn.result, n = (r.hits || []).length;
 var notes = [turn.error, (r.search || {}).note].filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
-var sources = wide() ? (n ? '<div class="src-btn"><button type="button" class="btn" data-focus="' + turn.id + '">' + icon('layers') + '<span>' + plural('n_sources', n) + '</span></button></div>' : '') : hitsSec(turn);
-return proseHtml(turn) + pointsHtml(turn) + notes + sources + (r.modus === 'wunsch' ? wishHtml(turn) : '');
+if (wide()) return proseHtml(turn) + notes;
+return proseHtml(turn) + pointsHtml(turn) + notes + hitsSec(turn) + (r.modus === 'wunsch' ? wishHtml(turn) : '');
 }
 function hitsSec(turn) {
 var s = turn.result.search || {};
@@ -1152,32 +1156,13 @@ var meta = [t(f.modus === 'wunsch' ? 'mode_wish' : 'mode_check')].concat(f.modus
 return '<article class="turn" id="turn-' + turn.id + '"><div class="q"><p class="q-bubble">' + esc(f.text) + '</p><p class="q-meta">' + meta.map(esc).join(' · ') + '</p></div>' +
 '<div class="a' + (turn.state === 'run' ? '' : ' in') + '" id="a-' + turn.id + '">' + answerHtml(turn) + '</div></article>';
 }
-function when(iso, withTime) {
-var d = new Date(iso);
-if (!iso || isNaN(d.getTime())) return '';
-var loc = S.lang === 'en' ? 'en-GB' : 'de-DE', day = new Date(); day.setHours(0, 0, 0, 0);
-if (d >= day) return withTime ? t('d_today_at', { t: d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' }) }) : t('d_today');
-day.setDate(day.getDate() - 1);
-if (d >= day) return t('d_yesterday');
-return d.toLocaleDateString(loc, { day: 'numeric', month: 'short' });
-}
-function standHtml() {
-var st = S.ctx && S.ctx.stand;
-if (!st || st.jira === null || st.jira === undefined) return '';
-var v = { j: '<span class="num">' + num(st.jira) + '</span>', c: '<span class="num">' + num(st.confluence) + '</span>' };
-return '<p class="stand">' + t(st.confluence === null || st.confluence === undefined ? 'stand_jira' : 'stand', v) + '</p>';
-}
 function matchHtml() {
 var empty = !S.turns.length;
-var ex = empty && S.ctx ? (S.ctx.examples || []).slice(0, 3).map(function (e, i) {
-return '<button type="button" data-example="' + i + '" title="' + esc(e.text) + '">' + esc(e.label) + '</button>';
-}).join('') : '';
 var notices = S.ctx ? (S.ctx.notices || []).filter(String).map(function (n) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(n) + '</p></div>'; }).join('') : '';
 return '<div class="stage' + (empty ? ' is-empty' : '') + '" id="stage"><div class="scroll" id="scroll"><div class="col">' +
-(empty ? '<div class="hero"><h1>' + t('hero') + '</h1>' + standHtml() + '</div>' + notices
+(empty ? '<div class="hero"><h1>' + t('hero') + '</h1></div>' + notices
 : '<h1 class="sr-only">' + t('hero') + '</h1><div class="thread" id="thread">' + notices + S.turns.map(turnHtml).join('') + '</div>') +
-'</div></div><div class="dock glass" id="dock"><div class="col">' + composerHtml(empty) +
-(ex ? '<div class="try" role="group" aria-labelledby="try-l"><span id="try-l">' + t('try') + '</span>' + ex + '</div>' : '') + '</div></div></div>';
+'</div></div><div class="dock glass" id="dock"><div class="col">' + composerHtml(empty) + '</div></div></div>';
 }
 function strip(s, cfg) {
 var max = Math.max(s.len.p99, cfg.chars * 1.25, 1), pct = function (v) { return Math.min(100, 100 * v / max).toFixed(2); };
@@ -1258,15 +1243,6 @@ var inner = '<span class="feed-lead">' + lead + '</span><span class="feed-title"
 url = safeUrl(url);
 return '<li>' + (url ? '<a class="feed-row" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + inner + '</a>' : '<span class="feed-row">' + inner + '</span>') + '</li>';
 }
-function recentHtml() {
-var list = (S.ctx && S.ctx.recent) || [], at = S.ctx && S.ctx.stand && S.ctx.stand.at;
-var rows = list.map(function (r) {
-return feedRow('<span class="mono">' + esc(r.key) + '</span>', r.title, '<time datetime="' + esc(r.created) + '">' + when(r.created) + '</time>', r.url);
-}).join('');
-return '<div class="insp-body"><div class="insp-head glass"><h2 id="ctx-title">' + t('recent_title') + '</h2></div>' +
-(rows ? '<ol class="feed" id="feed">' + rows + '</ol>' : '<p class="fine">' + t('recent_empty') + '</p>') +
-(at ? '<p class="fine feed-foot">' + t('stand_at', { when: when(at, true) }) + '</p>' : '') + '</div>';
-}
 function previewHtml() {
 var items = S.preview.items || [];
 var rows = items.map(function (h) {
@@ -1281,11 +1257,11 @@ return '<div class="insp-body"><div class="insp-head glass"><h2 id="ctx-title">'
 function panelHtml() {
 var turn = focusTurn();
 if (!turn) {
-return S.preview ? previewHtml() : recentHtml();
+return S.preview ? previewHtml() : '';
 }
 var body = turn.state === 'run' ? '<div class="think" role="status"><span class="orb" aria-hidden="true"></span><span>' + t('running') + '</span></div><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div>'
-: turn.result ? hitsSec(turn) : '<p class="fine">' + t('ctx_wait') + '</p>';
-return '<div class="insp-body in"><div class="insp-head glass"><h2 id="ctx-title">' + t('ctx_title') + '</h2>' + tabsHtml(turn, false) + '</div>' + body + '</div>';
+: turn.result ? pointsHtml(turn) + (turn.result.modus === 'wunsch' ? streamHtml(turn) : '') + hitsSec(turn) : '<p class="fine">' + t('ctx_wait') + '</p>';
+return '<div class="insp-body in"><div class="insp-head glass"><h2 id="ctx-title" class="sr-only">' + t('ctx_title') + '</h2>' + tabsHtml(turn, false) + '</div>' + body + '</div>';
 }
 function inspHtml() {
 var turn = S.insp && turnById(S.insp.turn);
@@ -1316,7 +1292,10 @@ kv(t('found_by'), [h.by_keyword ? t('by_keyword') : '', h.by_meaning ? t('by_mea
 (h.n_passages > (h.passages || []).length ? '<p class="fine" style="margin-top:8px">' + t('more_spots', { n: h.n_passages - h.passages.length }) + '</p>' : '') + '</div></div>' +
 (url ? '<div class="insp-foot"><a class="btn btn-primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + t('open_in', { s: srcName(h.source) }) + '</span></a></div>' : '');
 }
-function rightHtml() { return inspHtml() || (wide() && S.path === '/abgleich' && !S.fatal ? panelHtml() : ''); }
+function rightHtml() {
+var show = S.turns.length || (S.preview && S.preview.items.length);
+return inspHtml() || (wide() && S.path === '/abgleich' && !S.fatal && show ? panelHtml() : '');
+}
 var app = document.getElementById('app');
 function mainHtml() {
 if (S.fatal) {
@@ -1637,7 +1616,6 @@ M.morph(function () { $('shell').dataset.side = S.side; drawSide(); }, { type: '
 return;
 }
 if (el.hasAttribute('data-new')) { fresh(); return; }
-if (el.hasAttribute('data-example') && S.ctx) { var ex = S.ctx.examples[+el.getAttribute('data-example')]; if (ex) { var ta = $('text'); if (ta) ta.value = ex.text; submit(); } return; }
 if (el.hasAttribute('data-hist')) {
 var r = history()[+el.getAttribute('data-hist')];
 if (!r || S.busy) return;
