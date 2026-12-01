@@ -174,22 +174,24 @@ function audit() {
     await check(page, 'Treffer ' + tag);
     await page.keyboard.press('Escape');
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt den Detailbereich nicht'));
-    // Wunsch: Stream, Entwurf, Vorbilder
-    await page.click('label:has(input[value=wunsch])');
+    // Wunsch: erst prüfen, dann per Knopf in derselben Antwort zum Wunsch machen (Stream, Entwurf, Vorbilder)
     await page.fill('#text', 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben ' + EVIL +
       '. Außerdem soll das Palettenetikett beim Wareneingang gescannt werden. Die offene Restmenge soll beim Lieferanten angefragt werden.');
     await page.click('#composer button[type=submit]');
+    await page.waitForFunction(() => document.querySelectorAll('[data-as-wish]').length && !document.querySelector('.turn:last-child .think'), null, { timeout: 8000 }).catch(() => note('js', ['[data-as-wish]'], tag, 'Knopf „Wunsch“ fehlt'));
+    await page.locator('.turn:last-child .verdict [data-as-wish]').click();
     await page.waitForSelector('[data-draft]', { timeout: 8000 }).catch(() => note('js', ['[data-draft]'], tag, 'Entwurf wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
-    // Was ist wirklich neu? Punkte mit Beleg, neue Punkte markiert
-    const pts = await page.evaluate(() => { const last = [...document.querySelectorAll('.pts')].pop(); return last ? { n: last.querySelectorAll('.pt').length, fresh: last.querySelectorAll('.pt.is-new').length, marks: last.querySelectorAll('.pt-quote mark').length, bar: last.querySelectorAll('.pt-bar').length } : null; });
-    if (!pts || pts.n < 3 || !pts.fresh || !pts.marks) note('js', ['.pts'], tag, 'Punkte fehlen oder ohne Beleg: ' + JSON.stringify(pts));
-    await page.click('[data-draft]');
+    // Breit öffnet sich der Entwurf von selbst, schmal per Klick
+    if (!(await page.$('#insp .rich'))) await page.click('[data-draft]');
     await page.waitForSelector('#insp .rich', { timeout: 8000 }).catch(() => note('js', ['.rich'], tag, 'Entwurf öffnet sich nicht'));
     await page.waitForTimeout(700);
     await check(page, 'Wunsch ' + tag);
     await page.click('#insp [data-insp-close]');
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Schließen-Knopf schließt den Detailbereich nicht'));
+    // Was ist wirklich neu? Punkte mit Beleg, neue Punkte markiert
+    const pts = await page.evaluate(() => { const last = [...document.querySelectorAll('.pts')].pop(); return last ? { n: last.querySelectorAll('.pt').length, fresh: last.querySelectorAll('.pt.is-new').length, marks: last.querySelectorAll('.pt-quote mark').length, bar: last.querySelectorAll('.pt-bar').length } : null; });
+    if (!pts || pts.n < 3 || !pts.fresh || !pts.marks) note('js', ['.pts'], tag, 'Punkte fehlen oder ohne Beleg: ' + JSON.stringify(pts));
     // Beleg eines Punkts öffnet die Quelle
     await page.locator('.pts button.pt-ref').last().click();
     await page.waitForSelector('#insp:not([hidden]) #insp-title', { timeout: 8000 }).catch(() => note('js', ['.pt-ref'], tag, 'Beleg öffnet die Quelle nicht'));
@@ -216,7 +218,7 @@ function audit() {
           const ring = s.outlineStyle !== 'none' || (lab && [...lab.querySelectorAll('span'), lab].some((x) => getComputedStyle(x).outlineStyle !== 'none'));
           return (a.name || a.id || a.className || a.tagName) + (ring ? '' : ' OHNE-RING'); }));
       }
-      for (const need of ['modus', 'text', 'quelle']) if (![...seen].some((x) => x.startsWith(need))) note('a11y', ['tab'], tag, 'mit Tab nicht erreichbar: ' + need);
+      for (const need of ['text', 'quelle']) if (![...seen].some((x) => x.startsWith(need))) note('a11y', ['tab'], tag, 'mit Tab nicht erreichbar: ' + need);
       [...seen].filter((x) => / OHNE-RING$/.test(x)).forEach((x) => note('a11y', ['focus'], tag, 'kein Fokusring: ' + x));
     }
     await ctx.close();

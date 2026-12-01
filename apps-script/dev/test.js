@@ -1251,3 +1251,14 @@ test('Startseite: Treffer beim Tippen (nur lesen, ohne Sprachmodell)', () => {
   const onlyConf = call(rt, 'POST', '/abgleich/vorschau', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden'], quelle: ['confluence'] });
   assert.ok(onlyConf.json.items.every((h) => h.source === 'confluence'), 'Quellenwahl gilt auch für die Vorschau');
 });
+
+test('Prüfen nennt den Stream auch ohne Wunsch; derselbe Text als Wunsch bekommt Entwurf', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.';
+  const check = call(rt, 'POST', '/abgleich', { text: [text] }).ctx.result;
+  assert.strictEqual(check.modus, 'pruefen');
+  assert.ok(check.streams.length >= 1 && !check.draft, 'Prüfen: Stream ja, Entwurf nein');
+  const wish = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'] }).ctx.result;
+  assert.ok(wish.draft && wish.draft.markup.length > 50);
+  assert.strictEqual(wish.streams[0].name, check.streams[0].name, 'Wunsch passt zur Prüfung');
+});
