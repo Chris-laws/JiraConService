@@ -385,6 +385,8 @@ a.feed-row:hover { background: var(--sunken); }
   .act:hover:not(:disabled) { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-ink); }
   .act.is-quiet:hover:not(:disabled) { background: var(--sunken); box-shadow: none; color: var(--ink); }
 }
+/* Abschluss nach dem Verfassen: gleicher Abstand wie eine neue Antwort */
+.done { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 /* Rückfragen vor dem Verfassen */
 .clarify { display: flex; flex-direction: column; gap: 8px; }
 .clarify-q { list-style: decimal; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }

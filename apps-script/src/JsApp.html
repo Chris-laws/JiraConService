@@ -8,7 +8,7 @@
   var TEXT = {
     de: {
       skip: 'Zum Inhalt', nav: 'Bereiche', match: 'Abgleich', data: 'Daten', fresh: 'Neue Anfrage', history: 'Verlauf',
-      ctx_title: 'Überschneidungen', tab_sources: 'Überschneidungen ({n})', tab_draft: 'Entwurf', back: 'Zurück zu den Quellen', n_sources: ['1 Quelle zeigen', '{n} Quellen zeigen'], ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
+      ctx_title: 'Überschneidungen', tab_sources: 'Überschneidungen ({n})', tab_draft: 'Anforderung', back: 'Zurück zu den Quellen', n_sources: ['1 Quelle zeigen', '{n} Quellen zeigen'], ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
       history_empty: 'Deine Anfragen erscheinen hier. Sie bleiben in diesem Browser.', lang: 'Sprache', theme_dark: 'Dunkle Ansicht einschalten', theme_light: 'Helle Ansicht einschalten',
       side_close: 'Seitenleiste einklappen', side_open: 'Seitenleiste ausklappen',
       hero: 'Gibt es das schon?',
@@ -37,7 +37,7 @@
       no_hits_hint: 'Versuch es mit den Fachbegriffen, die in einem Ticket stehen würden.', open_in: 'In {s} öffnen', details: 'Details zu {id}',
       stream: 'Wohin gehört das?', stream_tickets: 'Abgeleitet aus den ähnlichsten Tickets', stream_profile: 'Geschätzt aus den Stream-Beschreibungen',
       stream_none: 'Aus den Daten lässt sich kein Stream ableiten.', like: 'wie {ids}', epic: 'Epic',
-      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Anforderung ansehen', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Anforderung verfassen', req_write: 'Anforderung verfassen', req_new_part: 'Anforderung für das Neue verfassen', req_anyway: 'Trotzdem Anforderung verfassen', for_land: 'für', wish_running: 'Anforderung wird verfasst',
+      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Anforderung ansehen', done_full: 'Die Anforderung ist fertig und vollständig.', done_thanks: 'Danke, mit deinen Angaben ist die Anforderung jetzt vollständig.', done_open: ['Die Anforderung ist fertig. Eine Angabe fehlt noch, sie ist im Text markiert.', 'Die Anforderung ist fertig. {n} Angaben fehlen noch, sie sind im Text markiert.'], done_thanks_open: ['Danke, die Anforderung ist fertig. Eine Angabe fehlt noch, sie ist im Text markiert.', 'Danke, die Anforderung ist fertig. {n} Angaben fehlen noch, sie sind im Text markiert.'], done_only_new: 'Sie enthält nur das, was es noch nicht gibt; Vorhandenes steht unter Abgrenzung.', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Anforderung verfassen', req_write: 'Anforderung verfassen', req_new_part: 'Anforderung für das Neue verfassen', req_anyway: 'Trotzdem Anforderung verfassen', for_land: 'für', wish_running: 'Anforderung wird verfasst',
       see_board: 'Im Country-Board ansehen', see_jira: 'In Jira ansehen', see_conf: 'In Confluence ansehen', placeholder_clarify: 'Antwort auf die Rückfragen …',
       clarify_intro: ['Damit die Anforderung vollständig ist, fehlt noch eine Angabe:', 'Damit die Anforderung vollständig ist, fehlen noch {n} Angaben:'], clarify_skip: 'Ohne diese Angaben verfassen', only_in: 'Nur in {s} gesucht', today: 'Heute', earlier: 'Früher', land: 'Land', match_word: 'Übereinstimmung', copied_toast: 'Ticket-Text kopiert',
       questions: 'Das fehlt noch', guide: 'So schreiben ähnliche Tickets', guide_sections: 'Übliche Abschnitte', chars: '{n} Zeichen',
@@ -58,7 +58,7 @@
     },
     en: {
       skip: 'Skip to content', nav: 'Sections', match: 'Check', data: 'Data', fresh: 'New request', history: 'History',
-      ctx_title: 'Overlaps', tab_sources: 'Overlaps ({n})', tab_draft: 'Draft', back: 'Back to sources', n_sources: ['Show 1 source', 'Show {n} sources'], ctx_wait: 'Sources appear here as soon as the answer is ready.',
+      ctx_title: 'Overlaps', tab_sources: 'Overlaps ({n})', tab_draft: 'Requirement', back: 'Back to sources', n_sources: ['Show 1 source', 'Show {n} sources'], ctx_wait: 'Sources appear here as soon as the answer is ready.',
       history_empty: 'Your requests appear here. They stay in this browser.', lang: 'Language', theme_dark: 'Switch to dark view', theme_light: 'Switch to light view',
       side_close: 'Collapse sidebar', side_open: 'Expand sidebar',
       hero: 'Does this exist already?',
@@ -87,7 +87,7 @@
       no_hits_hint: 'Try the technical terms a ticket would use.', open_in: 'Open in {s}', details: 'Details for {id}',
       stream: 'Where does it belong?', stream_tickets: 'Derived from the most similar tickets', stream_profile: 'Estimated from the stream descriptions',
       stream_none: 'The data does not suggest a stream.', like: 'like {ids}', epic: 'Epic',
-      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View requirement', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Write requirement', req_write: 'Write requirement', req_new_part: 'Write requirement for the new part', req_anyway: 'Write requirement anyway', for_land: 'for', wish_running: 'Writing the requirement',
+      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View requirement', done_full: 'The requirement is ready and complete.', done_thanks: 'Thanks, with your details the requirement is now complete.', done_open: ['The requirement is ready. One detail is still missing and marked in the text.', 'The requirement is ready. {n} details are still missing and marked in the text.'], done_thanks_open: ['Thanks, the requirement is ready. One detail is still missing and marked in the text.', 'Thanks, the requirement is ready. {n} details are still missing and marked in the text.'], done_only_new: 'It only contains what does not exist yet; existing parts are listed under scope.', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Write requirement', req_write: 'Write requirement', req_new_part: 'Write requirement for the new part', req_anyway: 'Write requirement anyway', for_land: 'for', wish_running: 'Writing the requirement',
       see_board: 'View on the country board', see_jira: 'View in Jira', see_conf: 'View in Confluence', placeholder_clarify: 'Answer the questions …',
       clarify_intro: ['One detail is still missing for a complete requirement:', '{n} details are still missing for a complete requirement:'], clarify_skip: 'Write it without these details', only_in: 'Searched in {s} only', today: 'Today', earlier: 'Earlier', land: 'Country', match_word: 'match', copied_toast: 'Ticket text copied',
       questions: 'Still missing', guide: 'How similar tickets are written', guide_sections: 'Common sections', chars: '{n} characters',
@@ -267,7 +267,7 @@
     var next = url ? '<a class="act" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + t(top.source === 'confluence' ? 'see_conf' : board ? 'see_board' : 'see_jira') + icon('out') + '</a>' : '';
     var pcx = ptCounts(r);
     if (r.modus === 'wunsch' && r.draft) {
-      if (wide()) next += '<button type="button" class="act" data-turn="' + turn.id + '" data-draft>' + t('draft_open') + '</button>';
+      // Die fertige Anforderung bekommt unten einen eigenen Abschluss (doneHtml).
     } else if (!turn.clarify) {
       // Gibt es alles schon, steht das Ansehen vorn; sonst das Verfassen, bei Teilen nur für das Neue.
       var key = level === 'duplicate' && !(pcx && pcx.fresh) ? 'req_anyway' : (pcx && pcx.known) || level === 'similar' ? 'req_new_part' : 'req_write';
@@ -278,6 +278,18 @@
     if (pc && pc.known && pc.fresh) head = pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
     else if (pc && pc.known && !pc.fresh) head = t('v_all_known', { n: num(pc.total) });
     return '<div class="verdict"><h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + head + '</h2>' + out + (next ? '<div class="acts">' + next + '</div>' : '') + '</div>';
+  }
+
+  /** Abschluss, sobald die Anforderung geschrieben ist: ein Satz, was drinsteht, dann Ansehen und Kopieren. */
+  function doneHtml(turn) {
+    var r = turn.result, d = r && r.draft;
+    if (!d || r.modus !== 'wunsch' || turn.wishing || (turn.clarify && turn.clarify.state === 'writing')) return '';
+    var open = (d.open_questions || []).length, asked = !!(turn.clarify && turn.clarify.answer);
+    var line = open ? pl(asked ? 'done_thanks_open' : 'done_open', open) : t(asked ? 'done_thanks' : 'done_full');
+    if (d.scope && d.scope.only_new) line += ' ' + t('done_only_new');
+    var see = '<button type="button" class="act" data-turn="' + turn.id + '" data-draft>' + t('draft_open') + '</button>';
+    var copy = '<button type="button" class="act is-quiet" data-copy="' + turn.id + '">' + icon('copy') + '<span>' + t('copy') + '</span></button>';
+    return '<div class="done" id="done-' + turn.id + '"><p class="prose">' + line + '</p><div class="acts">' + (wide() ? see : '') + copy + '</div></div>';
   }
 
   /** Rückfragen, bevor die Anforderung geschrieben wird; die Antwort kommt über das normale Eingabefeld. */
@@ -429,8 +441,8 @@
     }
     var r = turn.result, n = (r.hits || []).length;
     var notes = [turn.error, (r.search || {}).note].filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
-    if (wide()) return proseHtml(turn) + notes + clarifyHtml(turn);
-    return proseHtml(turn) + clarifyHtml(turn) + pointsHtml(turn) + notes + hitsSec(turn) + (r.modus === 'wunsch' ? wishHtml(turn) : streamHtml(turn));
+    if (wide()) return proseHtml(turn) + notes + clarifyHtml(turn) + doneHtml(turn);
+    return proseHtml(turn) + clarifyHtml(turn) + doneHtml(turn) + pointsHtml(turn) + notes + hitsSec(turn) + (r.modus === 'wunsch' ? wishHtml(turn) : streamHtml(turn));
   }
 
   /** Quellenliste mit dem Hinweis, wie gesucht wurde. Steht schmal in der Antwort, breit in der rechten Hälfte. */
