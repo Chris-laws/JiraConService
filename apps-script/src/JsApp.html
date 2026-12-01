@@ -7,17 +7,17 @@
 
   var TEXT = {
     de: {
-      skip: 'Zum Inhalt', nav: 'Bereiche', match: 'Abgleich', data: 'Daten', fresh: 'Neue Anfrage', history: 'Verlauf', examples: 'Beispiele für Anfragen',
-      sub: 'Beschreibe dein Anliegen in eigenen Worten. Ich prüfe, ob es dazu schon ein Ticket oder eine Seite gibt, und zeige dir den nächsten sinnvollen Schritt.',
+      skip: 'Zum Inhalt', nav: 'Bereiche', match: 'Abgleich', data: 'Daten', fresh: 'Neue Anfrage', history: 'Verlauf',
       ctx_title: 'Kontext und Ergebnisse', tab_sources: 'Quellen ({n})', tab_draft: 'Entwurf', back: 'Zurück zu den Quellen', n_sources: ['1 Quelle zeigen', '{n} Quellen zeigen'], ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
-      help_title: 'So hilft dir {app}', help1: 'Vorhandenes finden', help1_text: 'Erkennt, ob es dein Thema in Jira oder Confluence schon gibt.', help2: 'Ähnliches erklären', help2_text: 'Zeigt die ähnlichsten Tickets und Seiten mit den passenden Textstellen.', help3: 'Nächsten Schritt vorschlagen', help3_text: 'Ordnet einen Wunsch dem passenden Stream zu und schreibt den Ticket-Text vor.',
       history_empty: 'Deine Anfragen erscheinen hier. Sie bleiben in diesem Browser.', lang: 'Sprache', theme_dark: 'Dunkle Ansicht einschalten', theme_light: 'Helle Ansicht einschalten',
       side_close: 'Seitenleiste einklappen', side_open: 'Seitenleiste ausklappen',
-      morning: 'Guten Morgen', day: 'Guten Tag', evening: 'Guten Abend', hero: 'Was möchtest du prüfen?',
+      hero: 'Gibt es das schon?', stand: 'Prüft gegen {j}\u00a0Jira-Tickets und {c}\u00a0Confluence-Seiten.', stand_jira: 'Prüft gegen {j}\u00a0Jira-Tickets.', try: 'Zum Beispiel',
+      recent_title: 'Neu im Board', recent_empty: 'Sobald Tickets geladen sind, stehen hier die neuesten.', stand_at: 'Daten von {when}', d_today: 'heute', d_today_at: 'heute, {t}', d_yesterday: 'gestern',
+      preview_title: 'Ähnlich zu deiner Eingabe', preview_none: 'Noch nichts Ähnliches gefunden.', preview_note: 'Erste Treffer beim Tippen. Die genaue Prüfung startet mit Enter.', preview_say: ['1 ähnlicher Eintrag', '{n} ähnliche Einträge'],
       mode: 'Was möchtest du tun?', mode_check: 'Nur prüfen', mode_wish: 'Wunsch an International',
       hint_check: 'Zeigt, ob es das Thema in Jira oder Confluence schon gibt.', hint_wish: 'Zeigt zusätzlich, in welchen Stream der Wunsch gehört, und schreibt den Ticket-Text vor.',
       text_label: 'Dein Anliegen', placeholder: 'Beschreibe dein Anliegen in eigenen Worten …', placeholder_next: 'Nächstes Anliegen prüfen …',
-      sources: 'Quellen', country: 'Land', run: 'Abgleichen', running: 'Abgleich läuft', keys: 'Enter sendet, Umschalt + Enter macht eine neue Zeile',
+      sources: 'Quellen', country: 'Land', run: 'Abgleichen', running: 'Abgleich läuft',
       too_short: 'Bitte beschreibe das Anliegen in einem ganzen Satz.', no_source: 'Bitte mindestens eine Quelle wählen.',
       step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen werden sortiert', step3: 'Die Antwort wird zusammengestellt',
       duplicate: 'Duplikat', similar: 'Sehr ähnlich', related: 'Verwandt', fresh_lvl: 'Neu',
@@ -57,17 +57,17 @@
       failed: 'Das hat nicht geklappt', retry: 'Erneut versuchen', loading: 'Wird geladen'
     },
     en: {
-      skip: 'Skip to content', nav: 'Sections', match: 'Check', data: 'Data', fresh: 'New request', history: 'History', examples: 'Example requests',
-      sub: 'Describe your request in your own words. I check whether a ticket or page already covers it and show you the next sensible step.',
+      skip: 'Skip to content', nav: 'Sections', match: 'Check', data: 'Data', fresh: 'New request', history: 'History',
       ctx_title: 'Context and results', tab_sources: 'Sources ({n})', tab_draft: 'Draft', back: 'Back to sources', n_sources: ['Show 1 source', 'Show {n} sources'], ctx_wait: 'Sources appear here as soon as the answer is ready.',
-      help_title: 'How {app} helps', help1: 'Find what exists', help1_text: 'Detects whether your topic already exists in Jira or Confluence.', help2: 'Explain similar entries', help2_text: 'Shows the most similar tickets and pages with the matching passages.', help3: 'Suggest the next step', help3_text: 'Assigns a request to the matching stream and drafts the ticket text.',
       history_empty: 'Your requests appear here. They stay in this browser.', lang: 'Language', theme_dark: 'Switch to dark view', theme_light: 'Switch to light view',
       side_close: 'Collapse sidebar', side_open: 'Expand sidebar',
-      morning: 'Good morning', day: 'Good afternoon', evening: 'Good evening', hero: 'What would you like to check?',
+      hero: 'Does this exist already?', stand: 'Checks against {j}\u00a0Jira tickets and {c}\u00a0Confluence pages.', stand_jira: 'Checks against {j}\u00a0Jira tickets.', try: 'For example',
+      recent_title: 'New on the board', recent_empty: 'The newest tickets appear here once they are loaded.', stand_at: 'Data from {when}', d_today: 'today', d_today_at: 'today, {t}', d_yesterday: 'yesterday',
+      preview_title: 'Similar to your text', preview_none: 'Nothing similar found yet.', preview_note: 'First matches while you type. Press Enter for the full check.', preview_say: ['1 similar entry', '{n} similar entries'],
       mode: 'What would you like to do?', mode_check: 'Check only', mode_wish: 'Request to International',
       hint_check: 'Shows whether the topic already exists in Jira or Confluence.', hint_wish: 'Also shows which stream the request belongs to and drafts the ticket text.',
       text_label: 'Your request', placeholder: 'Describe your request in your own words …', placeholder_next: 'Check the next request …',
-      sources: 'Sources', country: 'Country', run: 'Check', running: 'Checking', keys: 'Enter sends, Shift + Enter adds a line',
+      sources: 'Sources', country: 'Country', run: 'Check', running: 'Checking',
       too_short: 'Please describe the request in a full sentence.', no_source: 'Please choose at least one source.',
       step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passages', step3: 'Putting the answer together',
       duplicate: 'Duplicate', similar: 'Very similar', related: 'Related', fresh_lvl: 'New',
@@ -227,18 +227,18 @@
     var f = S.form, wish = f.modus === 'wunsch';
     var countries = (S.ctx && S.ctx.countries) || [];
     var tog = function (v) {
-      return '<label class="tog"><input type="checkbox" name="quelle" value="' + v + '"' + (f.quellen.indexOf(v) >= 0 ? ' checked' : '') + '><svg class="ic chk" aria-hidden="true" focusable="false"><use href="#i-check"/></svg><svg class="ic src" aria-hidden="true" focusable="false"><use href="#i-' + v + '"/></svg><span>' + srcName(v) + '</span></label>';
+      return '<label><input type="checkbox" name="quelle" value="' + v + '"' + (f.quellen.indexOf(v) >= 0 ? ' checked' : '') + '><span>' + srcName(v) + '</span></label>';
     };
     var radio = function (v, label) { return '<label><input type="radio" name="modus" value="' + v + '"' + (f.modus === v ? ' checked' : '') + '><span>' + label + '</span></label>'; };
     return '<form class="composer" id="composer" novalidate><label class="sr-only" for="text">' + t('text_label') + '</label>' +
-      '<textarea id="text" name="text" rows="1" maxlength="6000" aria-describedby="hint" placeholder="' + t(empty ? 'placeholder' : 'placeholder_next') + '">' + esc(f.text) + '</textarea>' +
+      '<textarea id="text" name="text" rows="1" maxlength="6000" aria-describedby="hint" aria-keyshortcuts="Enter" placeholder="' + t(empty ? 'placeholder' : 'placeholder_next') + '">' + esc(f.text) + '</textarea>' +
       '<div class="composer-bar"><div class="bar-left"><div class="seg" id="mode" role="radiogroup" aria-label="' + t('mode') + '">' + radio('pruefen', t('mode_check')) + radio('wunsch', t('mode_wish')) + '</div>' +
-      '<div class="chips" role="group" aria-label="' + t('sources') + '">' + tog('jira') + tog('confluence') + '</div>' +
+      '<div class="seg multi" role="group" aria-label="' + t('sources') + '">' + tog('jira') + tog('confluence') + '</div>' +
       '<span class="sel has-pre" id="country-box"' + (wish && countries.length ? '' : ' hidden') + '><label class="sel-pre" for="country">' + t('land') + '</label><select id="country" name="country">' +
       countries.map(function (c) { return '<option' + (c === f.country ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' + icon('chevron') + '</span></div>' +
       '<button type="submit" class="send" id="send" aria-label="' + t(S.busy ? 'running' : 'run') + '"' + (S.busy ? ' disabled' : '') + '>' +
       (S.busy ? '<span class="spinner" aria-hidden="true"></span>' : icon('send')) + '</button></div></form>' +
-      '<p class="dock-note"><span id="hint" aria-live="polite">' + t(wish ? 'hint_wish' : 'hint_check') + '</span><span class="keys">' + t('keys') + '</span></p>';
+      '<p class="dock-note"><span id="hint" class="sr-only" aria-live="polite">' + t(wish ? 'hint_wish' : 'hint_check') + '</span></p>';
   }
 
   // ---------- Antwort ----------
@@ -418,21 +418,36 @@
 
   // ---------- Seite Abgleich ----------
 
-  function greeting() {
-    var h = new Date().getHours(), name = S.ctx && S.ctx.me && S.ctx.me.name ? String(S.ctx.me.name).split(' ')[0] : '';
-    return t(h < 11 ? 'morning' : h < 18 ? 'day' : 'evening') + (name ? ', ' + esc(name) : '');
+  /** Datum kurz und menschlich: „heute, 09:15“, „gestern“, „28. Nov.“ */
+  function when(iso, withTime) {
+    var d = new Date(iso);
+    if (!iso || isNaN(d.getTime())) return '';
+    var loc = S.lang === 'en' ? 'en-GB' : 'de-DE', day = new Date(); day.setHours(0, 0, 0, 0);
+    if (d >= day) return withTime ? t('d_today_at', { t: d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' }) }) : t('d_today');
+    day.setDate(day.getDate() - 1);
+    if (d >= day) return t('d_yesterday');
+    return d.toLocaleDateString(loc, { day: 'numeric', month: 'short' });
+  }
+
+  /** Eine Zeile unter der Überschrift: worauf die Prüfung schaut, mit echten Zahlen. */
+  function standHtml() {
+    var st = S.ctx && S.ctx.stand;
+    if (!st || st.jira === null || st.jira === undefined) return '';
+    var v = { j: '<span class="num">' + num(st.jira) + '</span>', c: '<span class="num">' + num(st.confluence) + '</span>' };
+    return '<p class="stand">' + t(st.confluence === null || st.confluence === undefined ? 'stand_jira' : 'stand', v) + '</p>';
   }
 
   function matchHtml() {
     var empty = !S.turns.length;
-    var ex = empty && S.ctx ? '<div class="suggest">' + (S.ctx.examples || []).slice(0, 3).map(function (e, i) {
-      return '<button type="button" data-example="' + i + '"><b>' + esc(e.label) + '</b><span>' + esc(e.text) + '</span></button>';
-    }).join('') + '</div>' : '';
+    var ex = empty && S.ctx ? (S.ctx.examples || []).slice(0, 3).map(function (e, i) {
+      return '<button type="button" data-example="' + i + '" title="' + esc(e.text) + '">' + esc(e.label) + '</button>';
+    }).join('') : '';
     var notices = S.ctx ? (S.ctx.notices || []).filter(String).map(function (n) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(n) + '</p></div>'; }).join('') : '';
     return '<div class="stage' + (empty ? ' is-empty' : '') + '" id="stage"><div class="scroll" id="scroll"><div class="col">' +
-      (empty ? '<div class="hero"><p class="hello">' + greeting() + '</p><h1>' + t('hero') + '</h1><p class="lead">' + t('sub') + '</p></div>' + notices
-        : '<div class="phead"><div><h1>' + t('hero') + '</h1><p>' + t('sub') + '</p></div></div><div class="thread" id="thread">' + notices + S.turns.map(turnHtml).join('') + '</div>') +
-      '</div></div><div class="dock glass" id="dock"><div class="col">' + composerHtml(empty) + (ex ? '<h2 class="cap">' + t('examples') + '</h2>' + ex : '') + '</div></div></div>';
+      (empty ? '<div class="hero"><h1>' + t('hero') + '</h1>' + standHtml() + '</div>' + notices
+        : '<h1 class="sr-only">' + t('hero') + '</h1><div class="thread" id="thread">' + notices + S.turns.map(turnHtml).join('') + '</div>') +
+      '</div></div><div class="dock glass" id="dock"><div class="col">' + composerHtml(empty) +
+      (ex ? '<div class="try" role="group" aria-labelledby="try-l"><span id="try-l">' + t('try') + '</span>' + ex + '</div>' : '') + '</div></div></div>';
   }
 
   // ---------- Seite Daten ----------
@@ -520,13 +535,42 @@
       (r && r.draft ? '<button type="button" class="seg-btn" data-turn="' + turn.id + '" data-draft aria-pressed="' + !!draftOn + '">' + t('tab_draft') + '</button>' : '') + '</div>';
   }
 
+  /** Eine Zeile der rechten Liste: führt zum Ticket oder zur Seite. */
+  function feedRow(lead, title, end, url) {
+    var inner = '<span class="feed-lead">' + lead + '</span><span class="feed-title">' + esc(title) + '</span>' + (end ? '<span class="feed-end">' + end + '</span>' : '');
+    url = safeUrl(url);
+    return '<li>' + (url ? '<a class="feed-row" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + inner + '</a>' : '<span class="feed-row">' + inner + '</span>') + '</li>';
+  }
+
+  /** Ohne Eingabe: was zuletzt neu ins Board kam, dazu der Stand der Daten. */
+  function recentHtml() {
+    var list = (S.ctx && S.ctx.recent) || [], at = S.ctx && S.ctx.stand && S.ctx.stand.at;
+    var rows = list.map(function (r) {
+      return feedRow('<span class="mono">' + esc(r.key) + '</span>', r.title, '<time datetime="' + esc(r.created) + '">' + when(r.created) + '</time>', r.url);
+    }).join('');
+    return '<div class="insp-body"><div class="insp-head glass"><h2 id="ctx-title">' + t('recent_title') + '</h2></div>' +
+      (rows ? '<ol class="feed" id="feed">' + rows + '</ol>' : '<p class="fine">' + t('recent_empty') + '</p>') +
+      (at ? '<p class="fine feed-foot">' + t('stand_at', { when: when(at, true) }) + '</p>' : '') + '</div>';
+  }
+
+  /** Beim Tippen: die ähnlichsten Tickets und Seiten, bevor überhaupt abgeschickt ist. */
+  function previewHtml() {
+    var items = S.preview.items || [];
+    var rows = items.map(function (h) {
+      var lvl = h.level === 'duplicate' || h.level === 'similar' ? h.level : 'related';
+      return feedRow(icon(h.source === 'confluence' ? 'confluence' : 'jira') + '<span class="mono">' + esc(h.id) + '</span>', h.title,
+        '<span class="dot lvl-' + lvl + '" aria-hidden="true"></span>' + t(lvl), h.url);
+    }).join('');
+    return '<div class="insp-body"><div class="insp-head glass"><h2 id="ctx-title">' + t('preview_title') + '</h2></div>' +
+      (rows ? '<ol class="feed" id="feed">' + rows + '</ol>' : '<p class="fine">' + t('preview_none') + '</p>') +
+      '<p class="fine feed-foot">' + t('preview_note') + '</p></div>';
+  }
+
   /** Rechte Hälfte im breiten Fenster, solange kein Treffer und kein Entwurf geöffnet ist. */
   function panelHtml() {
     var turn = focusTurn();
     if (!turn) {
-      var card = function (ic, k) { return '<li class="help-card"><span class="tile">' + icon(ic) + '</span><h3>' + t(k) + '</h3><p>' + t(k + '_text') + '</p></li>'; };
-      return '<div class="insp-body"><div class="insp-head glass"><h2 id="ctx-title">' + t('help_title', { app: esc(window.APP_NAME || '') }) + '</h2></div>' +
-        '<ul class="help">' + card('check', 'help1') + card('layers', 'help2') + card('arrow', 'help3') + '</ul></div>';
+      return S.preview ? previewHtml() : recentHtml();
     }
     var body = turn.state === 'run' ? '<div class="think" role="status"><span class="orb" aria-hidden="true"></span><span>' + t('running') + '</span></div><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div>'
       : turn.result ? hitsSec(turn) : '<p class="fine">' + t('ctx_wait') + '</p>';
@@ -644,7 +688,7 @@
   function hint(text, isError) {
     var h = $('hint');
     if (!h) return;
-    h.textContent = text; h.className = isError ? 'err' : '';
+    h.textContent = text; h.className = isError ? 'err' : 'sr-only';
     var ta = $('text'); if (ta) { if (isError) ta.setAttribute('aria-invalid', 'true'); else ta.removeAttribute('aria-invalid'); }
   }
 
@@ -726,7 +770,7 @@
     var first = !S.turns.length || !$('thread');
     S.form.text = '';
     S.busy = true;
-    S.focus = turn.id; S.insp = null;
+    S.focus = turn.id; S.insp = null; S.preview = null; previewSeq++;
     if (first) {
       M.morph(function () { S.turns.push(turn); drawMain(); }, { type: 'dock' }).then(function () { var ta = $('text'); if (ta) ta.focus(); });
     } else {
@@ -744,7 +788,7 @@
 
   function fresh() {
     if (S.busy) return;
-    var go = function () { S.turns = []; S.insp = null; S.focus = 0; S.form.text = ''; S.path = '/abgleich'; drawAll(); };
+    var go = function () { S.turns = []; S.insp = null; S.preview = null; previewSeq++; S.focus = 0; S.form.text = ''; S.path = '/abgleich'; drawAll(); };
     if (location.hash.replace(/^#/, '') === '/daten') { S.turns = []; S.insp = null; location.hash = '#/abgleich'; return; }
     M.morph(go, { type: 'dock' }).then(function () { var ta = $('text'); if (ta) ta.focus(); });
   }
@@ -847,7 +891,37 @@
     if (e.target.id === 'text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); return; }
   });
   if (document.addEventListener) document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.insp) { e.preventDefault(); closeInsp(true); } });
-  app.addEventListener('input', function (e) { if (e.target.id === 'text') { dockFit(); var h = $('hint'); if (h && h.className === 'err') hint(t(S.form.modus === 'wunsch' ? 'hint_wish' : 'hint_check')); } });
+  app.addEventListener('input', function (e) { if (e.target.id === 'text') { dockFit(); var h = $('hint'); if (h && h.className === 'err') hint(t(S.form.modus === 'wunsch' ? 'hint_wish' : 'hint_check')); schedulePreview(); } });
+
+  // ---------- Vorschau beim Tippen ----------
+
+  /** Nach einer kurzen Tipppause sucht der Server die ähnlichsten Einträge; die rechte Hälfte zeigt sie. Nur vor der ersten Anfrage. */
+  var PREVIEW_MIN = 20, PREVIEW_WAIT = 700, previewTimer = null, previewSeq = 0;
+  function schedulePreview() {
+    if (previewTimer) clearTimeout(previewTimer);
+    var ta = $('text'), text = ta ? ta.value.trim() : '';
+    if (S.turns.length || !wide() || S.insp) return;
+    if (text.length < PREVIEW_MIN) { if (S.preview) { S.preview = null; previewSeq++; swapPanel(); } return; }
+    if (S.preview && S.preview.text === text) return;
+    previewTimer = setTimeout(function () { runPreview(text); }, PREVIEW_WAIT);
+  }
+  function runPreview(text) {
+    var seq = ++previewSeq;
+    readForm();
+    api('POST', '/abgleich/vorschau', { text: text, quelle: S.form.quellen }).then(function (d) {
+      if (seq !== previewSeq || S.turns.length) return;
+      var items = (d.json && d.json.items) || [], had = S.preview ? S.preview.items.length : -1;
+      S.preview = { text: text, items: items };
+      swapPanel();
+      if (had !== items.length) say(items.length ? pl('preview_say', items.length) : t('preview_none'));
+    }).catch(function () { /* Vorschau ist nur eine Hilfe: bei Fehlern bleibt die Liste, wie sie ist */ });
+  }
+  /** Inhalt der rechten Hälfte tauschen, die neue Liste gleitet sanft herein. */
+  function swapPanel() {
+    drawInsp();
+    var f = $('feed');
+    if (f) M.enter(f.children, { y: 4, stagger: 30 });
+  }
   app.addEventListener('change', function (e) {
     if (e.target.name !== 'modus' && e.target.name !== 'quelle' && e.target.name !== 'country') return;
     readForm();

@@ -1239,3 +1239,30 @@ Promise.all(pendingAsync).then(() => {
   console.log(failed ? '\n' + failed + ' Test(s) fehlgeschlagen' : '\nAlle Tests bestanden');
   process.exit(failed ? 1 : 0);
 });
+
+test('Startseite: echte Zahlen, neueste Tickets und Treffer beim Tippen (nur lesen, ohne Sprachmodell)', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const page = call(rt, 'GET', '/abgleich').ctx;
+  assert.ok(page.stand.jira > 0 && page.stand.confluence > 0, JSON.stringify(page.stand));
+  assert.strictEqual(page.recent.length, 6);
+  const times = page.recent.map((r) => Date.parse(r.created));
+  assert.deepStrictEqual(times, times.slice().sort((a, b) => b - a), 'neueste zuerst');
+  assert.ok(page.recent.every((r) => /^[A-Z]+-\d+$/.test(r.key) && r.title && /^https:/.test(r.url)));
+  const short = call(rt, 'POST', '/abgleich/vorschau', { text: ['Wareneingang'] });
+  assert.deepStrictEqual(short.json.items, [], 'unter 20 Zeichen wird nicht gesucht');
+  const prev = call(rt, 'POST', '/abgleich/vorschau', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden'] });
+  assert.ok(prev.json.items.length >= 1 && prev.json.items.length <= 4, JSON.stringify(prev.json));
+  assert.strictEqual(prev.json.items[0].id, 'ADF-1021');
+  assert.ok(prev.json.items.every((h) => ['duplicate', 'similar', 'related'].includes(h.level)));
+  const onlyConf = call(rt, 'POST', '/abgleich/vorschau', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden'], quelle: ['confluence'] });
+  assert.ok(onlyConf.json.items.every((h) => h.source === 'confluence'), 'Quellenwahl gilt auch für die Vorschau');
+});
+
+test('Startseite mit Drive-Speicher: Zahlen und Stand kommen aus dem Speicher', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  const page = call(w.rt, 'GET', '/abgleich').ctx;
+  assert.strictEqual(page.stand.jira, 1);
+  assert.strictEqual(page.stand.confluence, 2);
+  assert.ok(page.stand.at && !isNaN(Date.parse(page.stand.at)), JSON.stringify(page.stand));
+});
