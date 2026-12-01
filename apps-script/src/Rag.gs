@@ -228,7 +228,7 @@ MemoryRetriever.prototype.search = function (text, opts) {
     matched.forEach(function (t) {
       lex += Math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) * tf[t] * 2.2 / (tf[t] + 1.2 * (0.25 + 0.75 * ch.terms.length / avgdl));
     });
-    return { ch: ch, lex: matched.length ? lex : null, cov: qTerms.length ? matched.length / qTerms.length : 0, vec: q ? dot(q, ch.vec) : null };
+    return { ch: ch, lex: matched.length ? lex : null, cov: qTerms.length ? matched.length / qTerms.length : 0, vec: q && ch.vec ? dot(q, ch.vec) : null };
   });
   var rank = function (key) {
     var list = sortBy(scored.filter(function (r) { return r[key] !== null; }), function (r) { return [-r[key], r.ch.chunk_id]; }).slice(0, RAG_POOL_);
@@ -830,7 +830,7 @@ function edaReport_(c) {
     return sortBy(groups.filter(function (g) { return g.kind === kind; }), function (g) { return [-g.n, g.name]; }).slice(0, 12)
       .map(function (g) { return { name: g.name, n: g.n }; });
   };
-  return { mode: c.bq ? 'bigquery' : 'memory', config: cfg, sources: sources, advice: advice, chunks: chunkState,
+  return { mode: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory', config: cfg, sources: sources, advice: advice, chunks: chunkState,
     groups: { stream: by('stream'), status: by('status'), space: by('space') },
     embeddings: c.settings.embeddings, reranker: c.settings.reranker || 'auto' };
 }

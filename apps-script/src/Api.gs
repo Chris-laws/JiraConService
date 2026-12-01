@@ -187,7 +187,7 @@ var MATCH_MIN_CHARS_ = 12;
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.bq ? 'bigquery' : 'memory' };
+    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory' };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
@@ -207,7 +207,7 @@ function matchRun_(req) {
 function dataPage_(req) {
   var c = req.c;
   var cache = CacheService.getScriptCache();
-  var key = 'eda:' + (c.bq ? 'bq' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
+  var key = 'eda:' + (c.bq ? 'bq' : c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
   var report = null, error = null;
   if (last_(req.params, 'neu') !== '1') {
     try { report = JSON.parse(cache.get(key) || 'null'); } catch (e) { report = null; }
@@ -218,12 +218,12 @@ function dataPage_(req) {
     if (report) { report.at = nowLocal(); try { cache.put(key, JSON.stringify(report), 1800); } catch (e) { /* zu groß: ohne Cache */ } }
   }
   var sync = [];
-  if (c.bq) {
-    var st = block_(function () { return syncStatus_(c.bq); });
+  if (c.bq || c.store) {
+    var st = block_(function () { return c.bq ? syncStatus_(c.bq) : storeSyncStatus_(c.store); });
     sync = (st[0] || []).map(function (x) { return { source: x.source, ok: x.ok, at: x.last_run ? formatLocal_(x.last_run) : '', note: x.note, rows: x.rows }; });
     if (st[1] && !error) error = st[1];
   }
-  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, store: c.bq ? 'bigquery' : 'memory' });
+  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
 }
 
 function dashboardPage_(req) {

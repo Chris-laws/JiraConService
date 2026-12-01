@@ -333,28 +333,46 @@ function stripHtml(value) {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function ConfluenceRest(s) { this.s = s; this.limit = 100; }
-ConfluenceRest.prototype.pages = function () {
-  var base = requireUrl_(this.s.confluenceUrl, 'CONFLUENCE_URL');
-  var self = this, result = [];
-  this.s.confluenceSpaces.forEach(function (space) {
-    for (var start = 0, n = 0; n < 50; n++, start += self.limit) {
-      var data = requestJson('GET', base + '/rest/api/content', {
-        headers: confluenceHeaders_(self.s),
-        params: { spaceKey: space, type: 'page', start: start, limit: self.limit, expand: 'body.storage' }
-      });
-      var rows;
-      try {
-        rows = data.results;
-        rows.forEach(function (r) {
-          result.push({ id: String(r.id), title: r.title, body: htmlToText_(r.body.storage.value).slice(0, RAG_PAGE_CHARS_), space: space, url: base + r._links.webui });
-        });
-      } catch (exc) {
-        throw new SourceUnavailable('Confluence-Antwort unerwartet: ' + exc.message);
-      }
-      // Weiter nur, solange Confluence eine nächste Seite anbietet (_links.next).
-      if (rows.length < self.limit || !(data._links && data._links.next)) break;
+function ConfluenceRest(s) { this.s = s; this.limit = 50; }
+/** REST-Wurzel: das API-Portal (CONFLUENCE_API_BASE), sonst Confluence selbst. Links für Menschen zeigen immer auf Confluence. */
+ConfluenceRest.prototype.rest_ = function () {
+  return this.s.confluenceApiBase || requireUrl_(this.s.confluenceUrl, 'CONFLUENCE_URL') + '/rest/api';
+};
+ConfluenceRest.prototype.page_ = function (r, space) {
+  var ui = this.s.confluenceUrl || '';
+  return { id: String(r.id), title: r.title, body: htmlToText_(r.body.storage.value).slice(0, RAG_PAGE_CHARS_), space: space,
+    url: ui && r._links && r._links.webui ? ui + r._links.webui : '', updated: r.version && r.version.when ? parseTime(r.version.when) : null };
+};
+/** Blättert durch eine Liste (nur GET). Weiter nur, solange Confluence eine nächste Seite anbietet (_links.next). */
+ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
+  var self = this, auth = confluenceAuth_(this.s);
+  for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
+    var q = { start: start, limit: self.limit, expand: 'body.storage,version' };
+    Object.keys(params).forEach(function (k) { q[k] = params[k]; });
+    Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
+    var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });
+    var rows;
+    try {
+      rows = data.results;
+      rows.forEach(function (r) { into.push(self.page_(r, space)); });
+    } catch (exc) {
+      throw new SourceUnavailable('Confluence-Antwort unerwartet: ' + exc.message);
     }
+    if (rows.length < self.limit || !(data._links && data._links.next)) break;
+  }
+  return into;
+};
+ConfluenceRest.prototype.pages = function () {
+  var self = this, result = [];
+  this.s.confluenceSpaces.forEach(function (space) { self.paged_('/content', { spaceKey: space, type: 'page' }, space, result); });
+  return result;
+};
+/** Nur Seiten, die seit „since“ geändert wurden (CQL, Tagesgenauigkeit). */
+ConfluenceRest.prototype.changedSince = function (since) {
+  var self = this, result = [], day = new Date(since).toISOString().slice(0, 10).replace(/-/g, '/');
+  this.s.confluenceSpaces.forEach(function (space) {
+    if (!/^[\w-]{1,64}$/.test(space)) throw new ConfigError('CONFLUENCE_SPACES enthält einen ungültigen Bereich: ' + space);
+    self.paged_('/content/search', { cql: 'space = "' + space + '" and type = page and lastmodified >= "' + day + '"' }, space, result);
   });
   return result;
 };
@@ -368,6 +386,21 @@ function confluenceHeaders_(s) {
   var h = bearer_(s.confluencePat);
   if (s.confluenceClientless) h['clientless-mode'] = s.confluenceClientless;
   return h;
+}
+
+/**
+ * Anmeldung samt Schlüssel des API-Portals. CONFLUENCE_API_KEY_HEADER ist ein Header-Name (z. B. apikey) oder die
+ * Variable aus der Fehlermeldung des Portals (request.header.apikey bzw. request.queryparam.apikey).
+ * Liefert {headers, params}.
+ */
+function confluenceAuth_(s) {
+  var out = { headers: confluenceHeaders_(s), params: {} };
+  var name = String(s.confluenceApiKeyHeader || '').trim();
+  if (!s.confluenceApiBase || !name || !s.confluenceApiKey) return out;
+  var q = /^(?:request\.)?queryparams?\.(.+)$/i.exec(name), h = /^(?:request\.)?headers?\.(.+)$/i.exec(name);
+  if (q) out.params[q[1]] = s.confluenceApiKey;
+  else out.headers[h ? h[1] : name] = s.confluenceApiKey;
+  return out;
 }
 
 /**

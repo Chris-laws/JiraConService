@@ -520,7 +520,8 @@ function syncConfluence_(c, bq, st, full, runAt, report) {
  */
 function abgleichEinrichten() {
   var c = buildContainer();
-  if (!c.bq) throw new ConfigError('BQ_DATASET fehlt in den Skripteigenschaften (z. B. reqalign).');
+  if (!c.bq && c.store) return storeEinrichten_(c);
+  if (!c.bq) throw new ConfigError('BQ_DATASET oder STORE_FOLDER_ID fehlt in den Skripteigenschaften.');
   c.bq.ensureSchema();
   ScriptApp.getProjectTriggers().forEach(function (tr) {
     if (tr.getHandlerFunction() === 'abgleich') ScriptApp.deleteTrigger(tr);
@@ -538,7 +539,8 @@ function abgleich() { return runSync_(buildContainer(), false); }
 function abgleichVoll() { return runSync_(buildContainer(), true); }
 
 function runSync_(c, forceFull) {
-  if (!c.bq) throw new ConfigError('BQ_DATASET fehlt in den Skripteigenschaften.');
+  if (!c.bq && c.store) return runStoreSync_(c, forceFull);
+  if (!c.bq) throw new ConfigError('BQ_DATASET oder STORE_FOLDER_ID fehlt in den Skripteigenschaften.');
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) { Logger.log('Abgleich läuft schon, dieser Lauf entfällt.'); return { skipped: true }; }
   var report = { jira: 0, confluence: '-', embedded: 0, notes: [], ok: true, pending: false,

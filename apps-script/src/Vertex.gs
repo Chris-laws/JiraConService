@@ -84,11 +84,12 @@ var EMB_SHARDS_ = 128;
 var EMB_SHARD_MAX_ = 98000; // Zeichen je Fach (Base64, also Bytes), unter der Grenze von 100 KB je Cache-Eintrag
 var EMB_SECONDS_ = 21600;
 
-function VertexEmbedder(project, location, model) {
+function VertexEmbedder(project, location, model, dims) {
   this.name = 'vertex';
   this.project = project;
   this.location = location;
   this.model = model;
+  this.dims = dims || null; // kürzere Vektoren (outputDimensionality), z. B. für den Drive-Speicher
   this.batch = 50;
   this.parallel = 6;
 }
@@ -107,9 +108,9 @@ function unpackVector_(text) {
 VertexEmbedder.prototype.embed = function (texts) {
   var cache = CacheService.getScriptCache();
   var self = this;
-  var prefix = 'embs:' + this.model.replace(/[^\w.-]/g, '') + ':';
+  var prefix = 'embs:' + this.model.replace(/[^\w.-]/g, '') + (this.dims ? '@' + this.dims : '') + ':';
   var ids = texts.map(function (t) {
-    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, self.model + '\n' + (t || ' '), Utilities.Charset.UTF_8);
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, self.model + (self.dims ? '@' + self.dims : '') + '\n' + (t || ' '), Utilities.Charset.UTF_8);
     return { shard: prefix + (((digest[0] % EMB_SHARDS_) + EMB_SHARDS_) % EMB_SHARDS_), hash: Utilities.base64EncodeWebSafe(digest.slice(1, 13)) };
   });
   var shardKeys = ids.map(function (x) { return x.shard; }).filter(function (k, i, all) { return all.indexOf(k) === i; });
@@ -135,7 +136,9 @@ VertexEmbedder.prototype.embed = function (texts) {
   var request = function (chunk) {
     assertReadOnly_('POST', url);
     return { url: url, method: 'post', headers: vertexHeaders(self.project), contentType: 'application/json', muteHttpExceptions: true,
-      payload: JSON.stringify({ instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }) }) };
+      payload: JSON.stringify(self.dims
+        ? { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }), parameters: { outputDimensionality: self.dims } }
+        : { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }) }) };
   };
   var send = function (group) {
     try {

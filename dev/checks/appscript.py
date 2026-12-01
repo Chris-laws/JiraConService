@@ -111,7 +111,7 @@ SCOPES_ALLOWED = {
     "https://www.googleapis.com/auth/script.external_request",
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/userinfo.email",
-    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive",  # lesen; schreiben nur eigene Speicherdateien (Store.gs)
     "https://www.googleapis.com/auth/script.scriptapp",  # nur für den Zeitauslöser des BigQuery-Abgleichs
 }
 
@@ -122,6 +122,11 @@ def _readonly_files(src) -> list[str]:
         if path.name == "MockData.gs":
             continue
         text = path.read_text(encoding="utf-8")
+        if (
+            re.search(r"\.(createFile|setContent|setTrashed|createFolder|moveTo|addFile|removeFile)\(", text)
+            and path.name != "Store.gs"
+        ):
+            hits.append(f"{path.name}: schreibt in Drive (nur Store.gs mit Speicher-Sperre darf das)")
         if "UrlFetchApp." in text and path.name not in ("Adapters.gs", "Vertex.gs"):
             hits.append(f"{path.name}: UrlFetchApp außerhalb von Adapters.gs/Vertex.gs")
         bad = [m.group(1) for m in re.finditer(r"requestJson(?:All)?\(\s*'(\w+)'", text) if m.group(1) != "GET"]

@@ -1,0 +1,397 @@
+/**
+ * Speicher im Google Drive (Skripteigenschaft STORE_FOLDER_ID): der Vektorspeicher, wenn kein BigQuery da ist.
+ *
+ * Warum: Pro Suche alles live aus Jira und Confluence zu holen und einzubetten dauert zu lange, und Confluence ist
+ * von Google aus nur über das API-Portal erreichbar. Ein Abgleich (Zeitauslöser alle 15 Minuten) holt nur Neues und
+ * Geändertes, zerlegt es in Abschnitte (Rag.gs), bettet sie mit Vertex ein und legt alles als JSON-Dateien in einen
+ * EIGENEN Drive-Ordner. Die Suche lädt diese Dateien und rechnet Stichwörter (BM25) und Vektoren im Speicher, genau
+ * wie MemoryRetriever; pro Suche wird nur die Anfrage eingebettet.
+ *
+ * Dateien im Ordner (nur diese Namen darf die App schreiben, siehe assertStoreFile_):
+ *   reqalign-store.json                 Verzeichnis: je Ticket/Seite Titel, Link, Status, Fingerabdruck; Stand des Abgleichs
+ *   reqalign-chunks-<quelle>-<n>.json   Abschnitte mit Vektor (8 Bit, Base64), nach Ticket/Seite auf Teile verteilt
+ *   reqalign-pending.json               Texte, die noch eingebettet werden müssen (nächster Lauf)
+ *
+ * Größe: Vektoren mit 256 statt 768 Werten (Vertex outputDimensionality) und 8 Bit je Wert. 10.000 Abschnitte
+ * brauchen so rund 15 MB, verteilt auf 12 Dateien. Geschrieben werden je Lauf nur die Teile, die sich ändern.
+ *
+ * Sicherheit: Jira und Confluence bleiben nur lesend (assertReadOnly_). Geschrieben wird nur in die eigenen Dateien
+ * im Ordner STORE_FOLDER_ID, nie in andere Dateien oder Ordner.
+ */
+
+var STORE_DIMS_ = 256;                           // Vektorlänge im Speicher (Vertex kürzt und normiert)
+var STORE_SHARDS_ = { jira: 4, confluence: 8 };  // so viele Teildateien je Quelle
+var STORE_EMBED_PER_RUN_ = 2500;                 // höchstens so viele neue Vektoren je Lauf (6-Minuten-Grenze)
+var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anfangen, Rest im nächsten Lauf
+var STORE_FULL_EVERY_HOURS_ = 20;                // spätestens so oft ein Vollabgleich (entfernt Gelöschtes)
+var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabgleich von Jira
+var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei
+var STORE_FILE_ = /^reqalign-(store|pending|chunks-(jira|confluence)-\d{1,2})\.json$/;
+var STORE_META_ = 'reqalign-store.json';
+var STORE_PENDING_ = 'reqalign-pending.json';
+
+/** Wirft WriteDisabled bei jedem Dateinamen, der nicht zum eigenen Speicher gehört. */
+function assertStoreFile_(name) {
+  if (!STORE_FILE_.test(String(name))) throw new WriteDisabled('Speicher-Sperre: ' + name + ' gehört nicht zum Speicher der App');
+}
+
+function storeShardName_(source, n) { return 'reqalign-chunks-' + source + '-' + n + '.json'; }
+
+/** Fester Teil je Ticket/Seite: dieselbe Kennung landet immer in derselben Datei. */
+function storeShardOf_(source, id) {
+  var h = 0, s = String(id);
+  for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000003;
+  return h % STORE_SHARDS_[source];
+}
+
+// ---------- Dateien ----------
+
+function DriveStore(folderId) {
+  if (!/^[\w-]{10,}$/.test(String(folderId || ''))) throw new ConfigError('STORE_FOLDER_ID fehlt oder ist ungültig (ID aus der Ordner-Adresse in Drive)');
+  this.folderId = folderId;
+  this.files = {};
+  this.data = {};
+  this.dirty = {};
+}
+DriveStore.prototype.folder_ = function () {
+  if (!this.folder) {
+    try { this.folder = DriveApp.getFolderById(this.folderId); } catch (exc) {
+      throw new SourceUnavailable('Speicher-Ordner nicht erreichbar (STORE_FOLDER_ID prüfen): ' + safeFetchMessage_(exc));
+    }
+  }
+  return this.folder;
+};
+DriveStore.prototype.file_ = function (name) {
+  if (!(name in this.files)) {
+    var it = this.folder_().getFilesByName(name);
+    this.files[name] = it.hasNext() ? it.next() : null;
+  }
+  return this.files[name];
+};
+DriveStore.prototype.read_ = function (name) {
+  assertStoreFile_(name);
+  if (!(name in this.data)) {
+    var f = this.file_(name), value = null;
+    if (f) {
+      try { value = JSON.parse(f.getBlob().getDataAsString('UTF-8')); } catch (e) {
+        throw new SourceUnavailable('Speicherdatei ' + name + ' ist nicht lesbar. Im Editor abgleichVoll ausführen.');
+      }
+    }
+    this.data[name] = value;
+  }
+  return this.data[name];
+};
+DriveStore.prototype.write_ = function (name, value) {
+  assertStoreFile_(name);
+  this.data[name] = value;
+  this.dirty[name] = true;
+};
+/** Schreibt alle geänderten Dateien. Erst die Abschnitte, zuletzt das Verzeichnis: bricht etwas ab, fehlt höchstens ein Fingerabdruck. */
+DriveStore.prototype.save = function () {
+  var self = this;
+  var names = Object.keys(this.dirty).sort(function (a, b) { return (a === STORE_META_) - (b === STORE_META_); });
+  names.forEach(function (name) {
+    assertStoreFile_(name);
+    var text = JSON.stringify(self.data[name]);
+    if (text.length > STORE_FILE_MAX_) throw new SourceUnavailable('Speicherdatei ' + name + ' wird zu groß (' + Math.round(text.length / 1e6) + ' MB)');
+    var f = self.file_(name);
+    if (f) f.setContent(text);
+    else self.files[name] = self.folder_().createFile(name, text, 'application/json');
+    delete self.dirty[name];
+  });
+};
+
+DriveStore.prototype.meta = function () {
+  var m = this.read_(STORE_META_);
+  if (!m || !m.docs) {
+    m = { v: 1, state: {}, docs: { jira: {}, confluence: {} } };
+    this.data[STORE_META_] = m;
+  }
+  RAG_SOURCES_.forEach(function (src) { if (!m.docs[src]) m.docs[src] = {}; });
+  return m;
+};
+DriveStore.prototype.touchMeta = function () { this.write_(STORE_META_, this.meta()); };
+
+DriveStore.prototype.pending = function () {
+  var p = this.read_(STORE_PENDING_);
+  if (!p || !p.docs) { p = { v: 1, docs: { jira: {}, confluence: {} } }; this.data[STORE_PENDING_] = p; }
+  RAG_SOURCES_.forEach(function (src) { if (!p.docs[src]) p.docs[src] = {}; });
+  return p;
+};
+DriveStore.prototype.touchPending = function () { this.write_(STORE_PENDING_, this.pending()); };
+
+DriveStore.prototype.shard = function (source, n) {
+  var name = storeShardName_(source, n);
+  var s = this.read_(name);
+  if (!s || !s.docs) { s = { v: 1, docs: {} }; this.data[name] = s; }
+  return s;
+};
+/** Abschnitte eines Tickets/einer Seite ersetzen. rows: [[chunk_no, heading, text, vektor]] */
+DriveStore.prototype.putChunks = function (source, id, rows) {
+  var n = storeShardOf_(source, id);
+  this.shard(source, n).docs[id] = rows;
+  this.write_(storeShardName_(source, n), this.shard(source, n));
+};
+/** Tickets/Seiten ganz entfernen (gelöscht oder verschoben). */
+DriveStore.prototype.drop = function (source, ids) {
+  var self = this, meta = this.meta(), pend = this.pending();
+  ids.forEach(function (id) {
+    var n = storeShardOf_(source, id), sh = self.shard(source, n);
+    if (sh.docs[id]) { delete sh.docs[id]; self.write_(storeShardName_(source, n), sh); }
+    delete meta.docs[source][id];
+    if (pend.docs[source][id]) { delete pend.docs[source][id]; self.touchPending(); }
+  });
+  if (ids.length) this.touchMeta();
+};
+
+// ---------- Suche ----------
+
+/** Wie MemoryRetriever, nur kommen Abschnitte und Vektoren aus dem Drive-Speicher statt live aus Jira/Confluence. */
+function StoreRetriever(c) { MemoryRetriever.call(this, c); }
+StoreRetriever.prototype = Object.create(MemoryRetriever.prototype);
+StoreRetriever.prototype.constructor = StoreRetriever;
+
+StoreRetriever.prototype.build_ = function () {
+  if (this.built) return this.built;
+  var store = this.c.store, meta = store.meta(), docs = [], chunks = [];
+  RAG_SOURCES_.forEach(function (src) {
+    for (var n = 0; n < STORE_SHARDS_[src]; n++) {
+      var sh = store.shard(src, n);
+      Object.keys(sh.docs).forEach(function (id) {
+        var m = meta.docs[src][id];
+        if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
+        var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
+          epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
+        var texts = [];
+        sh.docs[id].forEach(function (row) {
+          var heading = row[1] || '', text = row[2] || '';
+          var embedText = (d.title + (heading ? ' › ' + heading : '') + '\n' + text).trim();
+          texts.push(text);
+          chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
+            embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
+        });
+        d.body = texts.join('\n\n');
+        docs.push(d);
+      });
+    }
+  });
+  // Ohne Vertex (oder wenn Vertex gerade ausfällt) passen die gespeicherten Vektoren nicht zur Anfrage: dann rechnet
+  // der Offline-Embedder alle Vektoren neu (schnell, ohne Netz).
+  if (chunks.length && this.c.embedder.name !== 'vertex') {
+    var vecs = this.c.embedder.embed(chunks.map(function (ch) { return ch.embed_text; }));
+    chunks.forEach(function (ch, i) { ch.vec = vecs[i]; });
+  }
+  var total = chunks.reduce(function (a, ch) { return a + ch.terms.length; }, 0);
+  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1 };
+  return this.built;
+};
+
+/** Confluence-Seiten aus dem Speicher (für Seiten, die ganze Texte brauchen, z. B. die Datenanalyse). */
+function StoreConfluence(store) { this.store = store; }
+StoreConfluence.prototype.pages = function () {
+  var store = this.store, meta = store.meta(), out = [];
+  for (var n = 0; n < STORE_SHARDS_.confluence; n++) {
+    var sh = store.shard('confluence', n);
+    Object.keys(sh.docs).forEach(function (id) {
+      var m = meta.docs.confluence[id];
+      if (!m) return;
+      out.push({ id: id, title: m.t || '', body: sh.docs[id].map(function (r) { return r[2] || ''; }).join('\n\n'), space: m.sp || '', url: m.u || '' });
+    });
+  }
+  return sortBy(out, function (p) { return p.title; });
+};
+
+// ---------- Abgleich ----------
+
+function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? STORE_DIMS_ : 0); }
+
+/** Nur Vertex (die Vektoren müssen zur Suche passen); ohne Vertex wird ohne Vektoren gespeichert. */
+function storeSyncEmbedder_(c) {
+  var s = c.settings;
+  if (s.embeddings !== 'vertex') return null;
+  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, STORE_DIMS_);
+  e.batch = 12; // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
+  return e;
+}
+
+/**
+ * Nimmt Tickets/Seiten auf: Verzeichnis immer aktualisieren (Status, Titel …), neu zerlegen und einbetten nur, was
+ * neu oder geändert ist (Fingerabdruck) oder mit einer anderen Einstellung zerlegt wurde. Was in diesem Lauf nicht
+ * mehr drankommt, wartet in reqalign-pending.json auf den nächsten Lauf.
+ * docs: [{k, title, body, url, status, stream, epic, space, updated}]
+ */
+function storeUpsert_(store, source, docs, s, embedder, report) {
+  var meta = store.meta(), pend = store.pending(), marker = storeMarker_(s), known = meta.docs[source], todo = [], seen = {};
+  docs.forEach(function (d) {
+    var h = textHash_(d.title + '. ' + d.body), e = known[d.k] || {};
+    var fresh = e.h === h && e.m === marker;
+    known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, sr: d.stream || null, ep: d.epic || null,
+      sp: d.space || null, up: d.updated ? new Date(d.updated).toISOString() : null, h: fresh ? h : null, m: fresh ? marker : null };
+    if (!fresh) { todo.push({ k: d.k, title: d.title || '', body: d.body || '', h: h }); seen[d.k] = true; }
+    else if (pend.docs[source][d.k]) { delete pend.docs[source][d.k]; store.touchPending(); }
+  });
+  // Reste aus früheren Läufen
+  Object.keys(pend.docs[source]).forEach(function (k) {
+    if (seen[k]) return;
+    if (known[k] && !known[k].h) todo.push(pend.docs[source][k]);
+    else { delete pend.docs[source][k]; store.touchPending(); } // erledigt oder nicht mehr vorhanden
+  });
+  store.touchMeta();
+  if (!todo.length) return;
+  var done = storeChunks_(store, source, todo, s, embedder, report);
+  todo.forEach(function (d) {
+    if (done[d.k]) { delete pend.docs[source][d.k]; return; }
+    pend.docs[source][d.k] = d;
+    report.pending = true;
+  });
+  store.touchPending();
+}
+
+/** Zerlegen, einbetten, ablegen. Liefert {k: true} für alles, was fertig ist. */
+function storeChunks_(store, source, list, s, embedder, report) {
+  var cfg = chunkConfig_(s), meta = store.meta(), marker = storeMarker_(s), taken = [], texts = [];
+  for (var i = 0; i < list.length; i++) {
+    if (Date.now() > report.deadline) { report.notes.push('Zeit knapp, Rest im nächsten Lauf'); break; }
+    var chunks = chunkDoc_({ source: source, title: list[i].title, body: list[i].body }, cfg);
+    if (embedder && chunks.length > report.embedBudget) break;
+    if (embedder) report.embedBudget -= chunks.length;
+    taken.push({ d: list[i], chunks: chunks });
+    chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, BQ_EMBED_CHARS_)); });
+  }
+  var vecs = null;
+  if (embedder && texts.length) {
+    try {
+      vecs = embedder.embed(texts);
+      report.embedded += texts.length;
+    } catch (exc) {
+      if (!(exc instanceof LlmUnavailable)) throw exc;
+      report.notes.push('Vektoren fehlen (' + exc.message + '), nächster Lauf versucht es wieder');
+      return {};
+    }
+  }
+  var n = 0, done = {};
+  taken.forEach(function (t) {
+    store.putChunks(source, t.d.k, t.chunks.map(function (ch) {
+      var v = vecs ? packVector_(vecs[n]) : '';
+      n += 1;
+      return [ch.chunk_no, ch.heading || '', ch.text, v];
+    }));
+    if (meta.docs[source][t.d.k]) { meta.docs[source][t.d.k].h = t.d.h; meta.docs[source][t.d.k].m = marker; }
+    done[t.d.k] = true;
+  });
+  store.touchMeta();
+  return done;
+}
+
+/** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
+function storePrune_(store, source, keys) {
+  var keep = {};
+  keys.forEach(function (k) { keep[k] = true; });
+  var gone = Object.keys(store.meta().docs[source]).filter(function (k) { return !keep[k]; });
+  for (var n = 0; n < STORE_SHARDS_[source]; n++) {
+    Object.keys(store.shard(source, n).docs).forEach(function (k) { if (!keep[k] && gone.indexOf(k) < 0) gone.push(k); });
+  }
+  store.drop(source, gone);
+  return gone.length;
+}
+
+function storeSyncJira_(c, store, prev, full, runAt, report) {
+  var reader = new JiraRestReader(c.settings);
+  if (!full && prev.mark) reader.since = Math.ceil((runAt - new Date(prev.mark)) / 60000) + STORE_OVERLAP_MINUTES_;
+  var rows = jiraSyncRows_(reader);
+  storeUpsert_(store, 'jira', rows.map(function (i) {
+    return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status,
+      stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated };
+  }), c.settings, storeSyncEmbedder_(c), report);
+  var gone = full ? storePrune_(store, 'jira', rows.map(function (r) { return r.key; })) : 0;
+  report.jira = rows.length;
+  return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
+    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets' + (gone ? ', ' + gone + ' entfernt' : ''),
+    row_count: Object.keys(store.meta().docs.jira).length };
+}
+
+function storeSyncConfluence_(c, store, prev, full, runAt, report) {
+  var s = c.settings, pages, via;
+  if (s.confluenceExportFolderId) {
+    var exp = readConfluenceExport_(s.confluenceExportFolderId, s.confluenceUrl);
+    if (!full && prev.mark && exp.updated && exp.updated <= new Date(prev.mark) && prev.ok) { report.confluence = 'unverändert'; return null; }
+    pages = exp.pages; full = true; via = 'aus dem Export';
+  } else {
+    var rest = new ConfluenceRest(s);
+    // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
+    pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+    full = full || !prev.mark;
+    via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
+  }
+  storeUpsert_(store, 'confluence', pages.map(function (p) {
+    return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null };
+  }), s, storeSyncEmbedder_(c), report);
+  var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
+  report.confluence = pages.length;
+  return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
+    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : ''),
+    row_count: Object.keys(store.meta().docs.confluence).length };
+}
+
+/** Ein Abgleich in den Drive-Speicher. Gleicher Bericht wie runSync_ (BigQuery.gs). */
+function runStoreSync_(c, forceFull) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) { Logger.log('Abgleich läuft schon, dieser Lauf entfällt.'); return { skipped: true }; }
+  var report = { jira: 0, confluence: '-', embedded: 0, notes: [], ok: true, pending: false,
+    embedBudget: STORE_EMBED_PER_RUN_, deadline: Date.now() + STORE_RUN_SECONDS_ * 1000 };
+  try {
+    var store = c.store, meta = store.meta(), runAt = new Date();
+    var st = meta.state || (meta.state = {});
+    var jiraPrev = st.jira || {};
+    var full = forceFull || !jiraPrev.last_full || (runAt - new Date(jiraPrev.last_full)) > STORE_FULL_EVERY_HOURS_ * 3600000;
+    var s = c.settings;
+    var sources = [['jira', storeSyncJira_]];
+    if (s.confluenceExportFolderId || s.confluenceApiBase || (s.confluenceUrl && s.confluencePat)) sources.push(['confluence', storeSyncConfluence_]);
+    sources.forEach(function (src) {
+      var prev = st[src[0]] || {}, res;
+      var before = report.notes.length;
+      try {
+        res = src[1](c, store, prev, full, runAt, report);
+      } catch (exc) {
+        if (exc instanceof WriteDisabled || exc instanceof ConfigError) throw exc;
+        report.ok = false;
+        report.notes.push(src[0] + ': ' + safeFetchMessage_(exc));
+        res = { mark: prev.mark, last_run: runAt, last_full: prev.last_full, ok: false, note: safeFetchMessage_(exc), row_count: prev.row_count };
+      }
+      if (res) {
+        if (report.notes.length > before && res.ok) res.note += ' · ' + report.notes.slice(before).join(' · ');
+        ['mark', 'last_run', 'last_full'].forEach(function (k) { res[k] = res[k] ? new Date(res[k]).toISOString() : null; });
+        st[src[0]] = res;
+      }
+    });
+    store.touchMeta();
+    store.save();
+    if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
+    if (full || report.jira) bumpCacheVersion_('jira');
+    if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
+  } finally {
+    lock.releaseLock();
+  }
+  Logger.log(syncSummary_(report));
+  return report;
+}
+
+/** Von abgleichEinrichten (BigQuery.gs) aufgerufen: Zeitauslöser alle 15 Minuten und ein erster Vollabgleich. */
+function storeEinrichten_(c) {
+  ScriptApp.getProjectTriggers().forEach(function (tr) {
+    if (tr.getHandlerFunction() === 'abgleich') ScriptApp.deleteTrigger(tr);
+  });
+  ScriptApp.newTrigger('abgleich').timeBased().everyMinutes(15).create();
+  var report = runStoreSync_(c, true);
+  Logger.log('Eingerichtet (Speicher im Drive-Ordner). Zeitauslöser alle 15 Minuten. ' + syncSummary_(report));
+  return report;
+}
+
+/** Stand des Abgleichs für die Seite „Daten“. */
+function storeSyncStatus_(store) {
+  var st = store.meta().state || {};
+  return ['jira', 'confluence'].filter(function (k) { return st[k]; }).map(function (k) {
+    var r = st[k];
+    return { source: k, ok: r.ok, last_run: r.last_run ? new Date(r.last_run) : null, note: r.note || '', rows: r.row_count || 0 };
+  });
+}

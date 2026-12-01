@@ -15,6 +15,14 @@ function buildContainer(settings) {
     c.confluence = new CachedConfluence(new BigQueryConfluence(c.bq));
     c.servicenow = new CachedServiceNow(new ServiceNowRest(s));
     c.documents = s.docsFolderId ? new CachedDocuments(new DriveDocuments(s.docsFolderId)) : new EmptyDocuments();
+  } else if (s.dataSource === 'live' && s.storeFolderId) {
+    // Drive-Speicher (Store.gs): die Suche liest den Stand des letzten Abgleichs, die übrigen Seiten Jira live.
+    c.store = new DriveStore(s.storeFolderId);
+    c.jira = new CachedJira(new JiraRestReader(s));
+    c.jiraWriter = new ReadOnlyJiraWriter();
+    c.confluence = new StoreConfluence(c.store);
+    c.servicenow = new CachedServiceNow(new ServiceNowRest(s));
+    c.documents = s.docsFolderId ? new CachedDocuments(new DriveDocuments(s.docsFolderId)) : new EmptyDocuments();
   } else if (s.dataSource === 'live') {
     c.jira = new CachedJira(new JiraRestReader(s));
     c.jiraWriter = new ReadOnlyJiraWriter();
@@ -33,7 +41,7 @@ function buildContainer(settings) {
 
   c.llm = s.vertexProjectId ? new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel, s.llmDailyLimit) : new OfflineLlm();
   c.embedder = s.embeddings === 'vertex'
-    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel), c.notices)
+    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, c.store ? STORE_DIMS_ : null), c.notices)
     : new HashingEmbedder();
 
   var memo = {};
@@ -46,7 +54,7 @@ function buildContainer(settings) {
     return memo.memoryIndex;
   };
   lazy('index', function () { return c.bq && s.embeddings === 'vertex' ? new BigQueryIndex(c, memoryIndex) : memoryIndex(); });
-  lazy('retriever', function () { return c.bq ? new BigQueryRetriever(c) : new MemoryRetriever(c); });
+  lazy('retriever', function () { return c.bq ? new BigQueryRetriever(c) : c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
   lazy('ticketWriter', function () { return new TicketWriter(c.llm); });
   lazy('priorityAdvisor', function () { return new PriorityAdvisor(); });
   lazy('classifier', function () { return new StreamClassifier(c.embedder, c.thresholds); });

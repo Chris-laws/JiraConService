@@ -132,7 +132,19 @@ function createRuntime(options) {
       // options.drive = { ordnerId: [{name, updated, text} | {name, updated, entries}] }
       getFolderById: (id) => {
         if (!options.drive || !options.drive[id]) throw new Error('Drive ist lokal nicht verfügbar');
-        return { getFiles: () => {
+        const mkFile = (f) => {
+          const blobOf = () => { const b = fakeBlob(f.name, f.text || ''); b._entries = f.entries; return b; };
+          return { getName: () => f.name, getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
+            getId: () => 'id-' + f.name, setContent: (text) => { if (text.length > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
+        };
+        return { getFilesByName: (name) => {
+          const list = options.drive[id].filter((f) => f.name === name).map(mkFile);
+          return { hasNext: () => list.length > 0, next: () => list.shift() };
+        }, createFile: (name, text, mime) => {
+          const f = { name, text, mime, updated: new Date(), writes: 1 };
+          options.drive[id].push(f);
+          return mkFile(f);
+        }, getFiles: () => {
           const list = options.drive[id].slice();
           return { hasNext: () => list.length > 0, next: () => {
             const f = list.shift();

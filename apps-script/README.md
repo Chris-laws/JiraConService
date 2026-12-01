@@ -208,7 +208,7 @@ Diese Fassung schreibt nirgends hin. Abgesichert in mehreren Schichten:
    eigenen Datensatz. Keine Skripteigenschaft kann das lockern.
 2. **Kein Code zum Anlegen:** Der frühere Jira-Writer ist entfernt; „Einreichen“ bleibt gesperrt, das Ticket wird
    als Text kopiert und von Hand in Jira eingefügt.
-3. **Berechtigungen:** Drive nur lesend (`drive.readonly`), keine Gmail-, Kalender- oder Tabellen-Rechte.
+3. **Berechtigungen:** Drive lesen; schreiben nur die eigenen Speicherdateien `reqalign-*.json` im Ordner `STORE_FOLDER_ID` (Speicher-Sperre in `Store.gs`, Guard-Check). Keine Gmail-, Kalender- oder Tabellen-Rechte.
 4. **Prüfungen:** Ein Test ruft alle Seiten und Formulare (auch „Einreichen“) gegen nachgebildete Systeme auf und
    zählt jede Methode: nur `GET` an Jira & Co. Der Guard-Check `as-readonly` scheitert, sobald Code mit
    `POST`/`PUT`/`DELETE` an andere Adressen, ein neuer `UrlFetchApp`-Aufruf an der Sperre vorbei oder eine

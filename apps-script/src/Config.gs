@@ -128,6 +128,10 @@ var PROPERTY_DEFAULTS = {
   BQ_PROJECT: '',                      // leer = VERTEX_PROJECT_ID
   BQ_LOCATION: 'EU',
   CONFLUENCE_EXPORT_FOLDER_ID: '',     // optional: Drive-Ordner mit dem Confluence-Export (ZIP, HTML oder Word)
+  CONFLUENCE_API_BASE: '',             // optional: Confluence über das API-Portal, komplette REST-Wurzel (z. B. https://api…/confluence/v1/rest/api)
+  CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
+  CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
+  STORE_FOLDER_ID: '',                 // optional: eigener Drive-Ordner als Vektorspeicher (ohne BigQuery); schaltet den Abgleich ein
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
@@ -242,6 +246,10 @@ function loadSettings(props) {
     bqProject: prop_(props, 'BQ_PROJECT') || project,
     bqLocation: prop_(props, 'BQ_LOCATION') || 'EU',
     confluenceExportFolderId: prop_(props, 'CONFLUENCE_EXPORT_FOLDER_ID'),
+    confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
+    confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
+    confluenceApiKey: prop_(props, 'CONFLUENCE_API_KEY'),
+    storeFolderId: prop_(props, 'STORE_FOLDER_ID'),
     chunkChars: prop_(props, 'CHUNK_CHARS') || '1200',
     chunkOverlap: prop_(props, 'CHUNK_OVERLAP') || '150',
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0

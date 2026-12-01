@@ -1095,6 +1095,135 @@ test('Abgleich im Speicher (Testdaten): Duplikat erkannt, Stream aus den Nachbar
   assert.ok(Array.isArray(rt.sucheTesten()));
 });
 
+// ---------- Drive-Speicher (ohne BigQuery, Confluence über das API-Portal) ----------
+
+const PORTAL = 'https://api.firma.de/confluence/v1/rest/api';
+const STORE = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', CONFLUENCE_SPACES: 'ADINT', CONFLUENCE_API_BASE: PORTAL + '/',
+  CONFLUENCE_API_KEY_HEADER: 'request.header.apikey', CONFLUENCE_API_KEY: 'geheim-k' });
+
+function storeWorld(extra) {
+  const log = [];
+  const systems = fakeSystems(log);
+  const pages = {
+    7: { title: 'Feiertagslogik', html: '<h2>Ziel</h2><p>Feiertage je Land werden im Bestellvorschlag berücksichtigt.</p>' },
+    8: { title: 'Leergut Rücknahme', html: '<p>Pfandflaschen werden an der Kasse zurückgenommen &amp; gezählt.</p>' }
+  };
+  const toRow = (id) => ({ id, title: pages[id].title, body: { storage: { value: pages[id].html } }, version: { when: '2026-11-30T10:00:00.000+01:00' }, _links: { webui: '/pages/' + id } });
+  const fetch = (url, req) => {
+    if (url.startsWith(PORTAL)) {
+      log.push({ url, req });
+      if (url.startsWith(PORTAL + '/content/search')) {
+        const ids = Object.keys(pages).filter((id) => pages[id].changed);
+        return { code: 200, text: JSON.stringify({ results: ids.map(toRow), _links: {} }) };
+      }
+      if (url.startsWith(PORTAL + '/content?')) return { code: 200, text: JSON.stringify({ results: Object.keys(pages).map(toRow), _links: {} }) };
+      return { code: 404, text: '{}' };
+    }
+    return systems(url, req);
+  };
+  const drive = { 'speicher-ordner-1': [] };
+  const rt = createRuntime(Object.assign({ scriptProperties: STORE, fetch, email: 'chris@firma.de', drive }, extra || {}));
+  const file = (name) => drive['speicher-ordner-1'].find((f) => f.name === name);
+  const json = (name) => JSON.parse(file(name).text);
+  const chunksOf = (source) => {
+    const out = {};
+    drive['speicher-ordner-1'].filter((f) => f.name.startsWith('reqalign-chunks-' + source + '-')).forEach((f) => Object.assign(out, JSON.parse(f.text).docs));
+    return out;
+  };
+  return { rt, log, pages, drive, file, json, chunksOf };
+}
+
+test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit kurzen Vektoren in den eigenen Ordner', () => {
+  const w = storeWorld();
+  const report = w.rt.abgleichEinrichten();
+  assert.ok(report.ok, JSON.stringify(report));
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => [t.fn, t.minutes]), [['abgleich', 15]]);
+  const meta = w.json('reqalign-store.json');
+  assert.deepStrictEqual(Object.keys(meta.docs.jira), ['ADF-1']);
+  assert.deepStrictEqual(Object.keys(meta.docs.confluence).sort(), ['7', '8']);
+  assert.ok(meta.docs.confluence['7'].h && /\|256$/.test(meta.docs.confluence['7'].m), JSON.stringify(meta.docs.confluence['7']));
+  assert.strictEqual(meta.docs.confluence['7'].u, 'https://wiki.firma.de/pages/7', 'Links zeigen auf Confluence, nicht aufs Portal');
+  const conf = w.chunksOf('confluence');
+  assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
+  assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|chunks-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
+  const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
+  assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
+  assert.ok(w.log.filter((l) => l.url.indexOf('aiplatform') < 0).every((l) => l.req.method === 'get'), 'Jira und Confluence nur GET');
+  const pred = w.log.find((l) => /:predict$/.test(l.url));
+  assert.strictEqual(JSON.parse(pred.req.payload).parameters.outputDimensionality, 256);
+  assert.ok(!JSON.stringify(w.rt.__logs).includes('geheim-k'), 'Schlüssel nie im Protokoll');
+});
+
+test('Drive-Speicher: Suche liest nur den Speicher (kein Abruf von Jira/Confluence) und findet Confluence-Seiten', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.log.length = 0;
+  const page = call(w.rt, 'GET', '/abgleich').ctx;
+  assert.strictEqual(page.store, 'drive');
+  const ctx = call(w.rt, 'POST', '/abgleich', { text: ['Pfandflaschen sollen an der Kasse zurückgenommen und gezählt werden.'], modus: ['pruefen'], quelle: ['confluence'] }).ctx;
+  assert.ok(!ctx.error, ctx.error);
+  assert.strictEqual(ctx.result.hits[0].id, '8', JSON.stringify(ctx.result.hits.map((h) => h.id)));
+  assert.ok(!w.log.some((l) => l.url.startsWith(PORTAL)), 'Suche fragt das Portal nicht');
+  const daten = call(w.rt, 'GET', '/daten').ctx;
+  assert.strictEqual(daten.store, 'drive');
+  assert.ok(daten.sync.some((x) => x.source === 'confluence' && x.ok), JSON.stringify(daten.sync));
+});
+
+test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet nur sie neu ein', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.log.length = 0;
+  w.pages[8].html = '<p>Pfandflaschen und Kisten werden zurückgenommen.</p>';
+  w.pages[8].changed = true;
+  const report = w.rt.abgleich();
+  assert.ok(report.ok, JSON.stringify(report));
+  const search = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.ok(search.length && search.every((l) => l.url.startsWith(PORTAL + '/content/search')), 'nur die CQL-Suche');
+  assert.ok(/lastmodified/.test(decodeURIComponent(search[0].url)) && /space = "ADINT"/.test(decodeURIComponent(search[0].url).replace(/\+/g, ' ')));
+  assert.strictEqual(report.embedded, w.chunksOf('confluence')['8'].length, 'nur die geänderte Seite');
+  assert.ok(/Kisten/.test(w.chunksOf('confluence')['8'][0][2]));
+  assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
+});
+
+test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich entfernt gelöschte Seiten', () => {
+  const w = storeWorld();
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending, JSON.stringify(first));
+  const pend = w.json('reqalign-pending.json');
+  assert.ok(Object.keys(pend.docs.jira).length + Object.keys(pend.docs.confluence).length >= 1);
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  const second = w.rt.abgleich();
+  assert.ok(!second.pending, JSON.stringify(second));
+  const after = w.json('reqalign-pending.json');
+  assert.strictEqual(Object.keys(after.docs.jira).length + Object.keys(after.docs.confluence).length, 0);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+  delete w.pages[8];
+  w.rt.abgleichVoll();
+  assert.deepStrictEqual(Object.keys(w.json('reqalign-store.json').docs.confluence), ['7']);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')), ['7']);
+});
+
+test('Drive-Speicher: Sperre lässt nur die eigenen Dateinamen zu', () => {
+  const w = storeWorld();
+  const store = new w.rt.DriveStore('speicher-ordner-1');
+  assert.throws(() => store.write_('Wichtige Tabelle.json', {}), /Speicher-Sperre/);
+  assert.throws(() => store.write_('../reqalign-store.json', {}), /Speicher-Sperre/);
+  assert.throws(() => new w.rt.DriveStore('x'), /STORE_FOLDER_ID/);
+});
+
+test('Confluence-Portal: Schlüssel als Query-Parameter und ohne Schlüssel nur PAT', () => {
+  const q = storeWorld({ scriptProperties: Object.assign({}, STORE, { CONFLUENCE_API_KEY_HEADER: 'request.queryparam.apikey' }) });
+  q.rt.abgleichEinrichten();
+  const call1 = q.log.find((l) => l.url.startsWith(PORTAL));
+  assert.ok(/[?&]apikey=geheim-k/.test(call1.url) && !call1.req.headers.apikey);
+  const auth = q.rt.confluenceAuth_({ confluenceApiBase: PORTAL, confluencePat: 'p', confluenceApiKeyHeader: 'x-api-key', confluenceApiKey: '' });
+  assert.deepStrictEqual(Object.keys(auth.params), []);
+  assert.strictEqual(auth.headers.Authorization, 'Bearer p');
+});
+
 Promise.all(pendingAsync).then(() => {
   console.log(failed ? '\n' + failed + ' Test(s) fehlgeschlagen' : '\nAlle Tests bestanden');
   process.exit(failed ? 1 : 0);

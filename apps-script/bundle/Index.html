@@ -829,7 +829,7 @@ questions: 'Das fehlt noch', guide: 'So schreiben ähnliche Tickets', guide_sect
 close: 'Details schließen', status: 'Status', space: 'Bereich', updated: 'Geändert', match_pct: 'Übereinstimmung', found_by: 'Gefunden über', by_keyword: 'Stichwörter', by_meaning: 'Bedeutung',
 passages: 'Passende Stellen', more_spots: 'und {n} weitere Stellen', jira: 'Jira', confluence: 'Confluence',
 h_data: 'Was in den Daten steckt', data_lede: 'Länge und Aufbau der Tickets und Seiten. Daraus ergibt sich, wie groß die Textstücke für die Suche sein sollten.',
-recalc: 'Neu berechnen', store_bigquery: 'Alle Daten in BigQuery', store_memory: 'Daten im Speicher',
+recalc: 'Neu berechnen', store_bigquery: 'Alle Daten in BigQuery', store_drive: 'Alle Daten im Drive-Speicher', store_memory: 'Daten im Speicher',
 advice: 'Empfohlene Chunk-Größe', advice_ok: 'Deine Einstellung passt zu den Daten.', advice_change: 'Eingestellt sind {c} Zeichen mit {o} Überlappung.',
 advice_how: 'Umstellen: in den Skripteigenschaften CHUNK_CHARS = {c} und CHUNK_OVERLAP = {o} setzen, dann im Editor abgleichVoll ausführen.',
 chars_unit: 'Zeichen je Chunk', overlap: '{n} Zeichen Überlappung', est: 'Erwartet werden rund {n} Chunks, verteilt auf etwa {r} Abgleichsläufe.',
@@ -879,7 +879,7 @@ questions: 'Still missing', guide: 'How similar tickets are written', guide_sect
 close: 'Close details', status: 'Status', space: 'Space', updated: 'Updated', match_pct: 'Match', found_by: 'Found by', by_keyword: 'keywords', by_meaning: 'meaning',
 passages: 'Matching passages', more_spots: 'and {n} more passages', jira: 'Jira', confluence: 'Confluence',
 h_data: 'What is in the data', data_lede: 'Length and structure of tickets and pages. This tells how large the text pieces for search should be.',
-recalc: 'Recalculate', store_bigquery: 'All data in BigQuery', store_memory: 'Data in memory',
+recalc: 'Recalculate', store_bigquery: 'All data in BigQuery', store_drive: 'All data in the Drive store', store_memory: 'Data in memory',
 advice: 'Recommended chunk size', advice_ok: 'Your setting fits the data.', advice_change: 'The current setting is {c} characters with {o} overlap.',
 advice_how: 'To change: set CHUNK_CHARS = {c} and CHUNK_OVERLAP = {o} in the script properties, then run abgleichVoll in the editor.',
 chars_unit: 'characters per chunk', overlap: '{n} characters overlap', est: 'About {n} chunks expected, spread over roughly {r} sync runs.',
@@ -1207,14 +1207,14 @@ return '<li class="bar-row"><span class="bar-name">' + esc((S.data.ctx && S.data
 }
 function dataHtml() {
 var d = S.data, ctx = d.ctx, rep = ctx && ctx.report;
-var top = '<div class="phead"><h1>' + t('data') + '</h1><span class="grow"></span>' + (rep ? '<span class="tag">' + t('store_' + (rep.mode === 'bigquery' ? 'bigquery' : 'memory')) + '</span>' : '') + '</div>';
+var top = '<div class="phead"><h1>' + t('data') + '</h1><span class="grow"></span>' + (rep ? '<span class="tag">' + t('store_' + (rep.mode === 'bigquery' || rep.mode === 'drive' ? rep.mode : 'memory')) + '</span>' : '') + '</div>';
 var head = '<div class="data-head"><div><h2>' + t('h_data') + '</h2><p>' + t('data_lede') + '</p></div>' +
 '<button type="button" class="btn" data-recalc' + (d.busy ? ' disabled' : '') + '>' + (d.busy ? '<span class="spinner" aria-hidden="true"></span>' : icon('refresh')) + '<span>' + t('recalc') + '</span></button></div>';
 var err = d.error || (ctx && ctx.error);
 var body = err ? '<div class="note is-error" role="alert">' + icon('alert') + '<div><p><b>' + t('failed') + '</b></p><p>' + esc(err) + '</p></div></div>' : '';
 if (!ctx && !err) body += '<div class="think" role="status"><span class="orb" aria-hidden="true"></span><span>' + t('loading') + '</span></div><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div>';
 else if (!rep || !rep.sources.some(function (s) { return s.docs > 0; })) {
-if (!err) body += '<div class="empty"><b>' + t('no_data') + '</b>' + t(ctx && ctx.store === 'bigquery' ? 'sync_none' : 'no_data_hint') + '</div>';
+if (!err) body += '<div class="empty"><b>' + t('no_data') + '</b>' + t(ctx && (ctx.store === 'bigquery' || ctx.store === 'drive') ? 'sync_none' : 'no_data_hint') + '</div>';
 } else {
 var a = rep.advice;
 body += '<section class="advice" aria-labelledby="h-advice"><h3 id="h-advice">' + t('advice') + '</h3>' +
@@ -1224,7 +1224,7 @@ body += '<section class="advice" aria-labelledby="h-advice"><h3 id="h-advice">' 
 '<p class="fine">' + (a.differs ? t('advice_how', { c: a.chars, o: a.overlap }) + ' ' : '') + t('est', { n: num(a.est_chunks), r: num(a.est_runs) }) + '</p></div></section>' +
 '<div class="src-grid">' + rep.sources.filter(function (s) { return s.docs > 0; }).map(function (s) { return sourceCard(s, rep); }).join('') + '</div>' +
 '<div class="groups">' + groupCard(t('g_stream'), rep.groups.stream) + groupCard(t('g_status'), rep.groups.status) + groupCard(t('g_space'), rep.groups.space) +
-(ctx.store === 'bigquery' ? '<section class="card"><h3>' + t('sync') + '</h3>' + (ctx.sync && ctx.sync.length ? '<ul class="sync">' + ctx.sync.map(function (x) {
+((ctx.store === 'bigquery' || ctx.store === 'drive') ? '<section class="card"><h3>' + t('sync') + '</h3>' + (ctx.sync && ctx.sync.length ? '<ul class="sync">' + ctx.sync.map(function (x) {
 return '<li><span class="dot ' + (x.ok ? 'ok' : 'bad') + '" aria-hidden="true"></span><div><span class="sr-only">' + t(x.ok ? 'sync_ok' : 'sync_bad') + ': </span><b>' + srcName(x.source) + '</b> <span class="fine">' + esc(x.at) + '</span><p class="fine">' + esc(x.note) + '</p></div></li>';
 }).join('') + '</ul>' : '<p class="fine">' + t('sync_none') + '</p>') + '</section>' : '') + '</div>';
 }
