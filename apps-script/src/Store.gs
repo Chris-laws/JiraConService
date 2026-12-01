@@ -317,11 +317,12 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
     if (!full && prev.mark && exp.updated && exp.updated <= new Date(prev.mark) && prev.ok) { report.confluence = 'unverändert'; return null; }
     pages = exp.pages; full = true; via = 'aus dem Export';
   } else {
-    var rest = new ConfluenceRest(s);
+    var rest = new ConfluenceRest(s), calls0 = PERF_.fetches;
     // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
     pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
     full = full || !prev.mark;
     via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
+    if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   }
   storeUpsert_(store, 'confluence', pages.map(function (p) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null };
@@ -331,6 +332,26 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
     note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
+}
+
+/** Anfragen an das API-Portal je Tag (das Portal hat ein Monatslimit). Hält die letzten 62 Tage. */
+var STORE_MONTH_LIMIT_ = 10000;
+function storeCountCalls_(store, n, when) {
+  if (!(n > 0)) return;
+  var m = store.meta(), u = m.usage || (m.usage = {});
+  var day = new Date(when).toISOString().slice(0, 10);
+  u[day] = (u[day] || 0) + n;
+  Object.keys(u).sort().slice(0, -62).forEach(function (d) { delete u[d]; });
+}
+
+/** Verbrauch für die Seite „Daten“: heute, laufender Monat, Limit. null ohne Portal. */
+function storeUsage_(store, now) {
+  var u = store.meta().usage;
+  if (!u) return null;
+  var iso = new Date(now || Date.now()).toISOString(), day = iso.slice(0, 10), month = iso.slice(0, 7);
+  var sum = 0;
+  Object.keys(u).forEach(function (d) { if (d.slice(0, 7) === month) sum += u[d]; });
+  return { today: u[day] || 0, month: sum, limit: STORE_MONTH_LIMIT_ };
 }
 
 /** Ein Abgleich in den Drive-Speicher. Gleicher Bericht wie runSync_ (BigQuery.gs). */

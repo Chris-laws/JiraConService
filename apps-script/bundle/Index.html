@@ -851,7 +851,7 @@ jira_docs: 'Jira-Tickets', confluence_docs: 'Confluence-Seiten', entries: 'Eintr
 length: 'Textlänge in Zeichen', median: 'Median', p90: '90 % bis', longest: 'Längster Text', chunk_mark: 'Chunk {n}',
 strip_alt: 'Die Hälfte der Texte hat höchstens {m} Zeichen, 90 % höchstens {p}. Ein Chunk fasst {c} Zeichen.',
 empty: 'Ohne Text', dup_titles: 'Doppelte Titel', with_headings: 'Mit Überschriften', sec_per: 'Überschriften je Eintrag', sec_len: 'Abschnittslänge (50 / 75 / 90 %)', one_chunk: 'Passen in einen Chunk', sample: 'Stichprobe {n}',
-g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence-Bereiche', sync: 'Letzter Abgleich', sync_ok: 'In Ordnung', sync_bad: 'Fehlgeschlagen', sync_none: 'Noch kein Abgleich gelaufen. Im Editor abgleichEinrichten ausführen.',
+g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence-Bereiche', sync: 'Letzter Abgleich', usage: 'Anfragen an das API-Portal: heute {d}, diesen Monat {m} von {l}.', sync_ok: 'In Ordnung', sync_bad: 'Fehlgeschlagen', sync_none: 'Noch kein Abgleich gelaufen. Im Editor abgleichEinrichten ausführen.',
 no_data: 'Noch keine Daten', no_data_hint: 'Sobald der Abgleich gelaufen ist, steht hier die Auswertung.',
 failed: 'Das hat nicht geklappt', retry: 'Erneut versuchen', loading: 'Wird geladen'
 },
@@ -901,7 +901,7 @@ jira_docs: 'Jira tickets', confluence_docs: 'Confluence pages', entries: 'entrie
 length: 'Text length in characters', median: 'Median', p90: '90% up to', longest: 'Longest text', chunk_mark: 'Chunk {n}',
 strip_alt: 'Half of the texts have at most {m} characters, 90% at most {p}. One chunk holds {c} characters.',
 empty: 'Without text', dup_titles: 'Duplicate titles', with_headings: 'With headings', sec_per: 'Headings per entry', sec_len: 'Section length (50 / 75 / 90%)', one_chunk: 'Fit into one chunk', sample: 'Sample of {n}',
-g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence spaces', sync: 'Last sync', sync_ok: 'OK', sync_bad: 'Failed', sync_none: 'No sync has run yet. Run abgleichEinrichten in the editor.',
+g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence spaces', sync: 'Last sync', usage: 'Requests to the API portal: today {d}, this month {m} of {l}.', sync_ok: 'OK', sync_bad: 'Failed', sync_none: 'No sync has run yet. Run abgleichEinrichten in the editor.',
 no_data: 'No data yet', no_data_hint: 'The analysis appears here once the sync has run.',
 failed: 'That did not work', retry: 'Try again', loading: 'Loading'
 }
@@ -1270,7 +1270,8 @@ body += '<section class="advice" aria-labelledby="h-advice"><h3 id="h-advice">' 
 '<div class="groups">' + groupCard(t('g_stream'), rep.groups.stream) + groupCard(t('g_status'), rep.groups.status) + groupCard(t('g_space'), rep.groups.space) +
 ((ctx.store === 'bigquery' || ctx.store === 'drive') ? '<section class="card"><h3>' + t('sync') + '</h3>' + (ctx.sync && ctx.sync.length ? '<ul class="sync">' + ctx.sync.map(function (x) {
 return '<li><span class="dot ' + (x.ok ? 'ok' : 'bad') + '" aria-hidden="true"></span><div><span class="sr-only">' + t(x.ok ? 'sync_ok' : 'sync_bad') + ': </span><b>' + srcName(x.source) + '</b> <span class="fine">' + esc(x.at) + '</span><p class="fine">' + esc(x.note) + '</p></div></li>';
-}).join('') + '</ul>' : '<p class="fine">' + t('sync_none') + '</p>') + '</section>' : '') + '</div>';
+}).join('') + '</ul>' : '<p class="fine">' + t('sync_none') + '</p>') +
+(ctx.usage ? '<p class="fine usage">' + t('usage', { d: '<b class="num">' + num(ctx.usage.today) + '</b>', m: '<b class="num">' + num(ctx.usage.month) + '</b>', l: num(ctx.usage.limit) }) + '</p>' : '') + '</section>' : '') + '</div>';
 }
 return '<div class="stage"><div class="scroll" id="scroll"><div class="col">' + top + '<div class="data" id="data">' + head + body + '</div></div></div></div>';
 }

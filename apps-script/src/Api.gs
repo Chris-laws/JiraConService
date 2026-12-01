@@ -249,7 +249,8 @@ function dataPage_(req) {
     sync = (st[0] || []).map(function (x) { return { source: x.source, ok: x.ok, at: x.last_run ? formatLocal_(x.last_run) : '', note: x.note, rows: x.rows }; });
     if (st[1] && !error) error = st[1];
   }
-  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
+  var usage = c.store ? block_(function () { return storeUsage_(c.store); })[0] : null;
+  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
 }
 
 function dashboardPage_(req) {

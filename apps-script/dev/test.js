@@ -1187,6 +1187,22 @@ test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet n
   assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
 });
 
+test('Anfragezähler: zählt Portal-Aufrufe pro Tag und zeigt sie auf der Datenseite', () => {
+  const w = storeWorld();
+  w.log.length = 0;
+  w.rt.abgleichEinrichten();
+  const portal = w.log.filter((l) => l.url.startsWith(PORTAL)).length;
+  assert.ok(portal > 0);
+  const usage = w.json('reqalign-store.json').usage;
+  const day = new Date().toISOString().slice(0, 10);
+  assert.strictEqual(usage[day], portal, JSON.stringify(usage));
+  w.rt.abgleich();
+  const after = w.json('reqalign-store.json').usage[day];
+  assert.ok(after > portal, 'Teilabgleich zählt dazu');
+  const ctx = call(w.rt, 'GET', '/daten').ctx;
+  assert.deepStrictEqual(ctx.usage, { today: after, month: after, limit: 10000 });
+});
+
 test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich entfernt gelöschte Seiten', () => {
   const w = storeWorld();
   w.rt.STORE_EMBED_PER_RUN_ = 1;
