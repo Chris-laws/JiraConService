@@ -37,7 +37,7 @@
       no_hits_hint: 'Versuch es mit den Fachbegriffen, die in einem Ticket stehen würden.', open_in: 'In {s} öffnen', details: 'Details zu {id}',
       stream: 'Wohin gehört das?', stream_tickets: 'Abgeleitet aus den ähnlichsten Tickets', stream_profile: 'Geschätzt aus den Stream-Beschreibungen',
       stream_none: 'Aus den Daten lässt sich kein Stream ableiten.', like: 'wie {ids}', epic: 'Epic',
-      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Entwurf ansehen', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Daraus einen Wunsch machen', wish_running: 'Wunsch wird geschrieben', only_in: 'Nur in {s} gesucht', today: 'Heute', earlier: 'Früher', land: 'Land', match_word: 'Übereinstimmung', copied_toast: 'Ticket-Text kopiert',
+      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Entwurf ansehen', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Daraus einen Wunsch machen', open_id: '{id} öffnen', for_land: 'für', wish_running: 'Wunsch wird geschrieben', only_in: 'Nur in {s} gesucht', today: 'Heute', earlier: 'Früher', land: 'Land', match_word: 'Übereinstimmung', copied_toast: 'Ticket-Text kopiert',
       questions: 'Das fehlt noch', guide: 'So schreiben ähnliche Tickets', guide_sections: 'Übliche Abschnitte', chars: '{n} Zeichen',
       close: 'Details schließen', status: 'Status', space: 'Bereich', updated: 'Geändert', match_pct: 'Übereinstimmung', found_by: 'Gefunden über', by_keyword: 'Stichwörter', by_meaning: 'Bedeutung',
       passages: 'Passende Stellen', more_spots: 'und {n} weitere Stellen', jira: 'Jira', confluence: 'Confluence',
@@ -85,7 +85,7 @@
       no_hits_hint: 'Try the technical terms a ticket would use.', open_in: 'Open in {s}', details: 'Details for {id}',
       stream: 'Where does it belong?', stream_tickets: 'Derived from the most similar tickets', stream_profile: 'Estimated from the stream descriptions',
       stream_none: 'The data does not suggest a stream.', like: 'like {ids}', epic: 'Epic',
-      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View draft', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Turn this into a request', wish_running: 'Writing the request', only_in: 'Searched in {s} only', today: 'Today', earlier: 'Earlier', land: 'Country', match_word: 'match', copied_toast: 'Ticket text copied',
+      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View draft', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Turn this into a request', open_id: 'Open {id}', for_land: 'for', wish_running: 'Writing the request', only_in: 'Searched in {s} only', today: 'Today', earlier: 'Earlier', land: 'Country', match_word: 'match', copied_toast: 'Ticket text copied',
       questions: 'Still missing', guide: 'How similar tickets are written', guide_sections: 'Common sections', chars: '{n} characters',
       close: 'Close details', status: 'Status', space: 'Space', updated: 'Updated', match_pct: 'Match', found_by: 'Found by', by_keyword: 'keywords', by_meaning: 'meaning',
       passages: 'Matching passages', more_spots: 'and {n} more passages', jira: 'Jira', confluence: 'Confluence',
@@ -258,26 +258,26 @@
         (r.epics && r.epics.length ? ' ' + t('p_epic', { id: esc(r.epics[0].name || r.epics[0].id) }) : '') + '</p>';
     }
     var url = top && level !== 'new' ? safeUrl(top.url) : '';
-    var next = url ? '<a class="btn btn-primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + esc(t('open_in', { s: srcName(top.source) }) + ': ' + top.id) + '</span></a>' : '';
+    var next = url ? '<a class="act" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(t('open_id', { id: top.id })) + icon('out') + '</a>' : '';
     if (r.modus === 'wunsch' && r.draft) {
-      if (wide()) next += '<button type="button" class="btn' + (next ? '' : ' btn-primary') + '" data-turn="' + turn.id + '" data-draft>' + icon('draft') + '<span>' + t('draft_open') + '</span></button>';
+      if (wide()) next += '<button type="button" class="act" data-turn="' + turn.id + '" data-draft>' + t('draft_open') + '</button>';
     } else {
-      next += wishBtn(turn, !url);
+      next += wishBtn(turn);
     }
     // Ist der Wunsch zerlegt, sagt die Überschrift, wie viel davon es schon gibt.
     var pc = ptCounts(r), head = t('v_' + level);
     if (pc && pc.known && pc.fresh) head = pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
     else if (pc && pc.known && !pc.fresh) head = t('v_all_known', { n: num(pc.total) });
-    return '<div class="verdict">' + lvlChip(level) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + head + '</h2>' + out + (next ? '<div class="next">' + next + '</div>' : '') + '</div>';
+    return '<div class="verdict"><h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + head + '</h2>' + out + (next ? '<div class="acts">' + next + '</div>' : '') + '</div>';
   }
 
   /** Ein Knopf macht aus der Prüfung einen passenden Wunsch; das Land sitzt direkt daran. */
-  function wishBtn(turn, primary) {
+  function wishBtn(turn) {
     var countries = (S.ctx && S.ctx.countries) || [], c = S.form.country || countries[0] || '';
-    var sel = countries.length > 1 ? '<span class="sel has-pre wish-land"><label class="sel-pre" for="land-' + turn.id + '">' + t('land') + '</label><select id="land-' + turn.id + '" data-wish-country="' + turn.id + '">' +
+    var sel = countries.length > 1 ? '<span class="act-land"><label for="land-' + turn.id + '">' + t('for_land') + '</label><select id="land-' + turn.id + '" data-wish-country="' + turn.id + '" aria-label="' + t('land') + '">' +
       countries.map(function (x) { return '<option' + (x === c ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>' + icon('chevron') + '</span>' : '';
-    return '<span class="wish-pair"><button type="button" class="btn' + (primary ? ' btn-primary' : '') + '" data-as-wish="' + turn.id + '"' + (turn.wishing ? ' disabled' : '') + '>' +
-      (turn.wishing ? '<span class="spinner" aria-hidden="true"></span><span>' + t('wish_running') + '</span>' : icon('draft') + '<span>' + t('as_wish') + '</span>') + '</button>' + sel + '</span>';
+    return '<span class="act-pair"><button type="button" class="act" data-as-wish="' + turn.id + '"' + (turn.wishing ? ' disabled aria-busy="true"' : '') + '>' +
+      (turn.wishing ? '<span class="spinner" aria-hidden="true"></span>' + t('wish_running') : t('as_wish')) + '</button>' + sel + '</span>';
   }
 
   // ---------- Was ist wirklich neu? ----------

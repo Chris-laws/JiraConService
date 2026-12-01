@@ -368,9 +368,23 @@ a.feed-row:hover { background: var(--sunken); }
 .how summary .ic { width: 14px; height: 14px; transition: transform var(--dur-snappy) var(--spring-snappy); }
 .how[open] summary .ic { transform: rotate(180deg); }
 .how .meta-line { margin-top: 8px; }
-.next { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 /* Wunsch-Knopf mit Land als ein Paar: gleiche Höhe, nah beieinander */
-.wish-pair { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+/* Handlungen unter der Antwort: Text statt Knopf-Kacheln. Die Fläche erscheint erst beim Zeigen, Drücken gibt kurz nach. */
+.acts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 6px 0 0 -10px; }
+.act-pair { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0; max-width: 100%; }
+.act { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--r-s); font-size: 14px; font-weight: 600; color: var(--ink); text-decoration: none; white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, transform 160ms cubic-bezier(.23, 1, .32, 1); }
+.act + .act, .act + .act-pair > .act { color: var(--ink-2); font-weight: 500; }
+.act .ic { width: 14px; height: 14px; color: var(--ink-3); }
+.act:active:not(:disabled) { transform: scale(.97); }
+.act:disabled { color: var(--ink-3); cursor: progress; }
+.act .spinner { width: 14px; height: 14px; }
+@media (hover: hover) and (pointer: fine) { .act:hover:not(:disabled) { background: var(--sunken); color: var(--ink); } }
+.act-land { position: relative; display: inline-flex; align-items: center; gap: 4px; height: 32px; margin-left: -4px; font-size: 14px; color: var(--ink-3); }
+.act-land select { appearance: none; height: 28px; padding: 0 20px 0 6px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-weight: 500; cursor: pointer; transition: background-color 150ms ease; }
+.act-land .ic { position: absolute; right: 4px; width: 13px; height: 13px; pointer-events: none; color: var(--ink-3); }
+@media (hover: hover) and (pointer: fine) { .act-land select:hover { background: var(--sunken); } }
+@media (prefers-reduced-motion: reduce) { .act:active:not(:disabled) { transform: none; } }
 .btn:disabled { cursor: progress; }
 .sel-pre { position: absolute; left: 12px; font-size: 14px; color: var(--ink-3); pointer-events: none; }
 .sel.has-pre select { padding-left: 52px; }
