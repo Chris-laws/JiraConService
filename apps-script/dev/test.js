@@ -1262,3 +1262,23 @@ test('Prüfen nennt den Stream auch ohne Wunsch; derselbe Text als Wunsch bekomm
   assert.ok(wish.draft && wish.draft.markup.length > 50);
   assert.strictEqual(wish.streams[0].name, check.streams[0].name, 'Wunsch passt zur Prüfung');
 });
+
+test('Treffer aus Jira führen ins Country-Board, wenn das Board gesetzt ist', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock', JIRA_URL: 'https://jira.firma.de/secure/RapidBoard.jspa?rapidView=7', JIRA_BOARD_ADFCR: '42' } });
+  assert.strictEqual(call(rt, 'GET', '/abgleich').ctx.board, 'https://jira.firma.de/secure/RapidBoard.jspa?rapidView=42');
+  const none = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  assert.strictEqual(call(none, 'GET', '/abgleich').ctx.board, '');
+});
+
+test('Antworten auf Rückfragen fließen in den Entwurf, nicht in Suche und Punkte', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können.';
+  const plain = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'] }).ctx.result;
+  assert.ok(plain.draft.open_questions.length >= 1);
+  const more = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'], ergaenzung: ['Damit die Filiale Restmengen nachbestellen kann. Heute wird erst bei vollständiger Lieferung gebucht.'] }).ctx.result;
+  assert.deepStrictEqual(more.points.items.map((i) => i.text), plain.points.items.map((i) => i.text), 'Punkte unverändert');
+  assert.deepStrictEqual(more.hits.map((h) => h.id), plain.hits.map((h) => h.id), 'Suche unverändert');
+  assert.ok(more.draft.open_questions.length < plain.draft.open_questions.length, JSON.stringify(more.draft.open_questions));
+  assert.ok(/Restmengen nachbestellen/.test(more.draft.markup));
+  assert.ok(/Teillieferungen/.test(more.draft.title), more.draft.title);
+});

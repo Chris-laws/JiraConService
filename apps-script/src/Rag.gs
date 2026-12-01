@@ -530,7 +530,10 @@ function ragAnalyse_(c, text, modus, opts) {
     // Der Entwurf beschreibt nur, was es noch nicht (ganz) gibt. Gibt es alles schon, bleibt der ganze Wunsch die Grundlage.
     var fresh = out.points.items.filter(function (it) { return it.status !== 'exists'; });
     var onlyNew = fresh.length > 0 && fresh.length < out.points.items.length;
-    var draft = c.ticketWriter.draft(onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text, country, guide.prompt);
+    // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
+    var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
+    var extra = String(opts.details || '').trim().slice(0, 2000);
+    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.prompt);
     out.guide = { examples: guide.examples, sections: guide.sections };
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },

@@ -188,12 +188,17 @@ var MATCH_MIN_CHARS_ = 12;
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory' };
+    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
 
 var PREVIEW_MIN_CHARS_ = 20;
+
+/** Treffer aus Jira öffnet man im Country-Board (dort sieht man das Ticket im Zusammenhang). Leer, wenn kein Board gesetzt ist. */
+function countryBoardUrl_(s) {
+  return s.jiraUrl && s.jiraAdfcrBoardId ? s.jiraUrl + '/secure/RapidBoard.jspa?rapidView=' + encodeURIComponent(s.jiraAdfcrBoardId) : '';
+}
 var PREVIEW_ROWS_ = 4;
 
 /** Vorschau beim Tippen: nur die Suche (ohne Reranker und Sprachmodell), die ähnlichsten Tickets und Seiten. */
@@ -219,7 +224,8 @@ function matchRun_(req) {
     country: SETTINGS.countries.indexOf(last_(p, 'country')) >= 0 ? last_(p, 'country') : SETTINGS.countries[0],
     quellen: quellen.length ? quellen : RAG_SOURCES_ };
   if (form.text.length < MATCH_MIN_CHARS_) return matchPage_(req, { form: form, error: 'Bitte beschreibe das Anliegen in einem ganzen Satz.' });
-  var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country }); });
+  var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
+  var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
 }
 

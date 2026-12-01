@@ -180,6 +180,13 @@ function audit() {
     await page.click('#composer button[type=submit]');
     await page.waitForFunction(() => document.querySelectorAll('[data-as-wish]').length && !document.querySelector('.turn:last-child .think'), null, { timeout: 8000 }).catch(() => note('js', ['[data-as-wish]'], tag, 'Knopf „Wunsch“ fehlt'));
     await page.locator('.turn:last-child .verdict [data-as-wish]').click();
+    // Fehlen Angaben, fragt die App zuerst nach: Antwort über das Eingabefeld
+    await page.waitForSelector('[data-draft], .clarify-q', { timeout: 8000 }).catch(() => note('js', ['.clarify'], tag, 'weder Rückfragen noch Entwurf'));
+    if (await page.$('.clarify-q')) {
+      await check(page, 'Rückfragen ' + tag);
+      await page.fill('#text', 'Damit die Filiale offene Restmengen nachbestellen kann. Heute wird erst bei vollständiger Lieferung gebucht. ' + EVIL);
+      await page.press('#text', 'Enter');
+    }
     await page.waitForSelector('[data-draft]', { timeout: 8000 }).catch(() => note('js', ['[data-draft]'], tag, 'Entwurf wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
     // Breit öffnet sich der Entwurf von selbst, schmal per Klick

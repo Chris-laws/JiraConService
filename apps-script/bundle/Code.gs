@@ -2698,7 +2698,10 @@ function ragAnalyse_(c, text, modus, opts) {
     // Der Entwurf beschreibt nur, was es noch nicht (ganz) gibt. Gibt es alles schon, bleibt der ganze Wunsch die Grundlage.
     var fresh = out.points.items.filter(function (it) { return it.status !== 'exists'; });
     var onlyNew = fresh.length > 0 && fresh.length < out.points.items.length;
-    var draft = c.ticketWriter.draft(onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text, country, guide.prompt);
+    // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
+    var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
+    var extra = String(opts.details || '').trim().slice(0, 2000);
+    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.prompt);
     out.guide = { examples: guide.examples, sections: guide.sections };
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
@@ -4690,12 +4693,17 @@ var MATCH_MIN_CHARS_ = 12;
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory' };
+    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
 
 var PREVIEW_MIN_CHARS_ = 20;
+
+/** Treffer aus Jira öffnet man im Country-Board (dort sieht man das Ticket im Zusammenhang). Leer, wenn kein Board gesetzt ist. */
+function countryBoardUrl_(s) {
+  return s.jiraUrl && s.jiraAdfcrBoardId ? s.jiraUrl + '/secure/RapidBoard.jspa?rapidView=' + encodeURIComponent(s.jiraAdfcrBoardId) : '';
+}
 var PREVIEW_ROWS_ = 4;
 
 /** Vorschau beim Tippen: nur die Suche (ohne Reranker und Sprachmodell), die ähnlichsten Tickets und Seiten. */
@@ -4721,7 +4729,8 @@ function matchRun_(req) {
     country: SETTINGS.countries.indexOf(last_(p, 'country')) >= 0 ? last_(p, 'country') : SETTINGS.countries[0],
     quellen: quellen.length ? quellen : RAG_SOURCES_ };
   if (form.text.length < MATCH_MIN_CHARS_) return matchPage_(req, { form: form, error: 'Bitte beschreibe das Anliegen in einem ganzen Satz.' });
-  var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country }); });
+  var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
+  var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
 }
 

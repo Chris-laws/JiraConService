@@ -37,7 +37,9 @@
       no_hits_hint: 'Versuch es mit den Fachbegriffen, die in einem Ticket stehen würden.', open_in: 'In {s} öffnen', details: 'Details zu {id}',
       stream: 'Wohin gehört das?', stream_tickets: 'Abgeleitet aus den ähnlichsten Tickets', stream_profile: 'Geschätzt aus den Stream-Beschreibungen',
       stream_none: 'Aus den Daten lässt sich kein Stream ableiten.', like: 'wie {ids}', epic: 'Epic',
-      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Entwurf ansehen', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Daraus einen Wunsch machen', open_id: '{id} öffnen', for_land: 'für', wish_running: 'Wunsch wird geschrieben', only_in: 'Nur in {s} gesucht', today: 'Heute', earlier: 'Früher', land: 'Land', match_word: 'Übereinstimmung', copied_toast: 'Ticket-Text kopiert',
+      draft: 'Ticket-Entwurf', draft_ai: 'Mit KI formuliert', draft_rule: 'Ohne KI formuliert', draft_open: 'Anforderung ansehen', copy: 'Für Jira kopieren', copied: 'Kopiert', how: 'Wie wurde gesucht?', as_wish: 'Anforderung verfassen', req_write: 'Anforderung verfassen', req_new_part: 'Anforderung für das Neue verfassen', req_anyway: 'Trotzdem Anforderung verfassen', for_land: 'für', wish_running: 'Anforderung wird verfasst',
+      see_board: 'Im Country-Board ansehen', see_jira: 'In Jira ansehen', see_conf: 'In Confluence ansehen', placeholder_clarify: 'Antwort auf die Rückfragen …',
+      clarify_intro: ['Damit die Anforderung vollständig ist, fehlt noch eine Angabe:', 'Damit die Anforderung vollständig ist, fehlen noch {n} Angaben:'], clarify_skip: 'Ohne diese Angaben verfassen', only_in: 'Nur in {s} gesucht', today: 'Heute', earlier: 'Früher', land: 'Land', match_word: 'Übereinstimmung', copied_toast: 'Ticket-Text kopiert',
       questions: 'Das fehlt noch', guide: 'So schreiben ähnliche Tickets', guide_sections: 'Übliche Abschnitte', chars: '{n} Zeichen',
       close: 'Details schließen', status: 'Status', space: 'Bereich', updated: 'Geändert', match_pct: 'Übereinstimmung', found_by: 'Gefunden über', by_keyword: 'Stichwörter', by_meaning: 'Bedeutung',
       passages: 'Passende Stellen', more_spots: 'und {n} weitere Stellen', jira: 'Jira', confluence: 'Confluence',
@@ -85,7 +87,9 @@
       no_hits_hint: 'Try the technical terms a ticket would use.', open_in: 'Open in {s}', details: 'Details for {id}',
       stream: 'Where does it belong?', stream_tickets: 'Derived from the most similar tickets', stream_profile: 'Estimated from the stream descriptions',
       stream_none: 'The data does not suggest a stream.', like: 'like {ids}', epic: 'Epic',
-      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View draft', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Turn this into a request', open_id: 'Open {id}', for_land: 'for', wish_running: 'Writing the request', only_in: 'Searched in {s} only', today: 'Today', earlier: 'Earlier', land: 'Country', match_word: 'match', copied_toast: 'Ticket text copied',
+      draft: 'Ticket draft', draft_ai: 'Written with AI', draft_rule: 'Written without AI', draft_open: 'View requirement', copy: 'Copy for Jira', copied: 'Copied', how: 'How was this searched?', as_wish: 'Write requirement', req_write: 'Write requirement', req_new_part: 'Write requirement for the new part', req_anyway: 'Write requirement anyway', for_land: 'for', wish_running: 'Writing the requirement',
+      see_board: 'View on the country board', see_jira: 'View in Jira', see_conf: 'View in Confluence', placeholder_clarify: 'Answer the questions …',
+      clarify_intro: ['One detail is still missing for a complete requirement:', '{n} details are still missing for a complete requirement:'], clarify_skip: 'Write it without these details', only_in: 'Searched in {s} only', today: 'Today', earlier: 'Earlier', land: 'Country', match_word: 'match', copied_toast: 'Ticket text copied',
       questions: 'Still missing', guide: 'How similar tickets are written', guide_sections: 'Common sections', chars: '{n} characters',
       close: 'Close details', status: 'Status', space: 'Space', updated: 'Updated', match_pct: 'Match', found_by: 'Found by', by_keyword: 'keywords', by_meaning: 'meaning',
       passages: 'Matching passages', more_spots: 'and {n} more passages', jira: 'Jira', confluence: 'Confluence',
@@ -258,11 +262,16 @@
         (r.epics && r.epics.length ? ' ' + t('p_epic', { id: esc(r.epics[0].name || r.epics[0].id) }) : '') + '</p>';
     }
     var url = top && level !== 'new' ? safeUrl(top.url) : '';
-    var next = url ? '<a class="act" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(t('open_id', { id: top.id })) + icon('out') + '</a>' : '';
+    var board = url && top.source === 'jira' && S.ctx && S.ctx.board ? S.ctx.board + '&selectedIssue=' + encodeURIComponent(top.id) : '';
+    if (board) url = safeUrl(board);
+    var next = url ? '<a class="act" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + t(top.source === 'confluence' ? 'see_conf' : board ? 'see_board' : 'see_jira') + icon('out') + '</a>' : '';
+    var pcx = ptCounts(r);
     if (r.modus === 'wunsch' && r.draft) {
       if (wide()) next += '<button type="button" class="act" data-turn="' + turn.id + '" data-draft>' + t('draft_open') + '</button>';
-    } else {
-      next += wishBtn(turn);
+    } else if (!turn.clarify) {
+      // Gibt es alles schon, steht das Ansehen vorn; sonst das Verfassen, bei Teilen nur für das Neue.
+      var key = level === 'duplicate' && !(pcx && pcx.fresh) ? 'req_anyway' : (pcx && pcx.known) || level === 'similar' ? 'req_new_part' : 'req_write';
+      next += wishBtn(turn, key, key === 'req_anyway');
     }
     // Ist der Wunsch zerlegt, sagt die Überschrift, wie viel davon es schon gibt.
     var pc = ptCounts(r), head = t('v_' + level);
@@ -271,13 +280,26 @@
     return '<div class="verdict"><h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + head + '</h2>' + out + (next ? '<div class="acts">' + next + '</div>' : '') + '</div>';
   }
 
+  /** Rückfragen, bevor die Anforderung geschrieben wird; die Antwort kommt über das normale Eingabefeld. */
+  function clarifyHtml(turn) {
+    var c = turn.clarify;
+    if (!c) return '';
+    var out = '<div class="clarify" id="clarify-' + turn.id + '"><p class="prose">' + pl('clarify_intro', c.questions.length) + '</p><ol class="clarify-q">' +
+      c.questions.map(function (q) { return '<li>' + esc(q) + '</li>'; }).join('') + '</ol>';
+    if (c.state === 'ask') out += '<div class="acts"><button type="button" class="act is-quiet" data-skip-clarify="' + turn.id + '">' + t('clarify_skip') + '</button></div>';
+    out += '</div>';
+    if (c.answer) out += '<div class="q"><p class="q-bubble">' + esc(c.answer) + '</p></div>';
+    if (c.state === 'writing') out += '<div class="think" role="status"><span class="orb" aria-hidden="true"></span><span>' + t('wish_running') + '</span></div>';
+    return out;
+  }
+
   /** Ein Knopf macht aus der Prüfung einen passenden Wunsch; das Land sitzt direkt daran. */
-  function wishBtn(turn) {
+  function wishBtn(turn, key, quiet) {
     var countries = (S.ctx && S.ctx.countries) || [], c = S.form.country || countries[0] || '';
     var sel = countries.length > 1 ? '<span class="act-land"><label for="land-' + turn.id + '">' + t('for_land') + '</label><select id="land-' + turn.id + '" data-wish-country="' + turn.id + '" aria-label="' + t('land') + '">' +
       countries.map(function (x) { return '<option' + (x === c ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>' + icon('chevron') + '</span>' : '';
-    return '<span class="act-pair"><button type="button" class="act" data-as-wish="' + turn.id + '"' + (turn.wishing ? ' disabled aria-busy="true"' : '') + '>' +
-      (turn.wishing ? '<span class="spinner" aria-hidden="true"></span>' + t('wish_running') : t('as_wish')) + '</button>' + sel + '</span>';
+    return '<span class="act-pair"><button type="button" class="act' + (quiet ? ' is-quiet' : '') + '" data-as-wish="' + turn.id + '"' + (turn.wishing ? ' disabled aria-busy="true"' : '') + '>' +
+      (turn.wishing ? '<span class="spinner" aria-hidden="true"></span>' + t('wish_running') : t(key || 'req_write')) + '</button>' + sel + '</span>';
   }
 
   // ---------- Was ist wirklich neu? ----------
@@ -407,8 +429,8 @@
     }
     var r = turn.result, n = (r.hits || []).length;
     var notes = [turn.error, (r.search || {}).note].filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
-    if (wide()) return proseHtml(turn) + notes;
-    return proseHtml(turn) + pointsHtml(turn) + notes + hitsSec(turn) + (r.modus === 'wunsch' ? wishHtml(turn) : streamHtml(turn));
+    if (wide()) return proseHtml(turn) + notes + clarifyHtml(turn);
+    return proseHtml(turn) + clarifyHtml(turn) + pointsHtml(turn) + notes + hitsSec(turn) + (r.modus === 'wunsch' ? wishHtml(turn) : streamHtml(turn));
   }
 
   /** Quellenliste mit dem Hinweis, wie gesucht wurde. Steht schmal in der Antwort, breit in der rechten Hälfte. */
@@ -744,6 +766,8 @@
     if (S.busy) return;
     readForm();
     var text = S.form.text.trim();
+    var cl = S.clarify && turnById(S.clarify);
+    if (cl && text.length >= 2) { answerClarify(cl, text); return; }
     if (text.length < 12) { hint(t('too_short'), true); var ta = $('text'); if (ta) ta.focus(); return; }
     if (!S.form.quellen.length) { hint(t('no_source'), true); return; }
     var turn = { id: ++S.seq, form: { text: text, modus: S.form.modus, country: S.form.country, quellen: S.form.quellen.slice() }, state: 'run', step: 0, all: false };
@@ -766,33 +790,59 @@
     runTurn(turn);
   }
 
-  /** Aus einer fertigen Prüfung wird ein Wunsch: gleiche Frage, gleiche Quellen, dazu Stream, Entwurf und Abgrenzung. */
+  /** Aus einer fertigen Prüfung wird eine Anforderung. Fehlen Angaben, fragt die App zuerst nach; die Antwort fließt in den Text. */
+  function wishCall(tw, details) {
+    return api('POST', '/abgleich', { text: [tw.form.text], ergaenzung: [details || ''], modus: ['wunsch'], country: [tw.form.country || ''], quelle: tw.form.quellen }).then(function (d) {
+      if (!d.ctx || !d.ctx.result) throw new Error((d.ctx && d.ctx.error) || t('failed'));
+      return d.ctx.result;
+    });
+  }
+  function paintTurn(tw) { var a = $('a-' + tw.id); if (a) a.innerHTML = answerHtml(tw); }
+  function showDraft(tw, result) {
+    tw.result = result; tw.form.modus = 'wunsch';
+    remember(tw.form, result.verdict.level === 'duplicate' || result.verdict.level === 'similar' ? result.verdict.level : 'new', result);
+    drawHist(); paintTurn(tw);
+    if (result.draft) {
+      S.focus = tw.id;
+      if (wide()) openInsp(tw.id, 'draft', 0, null);
+      else { var row = document.querySelector('[data-draft-row="' + tw.id + '"]'); if (row && row.scrollIntoView) row.scrollIntoView({ block: 'center' }); }
+    }
+  }
+  function setPlaceholder() { var ta = $('text'); if (ta) ta.placeholder = t(S.clarify ? 'placeholder_clarify' : 'placeholder_next'); }
   function makeWish(tw) {
     var sel = document.querySelector('[data-wish-country="' + tw.id + '"]'), country = sel ? sel.value : S.form.country;
     if (country) { S.form.country = country; store.set('land', country); }
-    tw.wishing = true; S.busy = true;
-    var paint = function () { var a = $('a-' + tw.id); if (a) a.innerHTML = answerHtml(tw); };
-    paint();
-    say(t('wish_running'));
-    api('POST', '/abgleich', { text: [tw.form.text], modus: ['wunsch'], country: [country || ''], quelle: tw.form.quellen }).then(function (d) {
-      if (!d.ctx || !d.ctx.result) throw new Error((d.ctx && d.ctx.error) || t('failed'));
-      tw.result = d.ctx.result; tw.form.modus = 'wunsch'; tw.form.country = country;
-      remember(tw.form, tw.result.verdict.level === 'duplicate' || tw.result.verdict.level === 'similar' ? tw.result.verdict.level : 'new', tw.result);
-      drawHist();
-    }).catch(function (e) { toast(msg(e)); }).then(function () {
-      tw.wishing = false; S.busy = false;
-      paint();
-      if (tw.result && tw.result.draft) {
-        S.focus = tw.id;
-        if (wide()) openInsp(tw.id, 'draft', 0, null);
-        else { var row = document.querySelector('[data-draft-row="' + tw.id + '"]'); if (row && row.scrollIntoView) row.scrollIntoView({ block: 'center' }); }
-      }
-    });
+    tw.form.country = country;
+    tw.wishing = true; S.busy = true; paintTurn(tw); say(t('wish_running'));
+    wishCall(tw, '').then(function (res) {
+      tw.wishing = false;
+      var qs = res.draft && res.draft.open_questions || [];
+      if (qs.length) {
+        tw.pending = res; tw.clarify = { questions: qs.slice(0, 3), state: 'ask', answer: '' }; S.clarify = tw.id;
+        paintTurn(tw); setPlaceholder(); say(pl('clarify_intro', tw.clarify.questions.length));
+        var ta = $('text'); if (ta) ta.focus();
+        scrollEnd();
+      } else showDraft(tw, res);
+    }).catch(function (e) { tw.wishing = false; paintTurn(tw); toast(msg(e)); }).then(function () { S.busy = false; });
+  }
+  function answerClarify(tw, answer) {
+    var c = tw.clarify;
+    S.clarify = 0; c.answer = answer; c.state = 'writing'; S.busy = true;
+    var ta = $('text'); if (ta) ta.value = '';
+    setPlaceholder(); paintTurn(tw); scrollEnd();
+    wishCall(tw, answer).then(function (res) { c.state = 'done'; showDraft(tw, res); })
+      .catch(function (e) { c.state = 'done'; toast(msg(e)); showDraft(tw, tw.pending); })
+      .then(function () { S.busy = false; });
+  }
+  function skipClarify(tw) {
+    if (!tw || !tw.clarify || S.busy) return;
+    S.clarify = 0; tw.clarify.state = 'done'; setPlaceholder();
+    showDraft(tw, tw.pending);
   }
 
   function fresh() {
     if (S.busy) return;
-    var go = function () { S.turns = []; S.insp = null; S.preview = null; previewSeq++; S.focus = 0; S.form.text = ''; S.path = '/abgleich'; drawAll(); };
+    var go = function () { S.turns = []; S.insp = null; S.preview = null; S.clarify = 0; previewSeq++; S.focus = 0; S.form.text = ''; S.path = '/abgleich'; drawAll(); };
     if (location.hash.replace(/^#/, '') === '/daten') { S.turns = []; S.insp = null; location.hash = '#/abgleich'; return; }
     M.morph(go, { type: 'dock' }).then(function () { var ta = $('text'); if (ta) ta.focus(); });
   }
@@ -994,6 +1044,10 @@
       var tw = turnById(el.getAttribute('data-as-wish'));
       if (!tw || S.busy) return;
       makeWish(tw);
+      return;
+    }
+    if (el.hasAttribute('data-skip-clarify')) {
+      skipClarify(turnById(el.getAttribute('data-skip-clarify')));
       return;
     }
     if (el.hasAttribute('data-more')) {
