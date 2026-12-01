@@ -19,6 +19,7 @@ function doGet(e) {
   template.startPath = (e && e.parameter && e.parameter.seite) ? String(e.parameter.seite) : '';
   template.perf = !!(e && e.parameter && e.parameter.perf === '1');
   template.viewer = viewerKey_();
+  template.canData = mayViewData(settings, viewer_({ settings: settings }).role);
   return template.evaluate()
     .setTitle(settings.appName)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')

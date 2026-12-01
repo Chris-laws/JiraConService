@@ -58,7 +58,7 @@ function startServer() {
       return;
     }
     // --bundle: die ausgelieferte, gekürzte Fassung (bundle/Index.html) statt src/ prüfen.
-    const vars = { appName: rt.loadSettings().appName, appLogo: process.env.APP_LOGO || '', startPath: '', perf: /[?&]perf=1(&|$)/.test(req.url), viewer: 'dev' };
+    const vars = { appName: rt.loadSettings().appName, appLogo: process.env.APP_LOGO || '', startPath: '', perf: /[?&]perf=1(&|$)/.test(req.url), viewer: 'dev', canData: true };
     const tpl = process.argv.includes('--bundle') ? require('fs').readFileSync(require('path').join(__dirname, '..', 'bundle', 'Index.html'), 'utf8') : undefined;
     const html = renderIndex(vars, tpl).replace('<body>', '<body>\n' + shim);
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html);

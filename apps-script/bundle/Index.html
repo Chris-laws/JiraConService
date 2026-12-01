@@ -501,6 +501,7 @@ var logo = <?!= JSON.stringify(appLogo || '').replace(/</g, '\\u003c') ?>;
 if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(logo) || /^https:\/\/[^\s"'<>]+$/.test(logo)) MARK_SRC = logo;
 })();
 window.APP_NAME = <?!= JSON.stringify(appName).replace(/</g, '\\u003c') ?>;
+window.CAN_DATA = <?!= canData ? 'true' : 'false' ?>;
 window.START_PATH = <?!= JSON.stringify(startPath).replace(/</g, '\\u003c') ?>;
 </script>
 <script>
@@ -983,7 +984,7 @@ return '<button type="button" class="icon-btn" data-side-toggle aria-controls="s
 (me ? '<span class="ava" aria-hidden="true">' + esc(me) + '</span>' : '');
 }
 function sideHtml() {
-var nav = [['/abgleich', 'chat', t('match')], ['/daten', 'data', t('data')]].map(function (n) {
+var nav = [['/abgleich', 'chat', t('match')]].concat(window.CAN_DATA ? [['/daten', 'data', t('data')]] : []).map(function (n) {
 return '<a href="#' + n[0] + '" aria-label="' + n[2] + '" title="' + n[2] + '"' + (S.path === n[0] ? ' aria-current="page"' : '') + '>' + icon(n[1]) + '<span class="lbl">' + n[2] + '</span></a>';
 }).join('');
 return '<button type="button" class="new-btn" data-new aria-label="' + t('fresh') + '" title="' + t('fresh') + '">' + icon('plus') + '<span class="lbl">' + t('fresh') + '</span></button>' +
@@ -1515,7 +1516,7 @@ Array.prototype.forEach.call(el.querySelectorAll('[data-count]'), function (n) {
 }
 function go(path) {
 readForm();
-S.path = path === '/daten' ? '/daten' : '/abgleich';
+S.path = path === '/daten' && window.CAN_DATA ? '/daten' : '/abgleich';
 S.insp = null;
 drawAll();
 if (S.path === '/daten') { if (!S.data.ctx || S.data.error) loadData(false); }

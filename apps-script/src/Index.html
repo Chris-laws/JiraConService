@@ -27,6 +27,7 @@
     if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(logo) || /^https:\/\/[^\s"'<>]+$/.test(logo)) MARK_SRC = logo;
   })();
   window.APP_NAME = <?!= JSON.stringify(appName).replace(/</g, '\\u003c') ?>;
+  window.CAN_DATA = <?!= canData ? 'true' : 'false' ?>;
   window.START_PATH = <?!= JSON.stringify(startPath).replace(/</g, '\\u003c') ?>;
 </script>
 <script>

@@ -83,7 +83,7 @@ function route_(method, path, p) {
   var m;
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
-  if (method === 'GET' && path === '/daten') return dataPage_(req);
+  if (method === 'GET' && path === '/daten') return mayViewData(c.settings, viewer_(c).role) ? dataPage_(req) : render_(req, 'notfound', '', {});
   if (method === 'GET' && path === '/') return dashboardPage_(req);
   if (method === 'GET' && path === '/tickets') return ticketsPage_(req);
   if (method === 'GET' && path === '/ticket') return ticketForm_(req);

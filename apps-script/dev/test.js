@@ -1047,7 +1047,7 @@ test('Neue Chunk-Einstellung: alles wird neu zerlegt; geänderter Text ersetzt s
 });
 
 test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, mit BigQuery und im Speicher', () => {
-  const w = ragWorld({ props: { RERANKER: 'none' } });
+  const w = ragWorld({ props: { RERANKER: 'none', USER_ROLES: '{"chris@firma.de": "Admin"}' } });
   for (let i = 0; i < 12; i++) w.board.push({ key: 'ADFCR-' + (100 + i), fields: { summary: i < 2 ? 'Doppelter Titel' : 'Ticket ' + i,
     description: i === 5 ? '' : 'h3. 1. Ziel\n' + 'Regel für die Filiale und den Bestand. '.repeat(20 + 6 * i) + '\nh3. 2. Mehrwert\nWeniger Aufwand.',
     status: { name: i % 2 ? 'DONE' : 'NEW REQUIREMENT' }, reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100',
@@ -1098,7 +1098,7 @@ test('Abgleich im Speicher (Testdaten): Duplikat erkannt, Stream aus den Nachbar
 // ---------- Drive-Speicher (ohne BigQuery, Confluence über das API-Portal) ----------
 
 const PORTAL = 'https://api.firma.de/confluence/v1/rest/api';
-const STORE = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', CONFLUENCE_SPACES: 'ADINT', CONFLUENCE_API_BASE: PORTAL + '/',
+const STORE = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', USER_ROLES: '{"chris@firma.de": "Admin"}', CONFLUENCE_SPACES: 'ADINT', CONFLUENCE_API_BASE: PORTAL + '/',
   CONFLUENCE_API_KEY_HEADER: 'request.header.apikey', CONFLUENCE_API_KEY: 'geheim-k' });
 
 function storeWorld(extra) {
@@ -1204,6 +1204,17 @@ test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich en
   w.rt.abgleichVoll();
   assert.deepStrictEqual(Object.keys(w.json('reqalign-store.json').docs.confluence), ['7']);
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')), ['7']);
+});
+
+test('Entwicklersicht: Seite „Daten“ nur für die Rolle Admin, Länder sehen sie nicht', () => {
+  const land = storeWorld({ scriptProperties: Object.assign({}, STORE, { USER_ROLES: '{"chris@firma.de": "Land"}' }) });
+  land.rt.abgleichEinrichten();
+  const res = call(land.rt, 'GET', '/daten');
+  assert.strictEqual(res.template, 'notfound');
+  assert.ok(!JSON.stringify(res.ctx).includes('reqalign-'), 'keine Speicherdetails');
+  assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Land'), false);
+  assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Admin'), true);
+  assert.strictEqual(land.rt.mayViewData({ dataSource: 'mock' }, 'Land'), true, 'mit Testdaten sieht jeder die Seite');
 });
 
 test('Drive-Speicher: Sperre lässt nur die eigenen Dateinamen zu', () => {

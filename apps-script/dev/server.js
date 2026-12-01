@@ -61,7 +61,7 @@ http.createServer((req, res) => {
   }
   if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
     const settings = runtime.loadSettings();
-    const vars = { appName: settings.appName, appLogo: process.env.APP_LOGO || settings.appLogo || '', startPath: '', perf: /[?&]perf=1(&|$)/.test(req.url), viewer: 'dev' };
+    const vars = { appName: settings.appName, appLogo: process.env.APP_LOGO || settings.appLogo || '', startPath: '', perf: /[?&]perf=1(&|$)/.test(req.url), viewer: 'dev', canData: true };
     const html = (BUNDLE ? renderIndex(vars, fs.readFileSync(path.join(BUNDLE_DIR, 'Index.html'), 'utf8')) : renderIndex(vars)).replace('<body>', '<body>\n' + SHIM);
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);

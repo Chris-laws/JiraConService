@@ -11,10 +11,13 @@ var SETTINGS = {
   priorities: ['Blocker', 'High', 'Medium', 'Low'],
   default_priority: 'Medium',
 
-  // Rollen: INT (zentrale Koordination) und Land. Nur Rollen in epic_create_roles dürfen neue Epics vorschlagen.
-  roles: ['INT', 'Land'],
+  // Rollen: INT (zentrale Koordination), Land und Admin (Entwicklung). Nur Rollen in epic_create_roles dürfen neue
+  // Epics vorschlagen. Die Seite „Daten“ (Datenanalyse, Abschnitte, Abgleich) ist Entwicklersicht und nur für
+  // data_roles sichtbar; mit Testdaten für alle.
+  roles: ['INT', 'Land', 'Admin'],
   default_role: 'Land',
-  epic_create_roles: ['INT'],
+  epic_create_roles: ['INT', 'Admin'],
+  data_roles: ['Admin'],
   // Zuordnung E-Mail → Rolle. Live kommt die E-Mail aus der Google-Anmeldung. Ergänzbar über die
   // Script Property USER_ROLES (JSON, z. B. {"vorname.nachname@firma.de": "INT"}).
   user_roles: {
@@ -265,6 +268,9 @@ function roleFor(settings, email) {
 }
 
 function mayCreateEpic(role) { return SETTINGS.epic_create_roles.indexOf(role) >= 0; }
+
+/** Entwicklersicht (Seite „Daten“): nur Rollen aus data_roles, mit Testdaten alle. */
+function mayViewData(settings, role) { return settings.dataSource === 'mock' || SETTINGS.data_roles.indexOf(role) >= 0; }
 
 function thresholdsFor(embedderName) {
   return SETTINGS.thresholds[embedderName] || SETTINGS.thresholds['default'];

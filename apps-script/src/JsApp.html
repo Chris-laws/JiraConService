@@ -213,7 +213,7 @@
   }
 
   function sideHtml() {
-    var nav = [['/abgleich', 'chat', t('match')], ['/daten', 'data', t('data')]].map(function (n) {
+    var nav = [['/abgleich', 'chat', t('match')]].concat(window.CAN_DATA ? [['/daten', 'data', t('data')]] : []).map(function (n) {
       return '<a href="#' + n[0] + '" aria-label="' + n[2] + '" title="' + n[2] + '"' + (S.path === n[0] ? ' aria-current="page"' : '') + '>' + icon(n[1]) + '<span class="lbl">' + n[2] + '</span></a>';
     }).join('');
     return '<button type="button" class="new-btn" data-new aria-label="' + t('fresh') + '" title="' + t('fresh') + '">' + icon('plus') + '<span class="lbl">' + t('fresh') + '</span></button>' +
@@ -817,7 +817,7 @@
 
   function go(path) {
     readForm();
-    S.path = path === '/daten' ? '/daten' : '/abgleich';
+    S.path = path === '/daten' && window.CAN_DATA ? '/daten' : '/abgleich';
     S.insp = null;
     drawAll();
     if (S.path === '/daten') { if (!S.data.ctx || S.data.error) loadData(false); }
