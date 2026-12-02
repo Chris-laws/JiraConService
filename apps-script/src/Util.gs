@@ -76,7 +76,12 @@ var STOP_ = ['der', 'die', 'das', 'und', 'oder', 'ein', 'eine', 'einer', 'eines'
   'wird', 'werden', 'soll', 'sollen', 'muss', 'müssen', 'im', 'in', 'am', 'an', 'auf', 'aus', 'bei', 'mit', 'nach',
   'von', 'vor', 'zu', 'zum', 'zur', 'für', 'fur', 'ich', 'wir', 'sie', 'es', 'nicht', 'auch', 'als', 'wie', 'dass',
   'damit', 'um', 'den', 'dem', 'des', 'bitte', 'noch', 'nur', 'so', 'sehr', 'kann', 'können', 'mehr', 'dann', 'wenn',
-  'aber'];
+  'aber',
+  // Englisch (viele Inhalte in Jira und Confluence sind englisch)
+  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'is', 'are', 'was', 'were',
+  'be', 'been', 'it', 'its', 'this', 'that', 'these', 'those', 'as', 'not', 'no', 'we', 'you', 'they', 'he', 'she',
+  'will', 'would', 'should', 'can', 'could', 'must', 'shall', 'has', 'have', 'had', 'do', 'does', 'if', 'then', 'than',
+  'but', 'so', 'also', 'only', 'please', 'into', 'about', 'which', 'who', 'what', 'when', 'where', 'how', 'all', 'any'];
 var SUFFIXES_ = ['ungen', 'ung', 'en', 'er', 'es', 'e', 'n', 's'];
 
 function normalizeText(text) {

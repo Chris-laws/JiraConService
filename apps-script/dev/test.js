@@ -1189,6 +1189,11 @@ test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet n
   assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
 });
 
+test('Stichwörter: englische Füllwörter zählen nicht mit', () => {
+  const rt = createRuntime({});
+  assert.deepStrictEqual([...rt.tokens('The order proposal of the store is wrong')], [...rt.tokens('order proposal store wrong')]);
+});
+
 test('Portal testen: genau ein Lesezugriff, nichts geschrieben, kein Schlüssel im Protokoll', () => {
   const w = storeWorld();
   const res = w.rt.portalTesten();
