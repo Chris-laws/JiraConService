@@ -1,0 +1,1617 @@
+// Schnelltests für den Apps-Script-Code:  node apps-script/dev/test.js
+'use strict';
+
+const assert = require('assert');
+const { createRuntime } = require('./runtime');
+
+let failed = 0;
+const pendingAsync = [];
+function test(name, fn) {
+  try { fn(); console.log('ok   ' + name); } catch (err) { failed += 1; console.log('FAIL ' + name + '\n     ' + (err.stack || err).toString().split("\n").slice(0, 8).join('\n     ')); }
+}
+const call = (rt, method, path, params) => JSON.parse(rt.apiRequest(method, path, params || {}));
+
+const W0 = 'Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit nicht zu viel bestellt wird.';
+// Wege früherer Fassungen: es gibt sie nicht mehr, sie führen auf die Seite „nicht gefunden“.
+const GONE = [['GET', '/'], ['GET', '/tickets'], ['POST', '/ticket'], ['POST', '/ticket/pruefen'], ['GET', '/wissen'], ['GET', '/bugs/INC1'],
+  ['POST', '/bugs/INC1/erklaerung'], ['GET', '/admin'], ['POST', '/benutzer'], ['POST', '/sprache']];
+
+test('Testdaten: Abgleich und Daten liefern ihre Vorlage, Wege früherer Fassungen gibt es nicht mehr', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  assert.strictEqual(call(rt, 'GET', '/abgleich').template, 'abgleich');
+  assert.strictEqual(call(rt, 'GET', '/daten').template, 'daten');
+  for (const [m, p] of GONE) assert.strictEqual(call(rt, m, p).template, 'notfound', m + ' ' + p);
+});
+
+test('Live mit Platzhaltern: die Seite nennt den Fehler als Hinweis statt abzustürzen', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'PLATZHALTER-https://jira.example.com' } });
+  const res = call(rt, 'POST', '/abgleich', { text: [W0] });
+  assert.ok(res.template === 'abgleich' && !res.fatal, JSON.stringify(res).slice(0, 200));
+  assert.ok(res.ctx.notices.some((n) => /JIRA_URL ist nicht konfiguriert/.test(n)), JSON.stringify(res.ctx.notices));
+});
+
+function fakeSystems(log) {
+  return (url, req) => {
+    log.push({ url, req });
+    if (url.indexOf('aiplatform.googleapis.com') >= 0) {
+      if (/:predict$/.test(url)) {
+        // Inhaltsabhängig wie ein echtes Modell: gleiche Wörter → ähnliche Vektoren (Länge 1).
+        const preds = JSON.parse(req.payload).instances.map((x) => {
+          const v = new Array(8).fill(0);
+          String(x.content).toLowerCase().split(/[^a-zäöüß]+/).filter(Boolean).forEach((w) => { let h = 0; for (const ch of w) h = (h * 31 + ch.charCodeAt(0)) % 8; v[h] += 1; });
+          const len = Math.sqrt(v.reduce((a, b) => a + b * b, 0)) || 1;
+          return { embeddings: { values: v.map((y) => y / len) } };
+        });
+        return { code: 200, text: JSON.stringify({ predictions: preds }) };
+      }
+      return { code: 200, text: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Antwort laut [1].' }] } }] }) };
+    }
+    if (url.indexOf('/rest/api/2/search') >= 0) {
+      return { code: 200, text: JSON.stringify({ total: 1, issues: [{ key: 'ADF-1', fields: {
+        summary: 'Test', description: 'Bestellvorschlag Feiertage', status: { name: 'NEW REQUIREMENT' },
+        reporter: { emailAddress: 'chris@firma.de' }, updated: '2026-10-30T10:00:00.000+0100', created: '2026-10-01T09:00:00.000+0200',
+        resolutiondate: null, components: [{ name: 'Disposition' }], issuetype: { name: 'Story' }, customfield_10008: 'ADF-100' } }] }) };
+    }
+    if (url.indexOf('/rest/api/content') >= 0) {
+      return { code: 200, text: JSON.stringify({ results: [{ id: '7', title: 'Leitfaden', body: { storage: { value: '<p>Text &amp; mehr</p>' } }, _links: { webui: '/x/7' } }] }) };
+    }
+    return { code: 404, text: '{}' };
+  };
+}
+
+const LIVE = {
+  DATA_SOURCE: 'live', VERTEX_PROJECT_ID: 'mein-projekt-123', VERTEX_LOCATION: 'europe-west3',
+  JIRA_URL: 'https://jira.firma.de/', JIRA_PAT: 'pat-j', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_PAT: 'pat-c',
+  CONFLUENCE_SPACES: 'ADF'
+};
+
+test('Live: REST-Adapter lesen Jira und Confluence mit PAT als Bearer', () => {
+  const log = [];
+  const rt = createRuntime({ scriptProperties: LIVE, fetch: fakeSystems(log), email: 'chris@firma.de' });
+  const ctx = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx;
+  assert.ok(ctx.error === null && ctx.result && !ctx.notices.some((n) => /nicht erreichbar/.test(n)), JSON.stringify(ctx.notices));
+  assert.strictEqual(log.find((l) => l.url.indexOf('jira.firma.de/rest/api/2/search') >= 0).req.headers.Authorization, 'Bearer pat-j');
+  assert.strictEqual(log.find((l) => l.url.indexOf('wiki.firma.de/rest/api/content') >= 0).req.headers.Authorization, 'Bearer pat-c');
+});
+
+test('Vertex: OAuth-Token und Projekt-ID im Header, kein API-Key, regionale Adresse', () => {
+  const log = [];
+  const rt = createRuntime({ scriptProperties: LIVE, fetch: fakeSystems(log), oauthToken: 'ya29.token' });
+  call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] });
+  const gen = log.find((l) => /:generateContent$/.test(l.url));
+  assert.strictEqual(gen.url, 'https://europe-west3-aiplatform.googleapis.com/v1/projects/mein-projekt-123/locations/europe-west3/publishers/google/models/gemini-2.5-flash:generateContent');
+  assert.strictEqual(gen.req.headers.Authorization, 'Bearer ya29.token');
+  assert.strictEqual(gen.req.headers['x-goog-user-project'], 'mein-projekt-123');
+  assert.ok(!/key=/.test(gen.url));
+  const emb = log.find((l) => /:predict$/.test(l.url));
+  assert.ok(/text-multilingual-embedding-002:predict$/.test(emb.url));
+});
+
+test('Vertex verweigert (403): Offline-Rechnung mit Hinweis, Ticketentwurf offline', () => {
+  const rt = createRuntime({
+    scriptProperties: { DATA_SOURCE: 'mock', VERTEX_PROJECT_ID: 'mein-projekt-123' },
+    fetch: () => ({ code: 403, text: '{"error":{}}' })
+  });
+  const ctx = call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx;
+  assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)), JSON.stringify(ctx.notices));
+  assert.ok(ctx.result.draft.source === 'offline' && /KI nicht nutzbar/.test(ctx.result.draft.notice), JSON.stringify(ctx.result.draft).slice(0, 300));
+  assert.strictEqual(ctx.result.streams[0].id, 'disposition');
+});
+
+test('Datenschutz: E-Mail und Telefonnummer werden vor der KI maskiert', () => {
+  const rt = createRuntime({});
+  assert.strictEqual(rt.redact('Mail an max.muster@firma.de oder +49 30 1234567, Raum 12'), 'Mail an [E-Mail] oder [Telefon], Raum 12');
+});
+
+test('Fehlermeldungen von UrlFetch nennen keine Zugangsdaten', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const msg = rt.safeFetchMessage_(new Error('DNS error: https://nutzer:geheim1@jira.firma.de/rest?jql=x&token=geheim2 token=geheim3 Bearer geheim4\nzweite Zeile'));
+  assert.ok(!/geheim/.test(msg), msg);
+  assert.ok(/jira\.firma\.de\/rest/.test(msg), msg);
+  assert.ok(!/zweite Zeile/.test(msg));
+});
+
+test('Fehlerantwort: Begründung von Jira wird angezeigt, ohne Tokens; HTML-Seite wird erkannt', () => {
+  const answers = [
+    [JSON.stringify({ errorMessages: ["Der Wert 'ADF' existiert nicht für das Feld 'project'."], errors: {} }), /HTTP 400: Der Wert 'ADF' existiert nicht/],
+    [JSON.stringify({ errorMessages: [], errors: { jql: 'Fehler bei token=abc123' } }), /jql: Fehler bei token=…/],
+    ['<!DOCTYPE html><html>Login</html>', /HTML-Seite/],
+  ];
+  for (const [text, rx] of answers) {
+    const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'https://jira.x', JIRA_PAT: 'geheim' }, fetch: () => ({ code: 400, text }) });
+    const err = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx.notices.join(' ');
+    assert.ok(rx.test(err), err);
+    assert.ok(!/geheim|abc123/.test(err), err);
+  }
+});
+
+test('Adressen aus dem Browser: Grundadresse wird erkannt (Board-, Bereichs- und Seiten-Links)', () => {
+  const rt = createRuntime({});
+  const cases = [
+    ['https://jira.firma/secure/RapidBoard.jspa?rapidView=42249&projectKey=ADFCR', 'https://jira.firma'],
+    ['https://jira.firma/jira/browse/ADFCR-1', 'https://jira.firma/jira'],
+    ['https://wiki.firma/spaces/ADINT/overview', 'https://wiki.firma'],
+    ['https://wiki.firma/confluence/display/ADINT/Start', 'https://wiki.firma/confluence'],
+    ['https://wiki.firma/pages/viewpage.action?pageId=1', 'https://wiki.firma'],
+    ['https://jira.firma/', 'https://jira.firma'],
+  ];
+  for (const [raw, want] of cases) assert.strictEqual(rt.baseUrl_(raw), want, raw);
+  const log = [];
+  const r2 = createRuntime({ scriptProperties: Object.assign({}, LIVE, { CONFLUENCE_URL: 'https://wiki.firma.de/spaces/ADF/overview' }), fetch: fakeSystems(log) });
+  call(r2, 'POST', '/abgleich', { text: [W0] });
+  assert.ok(log.some((l) => l.url.indexOf('https://wiki.firma.de/rest/api/content') === 0), 'Confluence-API unter der Grundadresse');
+});
+
+test('Jira mit vielen Tickets: erste Seite, dann die übrigen gleichzeitig (fetchAll), alle Tickets da', () => {
+  const issues = Array.from({ length: 1234 }, (_, i) => ({ key: 'ADFCR-' + i, fields: { summary: 's' + i, description: '', status: { name: 'NEW REQUIREMENT' },
+    reporter: { emailAddress: 'x@firma.de' }, updated: '2026-10-01T10:00:00.000+0000', created: '2026-10-01T10:00:00.000+0000', components: [], issuetype: { name: 'Story' } } }));
+  let single = 0, parallel = 0;
+  const fetch = (url, req, batch) => {
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: '[]' };
+    if (batch) parallel++; else single++;
+    const q = new URL(url).searchParams; const start = +q.get('startAt'); const max = +q.get('maxResults');
+    return { code: 200, text: JSON.stringify({ startAt: start, maxResults: max, total: issues.length, issues: issues.slice(start, start + max) }) };
+  };
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'https://jira.firma', JIRA_PAT: 'p' }, fetch });
+  const got = new rt.JiraRestReader(rt.loadSettings()).searchIssues();
+  assert.strictEqual(got.length, 1234);
+  assert.strictEqual(new Set(got.map((i) => i.key)).size, 1234);
+  assert.strictEqual(single, 1, 'nur die erste Seite einzeln');
+  assert.strictEqual(parallel, 2, 'die übrigen zwei Seiten gleichzeitig');
+  // Begrenzt Jira die Seitengröße auf 100, geht es in Hunderterschritten weiter: kein Ticket fehlt
+  const capped = (url) => {
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: '[]' };
+    const q = new URL(url).searchParams; const start = +q.get('startAt');
+    return { code: 200, text: JSON.stringify({ startAt: start, maxResults: 100, total: issues.length, issues: issues.slice(start, start + 100) }) };
+  };
+  const rt2 = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'https://jira.firma', JIRA_PAT: 'p' }, fetch: capped });
+  assert.strictEqual(new Set(new rt2.JiraRestReader(rt2.loadSettings()).searchIssues().map((i) => i.key)).size, 1234);
+});
+
+test('Jira: Stream aus dem Feld „Functionally responsible“, Epic aus „Epic Link“; Kennungen aus der Feldliste, gemerkt, Personen sind kein Stream', () => {
+  const mk = (key, extra) => ({ key, fields: Object.assign({ summary: 's', description: '', status: { name: 'NEW' }, reporter: { emailAddress: 'x@firma.de' },
+    updated: '2026-10-01T10:00:00.000+0000', created: '2026-10-01T10:00:00.000+0000', components: [], issuetype: { name: 'Story' } }, extra) });
+  const issues = [
+    mk('A-1', { customfield_28000: { value: 'Team Filiale' }, customfield_10000: 'A-900', components: [{ name: 'Anderes' }] }),
+    mk('A-2', { customfield_28000: null, components: [{ name: 'Logistik' }] }),
+    mk('A-3', { customfield_28000: [{ value: ' Team  Reporting ' }] }),
+    mk('A-4', { customfield_28000: { displayName: 'Erika Musterfrau', key: 'emuster' } }),
+    mk('A-5', {}),
+  ];
+  const world = (props, fieldCode) => {
+    const log = [];
+    const fetch = (url) => {
+      log.push(decodeURIComponent(url));
+      if (/\/rest\/api\/2\/field$/.test(url)) {
+        return fieldCode ? { code: fieldCode, text: '{}' } : { code: 200, text: JSON.stringify([{ id: 'customfield_10000', name: 'Epic Link' }, { id: 'customfield_24301', name: 'Parent Epic Link' },
+          { id: 'customfield_28000', name: 'Functionally responsible' }, { id: 'customfield_5', name: 'Team' }]) };
+      }
+      return { code: 200, text: JSON.stringify({ total: issues.length, issues }) };
+    };
+    const rt = createRuntime({ scriptProperties: Object.assign({ DATA_SOURCE: 'live', JIRA_URL: 'https://jira.firma', JIRA_PAT: 'p' }, props || {}), fetch });
+    return { rt, log, read: () => new rt.JiraRestReader(rt.loadSettings()).searchIssues() };
+  };
+  const w = world();
+  const got = w.read();
+  assert.deepStrictEqual([...got.map((i) => i.stream)], ['Team Filiale', 'logistik', 'Team Reporting', null, null]);
+  assert.strictEqual(got[0].epic, 'A-900');
+  assert.ok(/fields=[^&]*customfield_10000,customfield_28000/.test(w.log[1]) && !/customfield_24301|customfield_10008/.test(w.log[1]), w.log[1]);
+  w.read();
+  assert.strictEqual(w.log.filter((u) => /\/field$/.test(u)).length, 1, 'Feldliste nur einmal gelesen (gemerkt)');
+  assert.strictEqual(w.rt.streamName_('Team UX/UI'), 'Team UX/UI');
+  // Anderes Feld per Name oder Kennung
+  const byName = world({ JIRA_STREAM_FIELD: 'team' });
+  byName.read();
+  assert.ok(/customfield_5/.test(byName.log[1]));
+  const byId = world({ JIRA_STREAM_FIELD: 'customfield_777' }, 500);
+  assert.deepStrictEqual([...byId.read().map((i) => i.stream)], ['anderes', 'logistik', null, null, null]);
+  assert.ok(/customfield_10008,customfield_777/.test(byId.log[1]), 'Feldliste nicht lesbar: Vorgabe für das Epic, Kennung wie eingestellt');
+  byId.read();
+  assert.strictEqual(byId.log.filter((u) => /\/field$/.test(u)).length, 1, 'auch der Fehlschlag wird kurz gemerkt');
+});
+
+test('Kein JSON: Seitentitel und Weiterleitungsziel werden genannt (z. B. SSO statt PAT)', () => {
+  const fetch = (url, req) => (req.followRedirects === false
+    ? { code: 302, text: '', headers: { Location: 'https://sso.firma.de/login?ticket=geheim' } }
+    : { code: 200, text: '<html><head><title>Anmelden - Confluence</title></head></html>' });
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_PAT: 'p', CONFLUENCE_SPACES: 'ADINT' }, fetch });
+  assert.throws(() => new rt.ConfluenceRest(rt.loadSettings()).pages(), (e) => {
+    assert.ok(/kein JSON \(Seite „Anmelden - Confluence“, leitet weiter nach https:\/\/sso\.firma\.de\/login\)/.test(e.message), e.message);
+    assert.ok(!/geheim/.test(e.message));
+    return true;
+  });
+});
+
+test('Confluence hinter Anmeldeseite: die Suche läuft mit Jira weiter und zeigt einen Hinweis', () => {
+  const log = [];
+  const systems = fakeSystems(log);
+  const fetch = (url, req) => (url.indexOf('/rest/api/content') >= 0 ? { code: 200, text: '<html><title>BIG-IP logout page</title></html>' } : systems(url, req));
+  const rt = createRuntime({ scriptProperties: LIVE, fetch });
+  const ctx = call(rt, 'POST', '/abgleich', { text: ['Bestellvorschlag Feiertage im Test berücksichtigen'] }).ctx;
+  assert.ok(ctx.notices.some((n) => /Confluence ist gerade nicht erreichbar.*BIG-IP/.test(n)), JSON.stringify(ctx.notices));
+  assert.ok(ctx.result.hits.some((h) => h.source === 'jira'), 'Treffer aus Jira');
+});
+
+function fakeVertex(log, failFirst) {
+  let calls = 0;
+  return (url, req, batch) => {
+    calls++;
+    const inst = JSON.parse(req.payload).instances;
+    log.push({ n: inst.length, parallel: batch ? batch.parallel : 1 });
+    if (failFirst && failFirst(calls, inst)) return { code: failFirst.code || 500, text: '{}' };
+    return { code: 200, text: JSON.stringify({ predictions: inst.map((x) => {
+      const v = new Array(768).fill(0); const h = String(x.content).length; v[h % 768] = 1; v[(h * 7) % 768] += 0.5;
+      return { embeddings: { values: v } }; }) }) };
+  };
+}
+const texts = (n) => Array.from({ length: n }, (_, i) => 'Ticket Nummer ' + i + ' ' + 'x'.repeat(i % 50));
+
+test('Vertex-Embeddings: parallel, kompakt im Cache (wenige Einträge), zweiter Lauf ohne Aufruf', () => {
+  const log = [];
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex(log) });
+  const emb = new rt.VertexEmbedder('p', 'global', 'text-multilingual-embedding-002');
+  const a = emb.embed(texts(2000));
+  assert.strictEqual(log.length, 40);
+  assert.ok(log.some((l) => l.parallel > 1), 'fetchAll wird genutzt');
+  assert.ok(rt.__cache.size() <= 128, 'höchstens 128 Cache-Einträge, waren ' + rt.__cache.size());
+  log.length = 0;
+  const b = emb.embed(texts(2000));
+  assert.strictEqual(log.length, 0, 'zweiter Lauf aus dem Cache');
+  const dot = a[7].reduce((s, v, i) => s + v * b[7][i], 0);
+  assert.ok(Math.abs(dot - 1) < 1e-9, 'gleiche Vektoren aus Cache und Neuberechnung');
+});
+
+test('Vertex-Embeddings: Fehler in einem Paket behält die fertigen Vektoren, 429 wird einmal wiederholt', () => {
+  const log = [];
+  const fail = (calls, inst) => /Nummer 0 /.test(inst[0].content);
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex(log, fail) });
+  const emb = new rt.VertexEmbedder('p', 'global', 'm');
+  assert.throws(() => emb.embed(texts(300)), (e) => e instanceof rt.LlmUnavailable && /HTTP 500/.test(e.message));
+  log.length = 0;
+  const rt2 = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex(log), cache: rt.__cache });
+  new rt2.VertexEmbedder('p', 'global', 'm').embed(texts(300));
+  assert.strictEqual(log.length, 1, 'nur das fehlgeschlagene Paket wird neu geholt, waren ' + log.length);
+  const log3 = [];
+  let tries = 0;
+  const once429 = Object.assign(() => ++tries === 1, { code: 429 });
+  const rt3 = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex(log3, once429) });
+  assert.strictEqual(new rt3.VertexEmbedder('p', 'global', 'm').embed(texts(10)).length, 10);
+  assert.strictEqual(log3.length, 2);
+});
+
+test('Cache wie Apps Script: höchstens 1.000 Einträge, die kurzlebigen fliegen zuerst', () => {
+  const { memoryCache } = require('./runtime');
+  const c = memoryCache();
+  c.put('kurz', 'x', 300);
+  const lots = {}; for (let i = 0; i < 1000; i++) lots['lang' + i] = 'x';
+  c.putAll(lots, 21600);
+  assert.strictEqual(c.size(), 900);
+  assert.strictEqual(c.get('kurz'), null);
+  assert.throws(() => c.put('gross', 'ä'.repeat(60000)), /too large/);
+  c.advance(21601);
+  assert.strictEqual(c.get('lang1'), null);
+});
+
+test('Ladezeit: unveränderte Seite kommt als {same}, Messwerte mit _perf, Log-Zeile je Aufruf', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const first = call(rt, 'GET', '/abgleich');
+  assert.ok(first.etag && first.template);
+  const again = call(rt, 'GET', '/abgleich', { _etag: [first.etag] });
+  assert.deepStrictEqual(again, { same: true, etag: first.etag });
+  assert.ok(call(rt, 'GET', '/abgleich', { _etag: ['alt'] }).template, 'anderer Stand liefert die ganze Seite');
+  const perf = call(rt, 'GET', '/abgleich', { _perf: ['1'] }).perf;
+  assert.ok(perf && perf.ms >= 0 && perf.bytes > 0, JSON.stringify(perf));
+  assert.ok(rt.__logs.some((l) => /^api GET \/abgleich \d+ ms/.test(l)), 'Log-Zeile „api <route> <ms> ms“');
+  assert.strictEqual(call(rt, 'POST', '/abgleich', { text: [W0] }).etag, undefined, 'POST ohne Kennung');
+});
+
+test('Netz wackelt: GET wird mit Wartezeit wiederholt, POST nicht', () => {
+  const log = [];
+  let fails = 0;
+  const systems = fakeSystems(log);
+  const flaky = (url, req) => (req.method === 'get' && /rest\/api\/2\/search/.test(url) && fails++ < 2 ? { code: 503, text: '' } : systems(url, req));
+  const rt = createRuntime({ scriptProperties: LIVE, fetch: flaky, email: 'chris@firma.de' });
+  const notices = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx.notices;
+  assert.ok(!notices.some((n) => /Jira ist gerade nicht erreichbar/.test(n)), 'nach zwei 503 klappt der dritte Versuch: ' + JSON.stringify(notices));
+  assert.ok(fails >= 3, 'zwei Fehlversuche, dann der dritte');
+});
+
+test('Nur lesen: kein POST/PUT/DELETE an Jira und Confluence, auch nicht mit alter Schreib-Einstellung', () => {
+  const log = [];
+  const systems = fakeSystems(log);
+  const methods = [];
+  const props = Object.assign({}, LIVE, { JIRA_WRITE_ENABLED: 'true' });
+  const rt = createRuntime({ scriptProperties: props, email: 'chris@firma.de',
+    fetch: (url, req) => { methods.push([String(req.method).toUpperCase(), url]); return systems(url, req); } });
+  // alle Wege der Oberfläche, auch die früherer Fassungen
+  for (const [m, p] of GONE) call(rt, m, p, { text: [W0], action: ['anlegen'] });
+  call(rt, 'GET', '/abgleich');
+  call(rt, 'GET', '/daten');
+  call(rt, 'POST', '/abgleich/vorschau', { text: [W0] });
+  call(rt, 'POST', '/abgleich', { text: [W0] });
+  call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'], ergaenzung: ['Heute manuell.'] });
+  assert.ok(methods.length >= 3, 'Live-Abrufe fanden statt');
+  // Erlaubt sind nur die zwei festen Ausnahmen der Sperre: Vertex AI und die Methode rank des Rerankers (beide ändern nichts).
+  const writes = methods.filter(([m, u]) => m !== 'GET' && !/^https:\/\/([a-z0-9-]+-)?aiplatform\.googleapis\.com\//.test(u) && !/^https:\/\/discoveryengine\.googleapis\.com\/v1\/projects\/[^/]+\/locations\/global\/rankingConfigs\/default_ranking_config:rank$/.test(u));
+  assert.deepStrictEqual(writes, [], 'nur GET an Jira & Co.');
+  // Die Sperre selbst: jede andere Methode an jede andere Adresse wird verweigert, bevor ein Aufruf rausgeht.
+  const before = methods.length;
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    for (const u of ['https://jira.firma.de/rest/api/2/issue', 'https://wiki.firma.de/rest/api/content', 'https://sn.firma.de/api/now/table/incident',
+      'https://aiplatform.googleapis.com.evil.de/x', 'https://evil.de/aiplatform.googleapis.com/']) {
+      assert.throws(() => rt.requestJson(m, u, { json: {} }), (e) => e instanceof rt.WriteDisabled && /Nur-Lesen-Sperre/.test(e.message), m + ' ' + u);
+    }
+  }
+  assert.strictEqual(methods.length, before, 'verweigerte Aufrufe gehen nicht raus');
+  assert.ok(typeof rt.JiraRestWriter === 'undefined' && typeof rt.ReadOnlyJiraWriter === 'undefined' && typeof rt.ticketCreate === 'undefined', 'kein Code zum Anlegen');
+});
+
+test('Ausgelieferte Fassung ohne Testdaten: DATA_SOURCE=mock gibt einen klaren Fehler, Standard ist live', () => {
+  const path = require('path');
+  const bundle = [path.join(__dirname, '..', 'bundle', 'Code.gs')];
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: bundle });
+  assert.strictEqual(typeof rt.MOCK_DATA, 'undefined');
+  assert.throws(() => rt.loadSettings(), /Testdaten sind in dieser Fassung nicht enthalten/);
+  const live = createRuntime({ scriptProperties: {}, codeFiles: bundle });
+  assert.strictEqual(live.loadSettings().dataSource, 'live');
+  const page = call(live, 'GET', '/abgleich');
+  assert.ok(page.template === 'abgleich' && !page.fatal, 'Startseite läuft ohne Einstellungen');
+});
+
+test('KI-Tageslimit je Person: danach kein Aufruf mehr, mit klarer Meldung; andere Personen haben ihr eigenes', () => {
+  const log = [];
+  const props = Object.assign({}, LIVE, { LLM_DAILY_LIMIT: '2' });
+  const rt = createRuntime({ scriptProperties: props, fetch: fakeSystems(log), email: 'a@firma.de' });
+  const llm = rt.buildContainer().llm;
+  for (let i = 0; i < 2; i++) assert.strictEqual(llm.generate('Frage', false), 'Antwort laut [1].');
+  const sent = log.length;
+  assert.throws(() => llm.generate('Frage', false), (e) => e instanceof rt.LlmUnavailable && /Tageslimit/.test(e.message));
+  assert.strictEqual(log.length, sent, 'über dem Limit geht kein Aufruf raus');
+  const other = createRuntime({ scriptProperties: props, fetch: fakeSystems(log), email: 'b@firma.de', cache: rt.__cache });
+  assert.strictEqual(other.buildContainer().llm.generate('Frage', false), 'Antwort laut [1].', 'andere Person hat eigenes Limit');
+});
+
+test('Seite ohne Kommentare (minify): Skripte bleiben gültig, die Oberfläche zeichnet gekürzt dasselbe', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const { stripHtml, stripJs } = require('./minify');
+  const SRC = path.join(__dirname, '..', 'src');
+  for (const f of fs.readdirSync(SRC).filter((x) => x.endsWith('.html'))) {
+    const out = stripHtml(fs.readFileSync(path.join(SRC, f), 'utf8'));
+    (out.match(/<script>([\s\S]*?)<\/script>/g) || []).forEach((s) => new vm.Script(s.slice(8, -9).replace(/<\?!?=[\s\S]*?\?>/g, '0'), { filename: f }));
+    assert.ok(!/<!--/.test(out), f + ' enthält noch HTML-Kommentare');
+  }
+  // JsApp in einer kleinen Nachbildung des Browsers laufen lassen: volle und gekürzte Fassung zeichnen dasselbe HTML.
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const ctx = call(rt, 'POST', '/abgleich', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können.'], modus: ['wunsch'] });
+  const drawn = (strip) => {
+    const html = fs.readFileSync(path.join(SRC, 'JsApp.html'), 'utf8');
+    const code = /<script>([\s\S]*)<\/script>/.exec(strip ? stripHtml(html) : html)[1];
+    const app = { innerHTML: '', addEventListener: () => {} };
+    const sandbox = { MARK_SRC: 'mark.svg', JSON, Math, Promise, setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, FormData: function () {},
+      localStorage: { getItem: () => null, setItem: () => {} }, location: { hash: '' }, navigator: {},
+      document: { getElementById: (id) => (id === 'app' ? app : null), documentElement: { dataset: { theme: 'light' } }, querySelector: () => null, activeElement: null },
+      window: { APP_NAME: 'ReqAlign', addEventListener: () => {}, BOOT: { path: '/abgleich', promise: { then: (fn) => { const r = fn(JSON.stringify(ctx)); return { then: (g) => { g(r); return { catch: () => {} }; } }; } } } } };
+    sandbox.google = undefined;
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+    return app.innerHTML;
+  };
+  const full = drawn(false);
+  assert.ok(/ADF-1021/.test(full) && /data-copy=/.test(full) && /h-verdict/.test(full) && /class="composer"/.test(full), full.slice(0, 300));
+  assert.strictEqual(drawn(true), full);
+  assert.strictEqual(stripJs("var a = 1 / 2; // x\nvar r = /\\/\\/[^/]*/g; /* y */ var s = '// z';\nvar t = `a ${ {b: 1}.b } // c`;"),
+    "var a = 1 / 2;\nvar r = /\\/\\/[^/]*/g;  var s = '// z';\nvar t = `a ${ {b: 1}.b } // c`;");
+});
+
+test('Gebündelte Fassung (bundle/) ist aktuell und rechnet gleich', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const before = fs.readFileSync(path.join(__dirname, '..', 'bundle', 'Code.gs'), 'utf8');
+  require('child_process').execFileSync(process.execPath, [path.join(__dirname, 'bundle.js')]);
+  assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'bundle', 'Code.gs'), 'utf8'), before, 'bundle/ war veraltet, jetzt neu erzeugt: bitte mit committen');
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: [path.join(__dirname, '..', 'bundle', 'Code.gs'), path.join(__dirname, '..', 'src', 'MockData.gs')] });
+  const a = call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx.result;
+  const b = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx.result;
+  assert.ok(a.draft.markup && a.hits.length);
+  assert.strictEqual(a.draft.markup, b.draft.markup);
+  assert.deepStrictEqual(a.hits.map((h) => [h.id, h.level, h.score]), b.hits.map((h) => [h.id, h.level, h.score]));
+  const html = fs.readFileSync(path.join(__dirname, '..', 'bundle', 'Index.html'), 'utf8');
+  assert.ok(!/include\(/.test(html), 'Index.html enthält noch include()');
+});
+
+
+test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihenfolge der Dateien)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = path.join(__dirname, '..', 'src');
+  const names = fs.readdirSync(src).filter((f) => f.endsWith('.gs')).sort();
+  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Cards.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
+  assert.ok(!names.includes('BigQuery.gs') && !names.includes('Vertex.gs'));
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: names.slice().reverse().map((f) => path.join(src, f)) });
+  const a = call(rt, 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
+  const b = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
+  assert.ok(a.hits.length >= 1);
+  assert.deepStrictEqual(a.hits.map((h) => [h.id, h.level, h.score]), b.hits.map((h) => [h.id, h.level, h.score]));
+});
+
+// ---------- Abgleich in den Drive-Speicher (Jira über das Country-Board, Confluence über REST) ----------
+
+const SYNC = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', JIRA_BOARD_ADFCR: '42249' });
+/** Welt mit Drive-Speicher: Jira über das Country-Board, Confluence über REST. */
+function syncWorld(extra) {
+  const log = [];
+  const systems = fakeSystems(log);
+  const board = [{ key: 'ADFCR-7', fields: { summary: 'Feiertage im Bestellvorschlag', description: 'Land AT braucht Feiertage',
+    status: { name: 'NEW REQUIREMENT' }, reporter: { emailAddress: 'chris@firma.de' }, updated: '2026-11-02T09:00:00.000+0100',
+    created: '2026-11-01T09:00:00.000+0100', resolutiondate: null, components: [], issuetype: { name: 'Story' } } }];
+  const fetch = (url, req) => {
+    if (url.indexOf('/rest/agile/1.0/board/42249/issue') >= 0) { log.push({ url, req }); return { code: 200, text: JSON.stringify({ total: board.length, issues: board }) }; }
+    return systems(url, req);
+  };
+  const drive = Object.assign({ 'speicher-ordner-1': [] }, (extra && extra.drive) || {});
+  const rt = createRuntime(Object.assign({ scriptProperties: SYNC, fetch, email: 'chris@firma.de' }, extra || {}, { drive }));
+  return Object.assign({ rt, log, board, drive }, storeView(drive));
+}
+/** Blick in den Speicher-Ordner: Verzeichnis und Abschnitte als flache Liste. */
+/** Stand und Verzeichnis des Speichers wie die App sie sieht: reqalign-store.json plus reqalign-docs-<quelle>*.json. */
+function storeMeta(files) {
+  const head = JSON.parse(files.find((f) => f.name === 'reqalign-store.json').text);
+  const docs = { jira: {}, confluence: {} };
+  files.filter((f) => /^reqalign-docs-/.test(f.name)).forEach((f) => Object.assign(docs[/docs-(\w+?)(-\d+)?\.json$/.exec(f.name)[1]], JSON.parse(f.text).docs));
+  return Object.assign({}, head, { docs });
+}
+function storeView(drive) {
+  const files = () => drive['speicher-ordner-1'];
+  const meta = () => storeMeta(files());
+  const chunks = (source) => {
+    const out = [];
+    files().filter((f) => f.name.startsWith('reqalign-chunks-' + (source || ''))).forEach((f) => {
+      const src = /chunks-(\w+)-/.exec(f.name)[1], docs = JSON.parse(f.text).docs;
+      Object.keys(docs).forEach((id) => docs[id].forEach((row) => out.push({ source: src, doc_id: id, chunk_no: row[0], heading: row[1], text: row[2], vec: row[3] })));
+    });
+    return out;
+  };
+  return { meta, chunks };
+}
+
+test('Abgleich: fällt Jira aus, läuft Confluence trotzdem; der Stand nennt den Fehler', () => {
+  const drive = { 'speicher-ordner-1': [] };
+  const rt = createRuntime({ scriptProperties: SYNC, email: 'chris@firma.de', drive,
+    fetch: (url, req) => (url.indexOf('jira.firma.de') >= 0 ? { code: 503, text: '' } : fakeSystems([])(url, req)) });
+  const rep = rt.abgleichVoll();
+  assert.strictEqual(rep.ok, false);
+  const meta = storeView(drive).meta();
+  assert.strictEqual(meta.state.jira.ok, false);
+  assert.ok(/HTTP 503/.test(meta.state.jira.note), meta.state.jira.note);
+  assert.strictEqual(meta.state.confluence.ok, true, 'Confluence lief trotzdem');
+  assert.deepStrictEqual(Object.keys(meta.docs.confluence), ['7']);
+});
+
+// ---------- Abgleich: Chunking, Hybrid-Suche, Reranker, Streams, Datenanalyse ----------
+
+test('Chunking: trennt an Überschriften, legt kleine Abschnitte zusammen, teilt lange mit Überlappung', () => {
+  const rt = createRuntime({});
+  const cfg = { chars: 400, overlap: 60 };
+  const jira = 'Vorwort zum Ticket.\nh3. 1. Ziel\nAls Disponent möchte ich Feiertage sehen.\n# erster Punkt\n# zweiter Punkt\nh3. 2. Mehrwert\nWeniger Abschriften.';
+  const secs = rt.sections_(jira, 'jira');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(secs.map((s) => [s.path, s.text]))), [['', 'Vorwort zum Ticket.'],
+    ['1. Ziel', 'Als Disponent möchte ich Feiertage sehen.\n# erster Punkt\n# zweiter Punkt'], ['2. Mehrwert', 'Weniger Abschriften.']], '„# “ ist in Jira eine Liste, keine Überschrift');
+  const small = rt.chunkDoc_({ source: 'jira', title: 'Feiertage', body: jira }, cfg);
+  assert.strictEqual(small.length, 1, 'kurzes Ticket bleibt ein Chunk');
+  assert.ok(small[0].embed_text.startsWith('Feiertage\n') && /2\. Mehrwert\nWeniger Abschriften\./.test(small[0].text));
+  const long = 'h2. Regeln\n' + Array.from({ length: 30 }, (_, i) => 'Satz Nummer ' + i + ' beschreibt eine Regel für den Bestellvorschlag.').join(' ') + '\nh2. Ausnahmen\nKeine.';
+  const chunks = rt.chunkDoc_({ source: 'jira', title: 'Lang', body: long }, cfg);
+  assert.ok(chunks.length >= 4, String(chunks.length));
+  assert.ok(chunks.every((c) => c.text.length <= cfg.chars + cfg.overlap + 10), JSON.stringify(chunks.map((c) => c.text.length)));
+  assert.ok(chunks.slice(0, -1).every((c) => c.heading === 'Regeln'));
+  assert.ok(chunks[1].text.startsWith('… ') && chunks[0].text.includes(chunks[1].text.slice(2, 30)), 'Überlappung mit dem Ende des vorigen Stücks');
+  assert.ok(chunks.every((c) => c.embed_text.startsWith('Lang › ')), 'Titel und Überschrift stehen in jedem Chunk');
+  for (let i = 0; i < 30; i++) assert.ok(chunks.some((c) => c.text.includes('Satz Nummer ' + i + ' ')), 'kein Satz geht verloren: ' + i);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.chunkDoc_({ source: 'jira', title: 'Nur Titel', body: '' }, cfg))),
+    [{ chunk_no: 0, heading: '', heads: [], text: '', embed_text: 'Nur Titel' }]);
+  const giant = rt.chunkDoc_({ source: 'confluence', title: 'X', body: 'wort '.repeat(40000) }, cfg);
+  assert.ok(giant.length <= 80, 'Obergrenze je Seite');
+});
+
+test('Confluence-HTML wird zu Text mit Aufbau: Überschriften, Absätze, Listen; verschachtelte Überschriften ergeben den Pfad', () => {
+  const rt = createRuntime({});
+  const text = rt.htmlToText_('<h1>Bestellung</h1><p>Erster   Absatz &amp; mehr.</p><h2>Feiertage</h2><ul><li>AT</li><li>CH</li></ul><script>x()</script><table><tr><td>a</td><td>b</td></tr></table>');
+  assert.strictEqual(text, '# Bestellung\n\nErster Absatz & mehr.\n\n## Feiertage\n\n- AT\n- CH\n\na | b');
+  assert.strictEqual(rt.htmlToText_('Zeile 1\n\n## Titel\nZeile 2 &amp; 3'), 'Zeile 1\n\n## Titel\nZeile 2 & 3', 'Text vom Knopf behält seine Zeilen');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.sections_(text, 'confluence').map((s) => s.path))), ['Bestellung', 'Bestellung › Feiertage']);
+  assert.strictEqual(rt.htmlToText_(null), '');
+});
+
+const RANK_URL = 'https://discoveryengine.googleapis.com/v1/projects/mein-projekt-123/locations/global/rankingConfigs/default_ranking_config:rank';
+
+/** Welt mit Drive-Speicher, mehreren Tickets (Streams/Epics) und einem Reranker nach Wahl. */
+function ragWorld(opts) {
+  opts = opts || {};
+  const w = syncWorld({ scriptProperties: Object.assign({}, SYNC, opts.props || {}) });
+  const mk = (key, summary, description, comp, epic) => ({ key, fields: { summary, description, status: { name: 'NEW REQUIREMENT' },
+    reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100', created: '2026-11-01T09:00:00.000+0100', resolutiondate: null,
+    components: comp ? [{ name: comp }] : [], issuetype: { name: 'Story' }, customfield_10008: epic || null } });
+  w.board.length = 0;
+  w.board.push(
+    mk('ADFCR-7', 'Feiertage im Bestellvorschlag', 'h3. 1. Ziel\nLand AT braucht Feiertage im Bestellvorschlag.\nh3. 2. Mehrwert\nWeniger Abschriften an Feiertagen.', 'Disposition', 'ADF-100'),
+    mk('ADFCR-8', 'Bestellvorschlag an Feiertagen anpassen', 'h3. 1. Ziel\nFeiertage je Land im Bestellvorschlag berücksichtigen.\nh3. 2. Mehrwert\nKeine Überbestände.', 'Disposition', 'ADF-100'),
+    mk('ADFCR-9', 'Leergut Rücknahme', 'Pfandflaschen am Automaten zählen', 'Logistik', 'ADF-200'));
+  return w;
+}
+const withRanker = (w, handler, log) => {
+  const inner = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (url.startsWith('https://discoveryengine.googleapis.com/')) {
+      log.push({ url, req });
+      const r = handler(JSON.parse(req.payload));
+      return { getResponseCode: () => r.code, getContentText: () => r.text, getHeaders: () => ({}) };
+    }
+    return inner(url, req);
+  };
+};
+const WISH = 'Wir brauchen im Bestellvorschlag die Feiertage je Land, damit an Feiertagen nicht zu viel bestellt wird.';
+
+test('Abgleich: Hybrid-Suche (Stichwörter + Vektor), Reranker ordnet, Treffer je Ticket', () => {
+  const w = ragWorld();
+  const ranks = [];
+  withRanker(w, (body) => ({ code: 200, text: JSON.stringify({ records: body.records.map((r) => ({ id: r.id, score: /ADFCR-8/.test(r.id) ? 0.97 : /ADFCR-7/.test(r.id) ? 0.9 : 0.02 })) }) }), ranks);
+  w.rt.abgleichEinrichten();
+  w.log.length = 0;
+  const ctx = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx;
+  assert.strictEqual(ctx.error, null);
+  const res = ctx.result;
+  assert.deepStrictEqual([res.search.lexical, res.search.vector, res.search.reranker], [true, true, 'ranking']);
+  assert.deepStrictEqual(res.hits.slice(0, 2).map((h) => h.id), ['ADFCR-8', 'ADFCR-7'], 'Reihenfolge vom Reranker');
+  assert.ok(res.hits.every((h) => ['duplicate', 'similar', 'related'].includes(h.level) && h.passages.length >= 1 && h.score >= 0 && h.score <= 100));
+  assert.ok(res.hits[0].by_keyword && res.hits[0].by_meaning);
+  // Reranker: genau die freigegebene Adresse, Google-Token, Projekt, Texte der Abschnitte
+  assert.strictEqual(ranks.length, 1);
+  assert.strictEqual(ranks[0].url, RANK_URL);
+  assert.strictEqual(ranks[0].req.headers['x-goog-user-project'], 'mein-projekt-123');
+  const sent = JSON.parse(ranks[0].req.payload);
+  assert.strictEqual(sent.model, 'semantic-ranker-default@latest');
+  assert.ok(sent.records.length >= 3 && sent.records.every((r) => r.id && r.title && r.content));
+  // Jira und Confluence wurden für die Suche nicht angefasst
+  assert.ok(!w.log.some((l) => /jira\.firma\.de|wiki\.firma\.de/.test(l.url)));
+});
+
+test('Abgleich: Streams und Epics kommen aus den ähnlichsten vorhandenen Tickets', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH], modus: ['pruefen'] }).ctx.result;
+  assert.strictEqual(res.stream_basis, 'tickets');
+  assert.strictEqual(res.streams[0].id, 'disposition');
+  assert.strictEqual(res.streams[0].name, 'Disposition & Bestellung');
+  assert.ok(res.streams[0].share > 50 && res.streams[0].examples.includes('ADFCR-7'), JSON.stringify(res.streams));
+  assert.strictEqual(res.epics[0].id, 'ADF-100');
+  assert.strictEqual(res.draft, null, 'Entwurf nur im Modus Wunsch');
+  assert.strictEqual(res.search.reranker, 'none');
+});
+
+test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert nach dem Vorbild ähnlicher Tickets', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  const inner = w.rt.UrlFetchApp.fetch;
+  const prompts = [];
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+      prompts.push(JSON.parse(req.payload).contents[0].parts[0].text);
+      const text = JSON.stringify({ title: 'Feiertage je Land im Bestellvorschlag', role: 'Disponent', goal: 'Feiertage je Land sehen', benefit: 'weniger Überbestand',
+        acceptance_criteria: ['Feiertage je Land gepflegt'], priority: 'Mittel', open_questions: ['Welche Länder zuerst?'] });
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), getHeaders: () => ({}) };
+    }
+    return inner(url, req);
+  };
+  w.rt.abgleichEinrichten();
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Kontakt: max@firma.at'], modus: ['wunsch'], country: ['AT'] }).ctx.result;
+  assert.strictEqual(res.draft.source, 'gemini');
+  assert.ok(/h3\. 1\. Ziel der Anforderung/.test(res.draft.markup) && /Land: AT/.test(res.draft.markup));
+  assert.ok(/Stream: Disposition & Bestellung/.test(res.draft.markup) && /Epic: ADF-100/.test(res.draft.markup), res.draft.markup);
+  assert.deepStrictEqual(res.draft.open_questions, ['Welche Länder zuerst?']);
+  assert.ok(res.guide.examples.length >= 2 && res.guide.examples[0].sections.includes('1. Ziel'), JSON.stringify(res.guide));
+  assert.ok(res.guide.sections.some((s) => s.name === '2. Mehrwert' && s.n >= 2));
+  assert.strictEqual(prompts.length, 1);
+  assert.ok(/So sind ähnliche, vorhandene Tickets formuliert/.test(prompts[0]) && /h3\. 1\. Ziel/.test(prompts[0]), 'Vorbilder im Prompt');
+  assert.ok(!/max@firma\.at/.test(prompts[0]) && /\[E-Mail\]/.test(prompts[0]), 'E-Mail-Adressen gehen nicht an die KI');
+});
+
+test('Was ist wirklich neu? Gemini zerlegt und prüft in einem Aufruf; erfundene Zitate und Quellen fallen weg', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  const inner = w.rt.UrlFetchApp.fetch;
+  const asked = [];
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (/:generateContent$/.test(url) && /einzelnen fachlichen Punkte/.test(req.payload)) {
+      const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
+      asked.push(prompt);
+      assert.strictEqual(JSON.parse(req.payload).generationConfig.thinkingConfig.thinkingBudget, 0, 'Punkte ohne Nachdenken (Wartezeit)');
+      const n = (prompt.match(/\[(\d+)\] Bestellvorschlag an Feiertagen anpassen/) || [])[1];
+      const text = JSON.stringify({ points: [
+        { text: 'Feiertage je Land im Bestellvorschlag', status: 'vorhanden', source: Number(n), quote: 'Steht so nirgends im Abschnitt.' },
+        { text: 'Leergut zählen', status: 'teilweise', source: 99, quote: 'x' },
+        { text: '  ', status: 'neu' },
+        { text: '- Push-Nachricht an die Filiale', status: 'neu', source: null }] });
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), getHeaders: () => ({}) };
+    }
+    return inner(url, req);
+  };
+  w.rt.abgleichEinrichten();
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Außerdem eine Push-Nachricht an max@firma.at.'], modus: ['pruefen'] }).ctx.result;
+  assert.strictEqual(asked.length, 1, 'ein Aufruf für alle Punkte');
+  assert.ok(!/max@firma\.at/.test(asked[0]) && /\[E-Mail\]/.test(asked[0]), 'E-Mail-Adressen gehen nicht an die KI');
+  const p = res.points;
+  assert.strictEqual(p.method, 'gemini');
+  assert.deepStrictEqual(p.items.map((it) => it.status), ['exists', 'new', 'new'], JSON.stringify(p.items));
+  assert.deepStrictEqual(p.counts, { exists: 1, partial: 0, new: 2 });
+  const ref = p.items[0].ref;
+  assert.strictEqual(ref.id, 'ADFCR-8');
+  assert.ok(ref.quote && !/nirgends/.test(ref.quote) && /Feiertage/.test(ref.quote), 'erfundenes Zitat ersetzt: ' + ref.quote);
+  assert.ok(ref.hit >= 0 && res.hits[ref.hit].id === 'ADFCR-8', 'Sprung zur Quelle');
+  assert.strictEqual(p.items[1].ref, null, 'Quelle außerhalb der Liste: neu');
+  assert.strictEqual(p.items[2].text, 'Push-Nachricht an die Filiale');
+});
+
+test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf nur mit dem Neuen und Abgrenzung', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  assert.deepStrictEqual([...rt.splitPoints_('Bestellvorschlag an Feiertagen: im Wareneingang sollen Teillieferungen berücksichtigt werden')],
+    ['Bestellvorschlag an Feiertagen', 'Im Wareneingang sollen Teillieferungen berücksichtigt werden']);
+  assert.deepStrictEqual([...rt.splitPoints_('Der Bestand soll sichtbar sein. Damit die Filiale planen kann.')], ['Der Bestand soll sichtbar sein, damit die Filiale planen kann']);
+  assert.deepStrictEqual([...rt.splitPoints_('Die Prognose z. B. je Filiale anzeigen und speichern')], ['Die Prognose z. B. je Filiale anzeigen und speichern']);
+  assert.strictEqual(rt.splitPoints_(Array.from({ length: 9 }, (_, i) => 'Punkt Nummer ' + i + ' soll gelten.').join(' ')).length, 6);
+  const page = call(rt, 'GET', '/abgleich').ctx;
+  const res = call(rt, 'POST', '/abgleich', { text: [page.examples[2].text], modus: ['wunsch'] }).ctx.result;
+  const p = res.points;
+  assert.strictEqual(p.method, 'offline');
+  assert.deepStrictEqual(p.items.map((it) => [it.status, it.ref && it.ref.id]), [['exists', 'ADF-1021'], ['exists', 'ADF-1059'], ['new', null]], JSON.stringify(p.items));
+  p.items.filter((it) => it.ref).forEach((it) => {
+    assert.ok(it.ref.quote.length > 20 && it.ref.hit >= 0 && res.hits[it.ref.hit].id === it.ref.id, JSON.stringify(it.ref));
+  });
+  assert.deepStrictEqual(res.draft.scope, { only_new: true, fresh: 1, known: 2 });
+  assert.ok(/Restmenge/.test(res.draft.title) && !/Palettenetikett/.test(res.draft.title), res.draft.title);
+  assert.ok(/h3\. Abgrenzung \(gibt es schon\)/.test(res.draft.markup) && /vorhanden in \[ADF-1021\|https:/.test(res.draft.markup), res.draft.markup);
+  // Gibt es alles schon: Grundlage bleibt der ganze Wunsch
+  const all = call(rt, 'POST', '/abgleich', { text: ['Bestellvorschlag an Feiertagen: im Wareneingang sollen Teillieferungen berücksichtigt werden'], modus: ['wunsch'] }).ctx.result;
+  assert.deepStrictEqual(all.draft.scope, { only_new: false, fresh: 0, known: 2 });
+  // Nichts gefunden: alles neu, kein Entwurf mit Abgrenzung
+  const none = call(rt, 'POST', '/abgleich', { text: ['Xylophon Quastenflosser Zeppelin Orgelpfeife'], modus: ['wunsch'] }).ctx.result;
+  assert.ok(none.points.items.every((it) => it.status === 'new' && it.ref === null) && !/Abgrenzung/.test(none.draft.markup));
+});
+
+test('Gemini als Reranker läuft ohne Nachdenken; lehnt das Modell die Einstellung ab, geht es normal weiter', () => {
+  const run = (reject) => {
+    const w = ragWorld({ props: { RERANKER: 'gemini' } });
+    const inner = w.rt.UrlFetchApp.fetch, bodies = [];
+    w.rt.UrlFetchApp.fetch = (url, req) => {
+      if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+        const body = JSON.parse(req.payload);
+        bodies.push(body.generationConfig);
+        if (reject && body.generationConfig.thinkingConfig) return { getResponseCode: () => 400, getContentText: () => '{"error":{"message":"thinking is not supported"}}', getHeaders: () => ({}) };
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scores: { 1: 90 } }) }] } }] }), getHeaders: () => ({}) };
+      }
+      return inner(url, req);
+    };
+    w.rt.abgleichEinrichten();
+    const a = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+    const b = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Bitte bald.'] }).ctx.result;
+    return { bodies, used: [a.search.reranker, b.search.reranker] };
+  };
+  const ok = run(false);
+  assert.deepStrictEqual(ok.used, ['gemini', 'gemini']);
+  assert.ok(ok.bodies.every((g) => g.thinkingConfig && g.thinkingConfig.thinkingBudget === 0), JSON.stringify(ok.bodies));
+  const no = run(true);
+  assert.deepStrictEqual(no.used, ['gemini', 'gemini']);
+  assert.deepStrictEqual(no.bodies.map((g) => !!g.thinkingConfig), [true, false, false], 'einmal versucht, dann gemerkt');
+});
+
+test('Reranker fällt aus: Gemini springt ein, sonst bleibt die Reihenfolge der Suche; der Hinweis nennt den Grund', () => {
+  const w = ragWorld();
+  const ranks = [];
+  withRanker(w, () => ({ code: 403, text: '{"error":{"message":"Discovery Engine API has not been used"}}' }), ranks);
+  const inner = w.rt.UrlFetchApp.fetch;
+  let gemini = 0;
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+      gemini += 1;
+      const list = JSON.parse(req.payload).contents[0].parts[0].text;
+      const scores = {};
+      list.split('\n').forEach((l) => { const m = /^\[(\d+)\] /.exec(l); if (m) scores[m[1]] = /Leergut/.test(l) ? 99 : 5; });
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scores }) }] } }] }), getHeaders: () => ({}) };
+    }
+    return inner(url, req);
+  };
+  w.rt.abgleichEinrichten();
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+  assert.strictEqual(res.search.reranker, 'gemini');
+  assert.ok(/Ranking API\) nicht erreichbar/.test(res.search.note) && /HTTP 403/.test(res.search.note), res.search.note);
+  assert.strictEqual(res.hits.find((h) => h.id === 'ADFCR-9').rerank, 0.99);
+  assert.strictEqual(gemini, 1);
+  call(w.rt, 'POST', '/abgleich', { text: [WISH] });
+  assert.strictEqual(ranks.length, 1, 'eine abgeschaltete API wird nicht bei jeder Suche erneut gefragt');
+  // Ohne Gemini-Antwort: Reihenfolge der Suche, kein Absturz
+  const w2 = ragWorld();
+  withRanker(w2, () => ({ code: 500, text: 'kaputt' }), []);
+  w2.rt.abgleichEinrichten();
+  const res2 = call(w2.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+  assert.strictEqual(res2.search.reranker, 'none');
+  assert.ok(res2.hits.length >= 2 && /Gemini als Reranker nicht nutzbar/.test(res2.search.note), res2.search.note);
+});
+
+test('Sperre: beim Reranker ist nur die Methode rank frei, sonst bleibt alles gesperrt', () => {
+  const rt = createRuntime({ scriptProperties: LIVE, fetch: () => ({ code: 200, text: '{"records":[]}' }) });
+  rt.requestJson('POST', RANK_URL, { json: {} });
+  ['https://discoveryengine.googleapis.com/v1/projects/p/locations/global/collections/x/dataStores/y/documents',
+    RANK_URL.replace(':rank', ':delete'), RANK_URL + '/x', RANK_URL.replace('https://', 'https://evil.example/'),
+    'https://discoveryengine.googleapis.com.evil.example/v1/projects/p/locations/global/rankingConfigs/default_ranking_config:rank']
+    .forEach((u) => assert.throws(() => rt.requestJson('POST', u, { json: {} }), rt.WriteDisabled, u));
+  assert.throws(() => rt.requestJson('DELETE', RANK_URL, {}), rt.WriteDisabled);
+});
+
+test('Vertex fällt aus: die Suche rechnet die Ähnlichkeit ohne Netz weiter und sagt das', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const inner = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) ? { getResponseCode: () => 503, getContentText: () => '', getHeaders: () => ({}) } : inner(url, req));
+  w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
+  w.rt.__cache.advance(99999);
+  const ctx = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx;
+  assert.deepStrictEqual([ctx.result.search.lexical, ctx.result.search.vector], [true, true]);
+  assert.ok(ctx.result.hits.some((h) => h.id === 'ADFCR-8' && h.by_keyword), JSON.stringify(ctx.result.hits.map((h) => [h.id, h.level])));
+  assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)));
+});
+
+test('Neue Chunk-Einstellung: alles wird neu zerlegt; geänderter Text ersetzt seine alten Chunks; gelöschte Tickets verschwinden', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const before = w.chunks('jira').length;
+  w.board[0].fields.description = 'h3. 1. Ziel\n' + 'Feiertage je Land sind wichtig für die Bestellung. '.repeat(60);
+  w.rt.abgleich();
+  const seven = w.chunks('jira').filter((c) => c.doc_id === 'ADFCR-7');
+  assert.ok(seven.length >= 3 && seven.every((c) => c.vec), String(seven.length));
+  assert.deepStrictEqual(seven.map((c) => c.chunk_no).sort((a, b) => a - b), seven.map((_, i) => i), 'alte Chunks ersetzt, keine doppelten');
+  assert.strictEqual(w.chunks('jira').length, before - 1 + seven.length);
+  // andere Größe → Kennung passt nicht mehr → der nächste Lauf zerlegt alles neu
+  const drive2 = { 'speicher-ordner-1': w.drive['speicher-ordner-1'] };
+  const rt2 = createRuntime({ scriptProperties: Object.assign({}, SYNC, { RERANKER: 'none', CHUNK_CHARS: '600', CHUNK_OVERLAP: '60' }), fetch: (url, req) => { const r = w.rt.UrlFetchApp.fetch(url, req); return { code: r.getResponseCode(), text: r.getContentText() }; }, email: 'chris@firma.de', drive: drive2 });
+  rt2.abgleichVoll();
+  const jira = w.meta().docs.jira;
+  assert.ok(Object.keys(jira).every((k) => /\|v1\|600\|60\|/.test(jira[k].m) && jira[k].h), JSON.stringify(Object.keys(jira).map((k) => jira[k].m)));
+  assert.ok(w.chunks('jira').filter((c) => c.doc_id === 'ADFCR-7').length > seven.length, 'kleinere Chunks, also mehr');
+  w.board.splice(2, 1);
+  rt2.abgleichVoll();
+  assert.ok(!w.chunks('jira').some((c) => c.doc_id === 'ADFCR-9') && !w.meta().docs.jira['ADFCR-9']);
+});
+
+test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, aus dem Drive-Speicher und ohne', () => {
+  const w = ragWorld({ props: { RERANKER: 'none', USER_ROLES: '{"chris@firma.de": "Admin"}' } });
+  for (let i = 0; i < 12; i++) w.board.push({ key: 'ADFCR-' + (100 + i), fields: { summary: i < 2 ? 'Doppelter Titel' : 'Ticket ' + i,
+    description: i === 5 ? '' : 'h3. 1. Ziel\n' + 'Regel für die Filiale und den Bestand. '.repeat(20 + 6 * i) + '\nh3. 2. Mehrwert\nWeniger Aufwand.',
+    status: { name: i % 2 ? 'DONE' : 'NEW REQUIREMENT' }, reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100',
+    created: '2026-11-01T09:00:00.000+0100', resolutiondate: null, components: [{ name: 'Logistik' }], issuetype: { name: 'Story' } } });
+  w.rt.abgleichEinrichten();
+  const ctx = call(w.rt, 'GET', '/daten').ctx;
+  assert.strictEqual(ctx.error, null);
+  const rep = ctx.report, jira = rep.sources.find((s) => s.source === 'jira');
+  assert.strictEqual(rep.mode, 'drive');
+  assert.deepStrictEqual([jira.docs, jira.empty, jira.dup_titles], [16, 1, 1]);
+  assert.ok(jira.len.p50 > 500 && jira.len.max > jira.len.p50 && jira.structure.with_headings > 80 && jira.structure.sample === 16, JSON.stringify(jira));
+  assert.ok(rep.advice.chars >= 600 && rep.advice.chars <= 1600 && rep.advice.chars % 100 === 0 && rep.advice.overlap > 0, JSON.stringify(rep.advice));
+  assert.ok(rep.advice.est_chunks >= 16 && rep.advice.lines.some((l) => /haben Überschriften: getrennt wird an den Überschriften/.test(l)));
+  assert.ok(rep.advice.lines.some((l) => /keinen Text/.test(l)) && rep.advice.lines.some((l) => /Titel, den es schon gibt/.test(l)));
+  assert.ok(rep.groups.stream.some((g) => g.name === 'logistik' && g.n === 13) && rep.groups.status.length >= 2);
+  assert.ok(rep.chunks.find((x) => x.source === 'jira').embedded >= 16);
+  assert.ok(ctx.sync.some((s) => s.source === 'jira' && s.ok));
+  assert.ok(/Empfehlung: CHUNK_CHARS = \d+, CHUNK_OVERLAP = \d+/.test(w.rt.datenanalyse()));
+  // im Speicher (Testdaten): dieselbe Auswertung ohne Drive-Speicher
+  const mem = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'GET', '/daten').ctx;
+  assert.strictEqual(mem.report.mode, 'memory');
+  assert.ok(mem.report.sources.find((s) => s.source === 'jira').docs > 20 && mem.report.advice.differs === false, 'kurze Tickets: Einstellung passt schon');
+});
+
+test('Abgleich im Speicher (Testdaten): Duplikat erkannt, Stream aus den Nachbarn, zu kurze Eingabe wird freundlich abgelehnt', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const page = call(rt, 'GET', '/abgleich').ctx;
+  assert.ok(page.examples.length >= 3 && page.result === null && page.store === 'memory');
+  const ctx = call(rt, 'POST', '/abgleich', { text: [page.examples[2].text], modus: ['wunsch'], quelle: ['jira'] }).ctx;
+  assert.strictEqual(ctx.result.verdict.level, 'duplicate');
+  assert.strictEqual(ctx.result.hits[0].id, 'ADF-1021');
+  assert.ok(ctx.result.hits.every((h) => h.source === 'jira'), 'Quellenfilter');
+  assert.strictEqual(ctx.result.streams[0].id, 'logistik');
+  assert.ok(/h2\. /.test(ctx.result.draft.markup));
+  assert.strictEqual(call(rt, 'POST', '/abgleich', { text: ['zu kurz'] }).ctx.error, 'Bitte beschreibe das Anliegen in einem ganzen Satz.');
+  const none = call(rt, 'POST', '/abgleich', { text: ['Xylophon Quastenflosser Zeppelin Orgelpfeife'] }).ctx.result;
+  assert.strictEqual(none.verdict.level, 'new');
+  assert.ok(Array.isArray(rt.sucheTesten()));
+});
+
+// ---------- Drive-Speicher (Confluence über das API-Portal) ----------
+
+const PORTAL = 'https://api.firma.de/confluence/v1/rest/api';
+const STORE = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', USER_ROLES: '{"chris@firma.de": "Admin"}', CONFLUENCE_SPACES: 'ADINT', CONFLUENCE_API_BASE: PORTAL + '/',
+  CONFLUENCE_API_KEY_HEADER: 'request.header.apikey', CONFLUENCE_API_KEY: 'geheim-k' });
+
+function storeWorld(extra) {
+  const log = [];
+  const systems = fakeSystems(log);
+  const pages = {
+    7: { title: 'Feiertagslogik', html: '<h2>Ziel</h2><p>Feiertage je Land werden im Bestellvorschlag berücksichtigt.</p>' },
+    8: { title: 'Leergut Rücknahme', html: '<p>Pfandflaschen werden an der Kasse zurückgenommen &amp; gezählt.</p>' }
+  };
+  const toRow = (id) => ({ id, title: pages[id].title, body: { storage: { value: pages[id].html } }, version: { when: '2026-11-30T10:00:00.000+01:00' }, _links: { webui: '/pages/' + id } });
+  const fetch = (url, req) => {
+    if (url.startsWith(PORTAL)) {
+      log.push({ url, req });
+      if (url.startsWith(PORTAL + '/content/search')) {
+        const ids = Object.keys(pages).filter((id) => pages[id].changed);
+        return { code: 200, text: JSON.stringify({ results: ids.map(toRow), _links: {} }) };
+      }
+      if (url.startsWith(PORTAL + '/content?')) {
+        const start = +((/[?&]start=(\d+)/.exec(url) || [])[1] || 0), limit = +((/[?&]limit=(\d+)/.exec(url) || [])[1] || 50);
+        const ids = Object.keys(pages), part = ids.slice(start, start + Math.min(limit, 50)); // der Server liefert höchstens 50 je Anfrage
+        return { code: 200, text: JSON.stringify({ results: part.map(toRow), _links: start + part.length < ids.length ? { next: '/content?start=' + (start + part.length) } : {} }) };
+      }
+      return { code: 404, text: '{}' };
+    }
+    return systems(url, req);
+  };
+  const drive = { 'speicher-ordner-1': [] };
+  const rt = createRuntime(Object.assign({ scriptProperties: STORE, fetch, email: 'chris@firma.de', drive }, extra || {}));
+  const file = (name) => drive['speicher-ordner-1'].find((f) => f.name === name);
+  const json = (name) => JSON.parse(file(name).text);
+  const chunksOf = (source) => {
+    const out = {};
+    drive['speicher-ordner-1'].filter((f) => f.name.startsWith('reqalign-chunks-' + source + '-')).forEach((f) => Object.assign(out, JSON.parse(f.text).docs));
+    return out;
+  };
+  const pendingCount = () => drive['speicher-ordner-1'].filter((f) => /^reqalign-pending/.test(f.name))
+    .reduce((n, f) => n + Object.values(JSON.parse(f.text).docs).reduce((m, d) => m + Object.keys(d).length, 0), 0);
+  const meta = () => storeMeta(drive['speicher-ordner-1']);
+  return { rt, log, pages, drive, file, json, meta, chunksOf, pendingCount };
+}
+
+test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit kurzen Vektoren in den eigenen Ordner', () => {
+  const w = storeWorld();
+  const report = w.rt.abgleichEinrichten();
+  assert.ok(report.ok, JSON.stringify(report));
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => [t.fn, t.minutes]), [['abgleich', 15]]);
+  const meta = w.meta();
+  assert.deepStrictEqual(Object.keys(meta.docs.jira), ['ADF-1']);
+  assert.deepStrictEqual(Object.keys(meta.docs.confluence).sort(), ['7', '8']);
+  assert.ok(meta.docs.confluence['7'].h && /\|256$/.test(meta.docs.confluence['7'].m), JSON.stringify(meta.docs.confluence['7']));
+  assert.strictEqual(meta.docs.confluence['7'].u, 'https://wiki.firma.de/pages/7', 'Links zeigen auf Confluence, nicht aufs Portal');
+  const conf = w.chunksOf('confluence');
+  assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
+  assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
+  const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
+  assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
+  assert.ok(w.log.filter((l) => l.url.indexOf('aiplatform') < 0).every((l) => l.req.method === 'get'), 'Jira und Confluence nur GET');
+  const pred = w.log.find((l) => /:predict$/.test(l.url));
+  assert.strictEqual(JSON.parse(pred.req.payload).parameters.outputDimensionality, 256);
+  assert.ok(!JSON.stringify(w.rt.__logs).includes('geheim-k'), 'Schlüssel nie im Protokoll');
+});
+
+test('Drive-Speicher: Suche liest nur den Speicher (kein Abruf von Jira/Confluence) und findet Confluence-Seiten', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.log.length = 0;
+  const page = call(w.rt, 'GET', '/abgleich').ctx;
+  assert.strictEqual(page.store, 'drive');
+  const ctx = call(w.rt, 'POST', '/abgleich', { text: ['Pfandflaschen sollen an der Kasse zurückgenommen und gezählt werden.'], modus: ['pruefen'], quelle: ['confluence'] }).ctx;
+  assert.ok(!ctx.error, ctx.error);
+  assert.strictEqual(ctx.result.hits[0].id, '8', JSON.stringify(ctx.result.hits.map((h) => h.id)));
+  assert.ok(!w.log.some((l) => l.url.startsWith(PORTAL)), 'Suche fragt das Portal nicht');
+  const daten = call(w.rt, 'GET', '/daten').ctx;
+  assert.strictEqual(daten.store, 'drive');
+  assert.ok(daten.sync.some((x) => x.source === 'confluence' && x.ok), JSON.stringify(daten.sync));
+});
+
+test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet nur sie neu ein', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.log.length = 0;
+  w.pages[8].html = '<p>Pfandflaschen und Kisten werden zurückgenommen.</p>';
+  w.pages[8].changed = true;
+  const report = w.rt.abgleich();
+  assert.ok(report.ok, JSON.stringify(report));
+  const search = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.ok(search.length && search.every((l) => l.url.startsWith(PORTAL + '/content/search')), 'nur die CQL-Suche');
+  assert.ok(/lastmodified/.test(decodeURIComponent(search[0].url)) && /space = "ADINT"/.test(decodeURIComponent(search[0].url).replace(/\+/g, ' ')));
+  assert.strictEqual(report.embedded, w.chunksOf('confluence')['8'].length, 'nur die geänderte Seite');
+  assert.ok(/Kisten/.test(w.chunksOf('confluence')['8'][0][2]));
+  assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
+});
+
+test('Bewertung: Kennzahlen rechnen richtig (Recall, MRR, nDCG, Stream)', () => {
+  const rt = createRuntime({});
+  const gold = { 'jira:B': 2, 'jira:C': 1 };
+  const perfect = rt.evalRanking_(['jira:B', 'jira:C', 'jira:X'], gold);
+  assert.deepStrictEqual([perfect.recall5, perfect.mrr10, perfect.ndcg10], [1, 1, 1]);
+  const late = rt.evalRanking_(['jira:X', 'jira:Y', 'jira:B'], gold);
+  assert.strictEqual(late.recall5, 0.5);
+  assert.ok(Math.abs(late.mrr10 - 1 / 3) < 1e-9);
+  assert.ok(late.ndcg10 > 0 && late.ndcg10 < 1);
+  const none = rt.evalRanking_(['jira:X'], gold);
+  assert.deepStrictEqual([none.recall10, none.mrr10, none.ndcg10], [0, 0, 0]);
+  assert.strictEqual(rt.evalRanking_(['jira:X'], {}), null);
+  assert.deepStrictEqual({ ...rt.evalStream_([{ id: 'logistik' }, { id: 'disposition' }], 'disposition') }, { stream1: 0, stream3: 1 });
+});
+
+test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-baseline.json)', () => {
+  const { runEval, readBaseline, KEYS } = require('./eval');
+  const { run } = runEval();
+  const base = readBaseline();
+  assert.ok(base, 'dev/eval-baseline.json fehlt');
+  assert.ok(run.wish_cases >= 10 && run.dup_cases >= 10 && run.stream_cases >= 20, JSON.stringify(run));
+  KEYS.forEach((k) => assert.ok(run.metrics[k] >= base.metrics[k] - 1e-9, k + ': ' + run.metrics[k] + ' < Baseline ' + base.metrics[k]));
+});
+
+test('Diagnose der Bewertung: Wünsche und Duplikate, Rang je Suchweg, Vergleich der Gewichte, ohne Sprachmodell und ohne Schreiben', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const files = JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes]));
+  w.log.length = 0;
+  const res = w.rt.bewertenDiagnose();
+  const text = res.lines.join('\n');
+  const wish = res.groups[0], dup = res.groups[1];
+  assert.strictEqual(wish.name, 'Wünsche');
+  assert.strictEqual(wish.cases, 14);
+  assert.strictEqual(dup.cases, 14);
+  [wish, dup].forEach((g) => {
+    assert.strictEqual(g.agg.top10.length, 5);
+    g.agg.top10.forEach((n, i) => assert.ok(n <= g.agg.pool[i] && g.agg.pool[i] <= g.cases, JSON.stringify(g.agg)));
+    assert.ok(g.agg.now10 <= g.agg.now, JSON.stringify(g.agg));
+  });
+  assert.ok(dup.agg.now10 >= 8, 'die meisten Duplikate des Prüfdatensatzes stehen vorn: ' + JSON.stringify(dup.agg));
+  assert.strictEqual(dup.agg.pool[3], dup.agg.now, 'die Variante 1 zu 2 ist die, mit der die Suche rechnet');
+  assert.ok(/ADF-101 → ADF-102: Stichwörter Rang \d+, Bedeutung Rang \d+/.test(text), text);
+  assert.ok(/Zum Vergleich, erste 10 \/ Kandidaten: nur Stichwörter \d+ % \/ \d+ %, nur Bedeutung/.test(text), text);
+  assert.strictEqual(w.log.length, 0, 'kein Abruf von Jira, Confluence oder Sprachmodell');
+  assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
+  // Reine Rechnung: Rang nach Gewichten
+  const trace = { lex: { a: { rank: 1 }, b: { rank: 2 }, g: { rank: 70 } }, vec: { g: { rank: 1 }, a: { rank: 3 }, c: { rank: 2 } } };
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 0), 0, 'Rang 70 liegt außerhalb der Kandidaten dieses Suchwegs');
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 0, 1), 1);
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 1), 2, 'a steht auf beiden Wegen vorn');
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['x'], 1, 1), 0);
+});
+
+test('Suche führt je Ticket zusammen: ein langes Ticket belegt einen Platz, Bedeutung zählt doppelt, höchstens zwei Abschnitte je Ticket', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const found = w.rt.buildContainer().retriever.search('Feiertage im Bestellvorschlag je Land berücksichtigen', {});
+  const per = {};
+  found.rows.forEach((r) => { per[r.source + ':' + r.doc_id] = (per[r.source + ':' + r.doc_id] || 0) + 1; });
+  assert.ok(Object.keys(per).length <= w.rt.RAG_RERANK_ && Object.values(per).every((n) => n <= 2), JSON.stringify(per));
+  assert.ok(found.rows[0].lead && found.rows.filter((r) => r.lead).length === Object.keys(per).length, 'genau ein führender Abschnitt je Ticket');
+  for (let i = 1; i < found.rows.length; i++) assert.ok(found.rows[i - 1].rrf >= found.rows[i].rrf, 'nach Punktzahl des Tickets geordnet');
+  assert.strictEqual(w.rt.ragFuse_(1, 0, 1, 2), 1 / 61);
+  assert.strictEqual(w.rt.ragFuse_(0, 1, 1, 2), 2 / 61);
+  assert.ok(w.rt.ragFuse_(5, 5, 1, 2) > w.rt.ragFuse_(0, 1, 1, 2), 'auf beiden Wegen gefunden schlägt nur einen Weg');
+});
+
+test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speichern, Seite „Daten“ zeigt ihn, keine Portal-Anfrage', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const c = w.rt.buildContainer();
+  const found = c.retriever.search('Bestellvorschlag Feiertage', { exclude: ['jira:ADF-101'] });
+  assert.ok(!found.rows.some((r) => r.source === 'jira' && r.doc_id === 'ADF-101'));
+  w.log.length = 0;
+  const first = w.rt.bewerten();
+  assert.ok(!w.log.some((l) => /content|search/.test(l.url)), 'Bewertung fragt weder Jira noch Confluence');
+  w.rt.bewerten();
+  const hist = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-eval.json').text);
+  assert.strictEqual(hist.runs.length, 2);
+  const ctx = call(w.rt, 'GET', '/daten').ctx;
+  assert.strictEqual(ctx.evaluation.baseline.at, first.at);
+  assert.strictEqual(ctx.evaluation.runs, 2);
+  assert.ok(/Recall@5: \d/.test(w.rt.__logs.join('\n')));
+  const nb = w.rt.bewertenNeueBaseline();
+  assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
+});
+
+test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfundene Nummern fallen weg; ohne Beleg keine Antwort', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const inner = w.rt.buildContainer, prompts = [];
+  let reply = null;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    c.llm = { available: true, generate: (prompt, json, opts) => { prompts.push({ prompt, json, opts }); return reply(prompt); } };
+    return c;
+  };
+  const numOf = (prompt, title) => Number((new RegExp('\\[(\\d+)\\] Seite „' + title).exec(prompt) || [])[1]);
+  w.log.length = 0;
+  reply = (prompt) => {
+    const n = numOf(prompt, 'Holiday handling in replenishment');
+    assert.ok(n >= 1, 'die passende Seite steht unter den Fundstellen:\n' + prompt.slice(0, 1500));
+    return JSON.stringify({ found: true, answer: 'Public holidays shift delivery days, the proposal adds the missing days [' + n + '] . Bridge days count too [99].' });
+  };
+  const a = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled in the order proposal?', {});
+  assert.ok(a.found && a.method === 'gemini', JSON.stringify(a));
+  assert.ok(!/\[99\]/.test(a.answer) && !/ \./.test(a.answer), a.answer);
+  assert.strictEqual(a.sources.length, 1);
+  assert.strictEqual(a.sources[0].title, 'Holiday handling in replenishment');
+  assert.strictEqual(a.sources[0].source, 'confluence');
+  assert.ok(a.passages.length >= 2 && a.passages.length <= 8);
+  const p = prompts[0];
+  assert.ok(p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt) && /Ticket ADF-\d+ \(NEW REQUIREMENT\)/.test(p.prompt), p.prompt.slice(0, 600));
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  // Gemini findet nichts
+  reply = () => JSON.stringify({ found: false, answer: '' });
+  const b = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!b.found && !b.answer && /steht nichts/.test(b.note) && b.passages.length, JSON.stringify(b));
+  // Antwort ohne jede gültige Quelle zählt nicht
+  reply = () => JSON.stringify({ found: true, answer: 'Das ist allgemein bekannt [42].' });
+  assert.ok(!w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {}).found);
+  // Mehrere Nummern in einer Klammer zählen einzeln, ungültige fallen weg
+  reply = () => JSON.stringify({ found: true, answer: 'Feiertage verschieben den Liefertag [1, 2; 42].' });
+  const m = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(m.found && /Liefertag \[1\]\[2\]\.$/.test(m.answer) && m.sources.length === 2, JSON.stringify(m));
+  // Kaputte Antwort: Hinweis, Fundstellen bleiben
+  reply = () => 'kein JSON';
+  const d = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!d.found && /nicht möglich/.test(d.note) && d.passages.length);
+  // Nur eine Quelle gewählt
+  reply = () => JSON.stringify({ found: false });
+  const e = w.rt.answerQuestion_(w.rt.buildContainer(), 'Leergut und Pfand im Lager', { sources: ['confluence', 'unsinn'] });
+  assert.ok(e.passages.length && e.passages.every((x) => x.source === 'confluence'));
+  // Editor-Funktion schreibt Antwort und Quellen ins Protokoll
+  reply = (prompt) => JSON.stringify({ found: true, answer: 'Holidays shift delivery days [' + numOf(prompt, 'Holiday handling in replenishment') + '].' });
+  w.rt.frageTesten();
+  assert.ok(/Antwort: Holidays shift delivery days \[\d\]\./.test(w.rt.__logs.join('\n')) && /\[\d\] Seite Holiday handling in replenishment/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  // Ohne KI: nur Fundstellen
+  w.rt.buildContainer = inner;
+  const f = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!f.found && f.method === 'none' && /Ohne KI/.test(f.note) && f.passages.length);
+});
+
+function cardsWorld() {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const inner = w.rt.buildContainer;
+  w.prompts = [];
+  w.llm = null;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    if (w.llm) c.llm = { available: true, generate: (prompt, json, opts) => { w.prompts.push({ prompt, json, opts }); return w.llm(prompt); } };
+    return c;
+  };
+  // Gemini als Kartenschreiber: gibt je Ticket den Titel als Anliegen zurück.
+  w.writer = (prompt) => JSON.stringify({ cards: [...prompt.matchAll(/### (ADF-\d+): (.*)/g)].map((m) => ({ key: m[1], request: '  Need:  ' + m[2], object: 'Objekt', area: 'Maske', keywords: ['Bestellung', 'order', ''] })) });
+  w.cards = () => JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-cards.json').text).cards;
+  return w;
+}
+
+test('Karten erzeugen: je Ticket eine Kurzfassung in Paketen, nur die eigene Datei, Fortsetzen nach Abbruch, geänderte und gelöschte Tickets', () => {
+  const w = cardsWorld();
+  const before = w.drive['eval-ordner-0001'].map((f) => f.name);
+  w.log.length = 0;
+  // Erster Lauf: nach dem ersten Paket fällt Gemini aus (Tageslimit)
+  let calls = 0;
+  w.llm = (prompt) => { calls += 1; if (calls > 1) throw new w.rt.LlmUnavailable('Tageslimit für KI-Aufrufe erreicht'); return w.writer(prompt); };
+  const a = w.rt.kartenErzeugen();
+  assert.ok(a.made === 12 && a.total === 12 && !a.done && a.tickets === 30, JSON.stringify(a));
+  assert.ok(/Noch nicht fertig, 18 offen \(Tageslimit/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  // Zweiter Lauf macht weiter; ein Ticket bekommt keine brauchbare Karte
+  w.llm = (prompt) => JSON.stringify({ cards: JSON.parse(w.writer(prompt)).cards.filter((x) => x.key !== 'ADF-407') });
+  const b = w.rt.kartenErzeugen();
+  assert.ok(b.made === 17 && b.total === 29 && b.failed === 1 && !b.done, JSON.stringify(b));
+  w.llm = w.writer;
+  const d = w.rt.kartenErzeugen();
+  assert.ok(d.made === 1 && d.total === 30 && d.done, JSON.stringify(d));
+  assert.ok(/Fertig\. Als Nächstes wegeVergleichen/.test(w.rt.__logs.join('\n')));
+  const n = w.prompts.length;
+  assert.strictEqual(w.rt.kartenErzeugen().made, 0);
+  assert.strictEqual(w.prompts.length, n, 'alles da: kein weiterer Aufruf');
+  const cards = w.cards();
+  assert.strictEqual(Object.keys(cards).length, 30);
+  assert.strictEqual(cards['ADF-101'].r, 'Need: Bestellvorschlag berücksichtigt Feiertage nicht');
+  assert.deepStrictEqual(cards['ADF-101'].kw, ['Bestellung', 'order']);
+  assert.ok(cards['ADF-101'].h, 'Fingerabdruck des Tickets gemerkt');
+  assert.ok(w.prompts.every((p) => p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt)), 'JSON, ohne Nachdenken, geschwärzt');
+  assert.ok((w.prompts[0].prompt.match(/### ADF-/g) || []).length === 12, 'zwölf Tickets je Aufruf');
+  assert.deepStrictEqual(w.drive['eval-ordner-0001'].map((f) => f.name).filter((x) => before.indexOf(x) < 0), ['reqalign-cards.json']);
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  // Geändertes Ticket bekommt eine neue Karte, ein gelöschtes verliert sie
+  const store = w.rt.buildContainer().store, file = store.read_('reqalign-cards.json');
+  file.cards['ADF-102'].h = 'alt';
+  file.cards['ADF-999'] = { h: 'x', r: 'gibt es nicht mehr', kw: [] };
+  store.write_('reqalign-cards.json', file); store.save();
+  const e = w.rt.kartenErzeugen();
+  assert.ok(e.made === 1 && e.total === 30 && e.done, JSON.stringify(e));
+  assert.ok(!w.cards()['ADF-999'] && w.cards()['ADF-102'].h !== 'alt');
+  // Ticket ohne erkennbares Anliegen: leere Karte, zählt als erledigt, wird nicht wieder gefragt und nicht durchsucht
+  const store2 = w.rt.buildContainer().store, f2 = store2.read_('reqalign-cards.json');
+  delete f2.cards['ADF-103'];
+  store2.write_('reqalign-cards.json', f2); store2.save();
+  w.llm = (prompt) => JSON.stringify({ cards: JSON.parse(w.writer(prompt)).cards.map((x) => Object.assign(x, { request: '' })) });
+  const g = w.rt.kartenErzeugen();
+  assert.ok(g.made === 1 && g.total === 29 && g.empty === 1 && g.done, JSON.stringify(g));
+  assert.ok(/1 Tickets ohne erkennbares Anliegen/.test(w.rt.__logs.join('\n')));
+  const n2 = w.prompts.length;
+  assert.ok(w.rt.kartenErzeugen().done);
+  assert.strictEqual(w.prompts.length, n2, 'leere Karte: kein weiterer Aufruf');
+  assert.ok(w.rt.cardsIndex_(w.rt.buildContainer()).rows.every((r) => r.id !== 'ADF-103'));
+  // Bricht ein Lauf mit einem unerwarteten Fehler ab, bleiben die schon geschriebenen Karten erhalten
+  const store3 = w.rt.buildContainer().store, f3 = store3.read_('reqalign-cards.json');
+  Object.keys(f3.cards).slice(0, 20).forEach((k) => { delete f3.cards[k]; });
+  store3.write_('reqalign-cards.json', f3); store3.save();
+  let n3 = 0;
+  w.llm = (prompt) => { n3 += 1; if (n3 > 1) throw new Error('unerwartet'); return w.writer(prompt); };
+  assert.throws(() => w.rt.kartenErzeugen(), /unerwartet/);
+  assert.strictEqual(Object.keys(w.cards()).length, 22, 'das erste Paket ist gespeichert');
+  // Ohne Gemini: klare Meldung
+  w.llm = null;
+  assert.throws(() => w.rt.kartenErzeugen(), /Gemini/);
+});
+
+test('Vorlagen: eingesetzter Text bleibt wörtlich, auch mit $-Zeichen oder Platzhaltern darin', () => {
+  const rt = cardsWorld().rt;
+  assert.strictEqual(rt.fill_('A {question} B {list} {"k": 1}', { question: "$& $' {list}", list: 'L' }), 'A $& $\' {list} B L {"k": 1}');
+  assert.strictEqual(rt.fill_('{unbekannt}', {}), '{unbekannt}');
+});
+
+test('Suchwege vergleichen: Karten-Vektor, beides zusammen und Katalog auf den Wunsch-Fällen; nur vorhandene Schlüssel zählen; schreibt nichts', () => {
+  const w = cardsWorld();
+  assert.throws(() => w.rt.wegeVergleichen(), /kartenErzeugen/);
+  w.llm = w.writer;
+  while (!w.rt.kartenErzeugen().done) { /* weiter */ }
+  const c = w.rt.buildContainer();
+  const top = w.rt.cardSearch_(c, 'Bestellvorschlag berücksichtigt Feiertage nicht', {});
+  assert.strictEqual(top[0], 'ADF-101');
+  assert.ok(w.rt.cardSearch_(c, 'Bestellvorschlag berücksichtigt Feiertage nicht', { exclude: ['ADF-101'] }).indexOf('ADF-101') < 0);
+  // Katalog: Gemini nennt das richtige Ticket, ein erfundenes und eines doppelt
+  const { wishes } = require('./eval-data');
+  w.prompts.length = 0;
+  w.llm = (prompt) => {
+    const hit = wishes.find((x) => prompt.indexOf(x.query) >= 0);
+    return JSON.stringify({ keys: ['ADF-0', hit ? hit.from : 'ADF-101', hit ? hit.from : 'ADF-101', 'ADF-102'] });
+  };
+  const cat = w.rt.catalogSearch_(w.rt.buildContainer(), wishes[0].query, {});
+  assert.deepStrictEqual([...cat.keys], [wishes[0].from, 'ADF-102']);
+  assert.ok(/ADF-101 \| NEW REQUIREMENT \| disposition \| Need: Bestellvorschlag berücksichtigt Feiertage nicht \| Bestellung, order/.test(w.prompts[0].prompt), w.prompts[0].prompt.slice(0, 900));
+  assert.strictEqual((w.prompts[0].prompt.match(/ADF-\d+ \| NEW REQUIREMENT \| /g) || []).length, 30, 'eine Zeile je Ticket');
+  const files = JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes]));
+  w.log.length = 0;
+  const res = w.rt.wegeVergleichen();
+  const text = res.lines.join('\n');
+  assert.strictEqual(res.cases, 14);
+  assert.deepStrictEqual([...res.arms.map((a) => a.name)], ['Suche heute', 'Karten (Vektor)', 'Karten + Suche heute', 'Katalog (Gemini liest)']);
+  res.arms.forEach((a) => assert.ok(a.n === 14 && a.h1 <= a.h10 && a.h10 <= a.h40, JSON.stringify(a)));
+  assert.strictEqual(res.arms[3].h1, 14, 'der Katalog-Weg zählt das genannte Ticket');
+  assert.ok(/ERGEBNIS: Bester neuer Weg ist „Katalog \(Gemini liest\)“ mit 100 % unter den ersten 10/.test(text) && /Suche heute auf denselben 14 Fällen 86 %/.test(text) && /erfüllt die Schwelle noch nicht/.test(text) && /unsicher/.test(text), text); // 100 % gegen 86 %: keine 20 Punkte Vorsprung
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
+  // Katalog antwortet nicht: der Weg wird nach drei Fehlversuchen ausgelassen, die anderen laufen weiter
+  w.llm = () => 'kein JSON';
+  const r2 = w.rt.wegeVergleichen();
+  assert.ok(r2.arms[3].n === 0 && r2.arms[0].n === 14 && /Katalog \(Gemini liest\): nicht gemessen/.test(r2.lines.join('\n')), r2.lines.join('\n'));
+});
+
+test('Prüffälle erzeugen: Gemini schreibt Wünsche zu einer festen Stichprobe, nur die eigene Datei wird geschrieben, Jira und Confluence bleiben unberührt', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld({ noWishes: true });
+  w.rt.GOLD_MIN_CHARS_ = 60;
+  const inner = w.rt.buildContainer, prompts = [];
+  let n = 0;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    c.llm = { available: true, generate: (prompt, json, opts) => {
+      prompts.push({ prompt, json, opts });
+      n += 1;
+      const key = /ADF-\d+/.exec(prompt);
+      if (n === 2) return 'kein JSON';
+      if (n === 3) return JSON.stringify({ wunsch: 'Bitte so umsetzen wie in ' + (key ? key[0] : 'ADF-1') + ' beschrieben, das wäre für uns im Land sehr hilfreich.' });
+      if (n === 4) return JSON.stringify({ wunsch: 'zu kurz' });
+      return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung,   die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+    } };
+    return c;
+  };
+  const before = w.drive['eval-ordner-0001'].map((f) => f.name);
+  w.log.length = 0;
+  const a = w.rt.goldErzeugen();
+  assert.ok(a.made >= 10 && a.made === a.total, JSON.stringify(a));
+  assert.ok(a.failed >= 2, 'kaputte, zu kurze und verräterische Antworten zählen nicht: ' + JSON.stringify(a));
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  assert.ok(prompts.every((p) => p.json === true && p.opts && p.opts.fast && /\[geschwärzt\]/.test(p.prompt)), 'JSON, ohne Nachdenken, geschwärzter Text');
+  const names = w.drive['eval-ordner-0001'].map((f) => f.name);
+  assert.deepStrictEqual(names.filter((x) => before.indexOf(x) < 0), ['reqalign-gold.json']);
+  const file = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text);
+  assert.strictEqual(file.cases.length, a.total);
+  assert.ok(file.cases.every((g) => /^W-ADF-\d+$/.test(g.id) && g.id === 'W-' + g.from && g.query.indexOf(g.from) < 0 && !/\s{2}/.test(g.query) && g.made === 'gemini'));
+  assert.strictEqual(new Set(file.cases.map((g) => g.from)).size, file.cases.length, 'jedes Ticket höchstens einmal');
+  assert.ok(/Prüffälle: \d+ neu, \d+ insgesamt in reqalign-gold\.json/.test(w.rt.__logs.join('\n')));
+  // Zweiter Lauf: ergänzt nur Tickets, die noch keinen Prüffall haben.
+  const b = w.rt.goldErzeugen();
+  assert.strictEqual(b.total, a.total + b.made);
+  const again = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text);
+  assert.strictEqual(new Set(again.cases.map((g) => g.from)).size, again.cases.length);
+  // Ohne Gemini: klare Meldung, nichts geschrieben.
+  w.rt.buildContainer = inner;
+  assert.throws(() => w.rt.goldErzeugen(), /Gemini/);
+});
+
+test('Bewertung mit Wünschen: das Ticket selbst wird gesucht, der Stream kommt aus den anderen Treffern, eigene Kennzahlen', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld({ noWishes: true });
+  const c0 = w.rt.buildContainer();
+  const doc = c0.retriever.build_().docs.find((d) => d.id === 'ADF-107');
+  c0.store.write_('reqalign-gold.json', { v: 1, cases: [
+    { id: 'W-ADF-107', from: 'ADF-107', query: doc.title + '\n' + doc.body },
+    { id: 'W-weg', from: 'ADF-999', query: 'Dieses Ticket gibt es nicht mehr im Speicher.' },
+    { id: 'W-leer', from: 'ADF-108', query: '' },
+  ] });
+  c0.store.save();
+  const inner = w.rt.neighbourVote_, votes = [];
+  w.rt.neighbourVote_ = (hits, field) => { votes.push(hits.map((h) => h.id)); return inner(hits, field); };
+  const run = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false });
+  assert.strictEqual(run.wish_cases, 1, 'Fälle ohne Ticket im Speicher oder ohne Text entfallen');
+  assert.strictEqual(run.metrics.wish1, 1);
+  assert.strictEqual(run.metrics.wish_mrr, 1);
+  assert.deepStrictEqual([...run.wish_misses], []);
+  assert.ok(run.metrics.wish_stream1 !== null, 'Stream des Wunsches kommt aus dem Ticket im Speicher');
+  assert.ok(votes[0].indexOf('ADF-107') < 0, 'das Ticket selbst stimmt beim Stream nicht mit');
+  assert.ok(run.dup_cases >= 10, 'die übrigen Fälle laufen weiter mit');
+  const text = w.rt.evalText_(run, { runs: [run] });
+  assert.ok(/1 Wünsche/.test(text) && /Wunsch@1: 1\.000/.test(text) && !/goldErzeugen/.test(text), text);
+  // Ohne Prüffälle: Hinweis auf goldErzeugen, alte Kennzahlen unverändert.
+  const plain = evalWorld({ noWishes: true });
+  const r2 = plain.rt.evalRun_(plain.rt.buildContainer(), { max: 1000, save: false });
+  assert.strictEqual(r2.metrics.wish1, null);
+  assert.ok(/goldErzeugen/.test(plain.rt.evalText_(r2, { runs: [r2] })));
+});
+
+test('Abgleich hält Duplikat-Links, Seitenpfad, Labels und genannte Tickets fest; Datenanalyse zeigt den Confluence-Aufbau', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const meta = storeMeta(w.drive['eval-ordner-0001']);
+  assert.deepStrictEqual(meta.docs.jira['ADF-101'].dl, ['ADF-102']);
+  assert.deepStrictEqual(meta.docs.jira['ADF-103'].rl, ['ADF-104']);
+  assert.deepStrictEqual(meta.docs.confluence['9001'].pa, ['Knowledge base', 'Disposition']);
+  assert.deepStrictEqual(meta.docs.confluence['9001'].jk, ['ADF-101']);
+  const text = w.rt.datenanalyse();
+  assert.ok(/3 nennen Jira-Tickets/.test(text) && /Logistics \(3\)/.test(text), text);
+  assert.ok(/67 % der Confluence-Seiten haben Überschriften/.test(text), 'Überschriften aus dem Speicher erkannt');
+});
+
+test('Stichwörter: englische Füllwörter zählen nicht mit', () => {
+  const rt = createRuntime({});
+  assert.deepStrictEqual([...rt.tokens('The order proposal of the store is wrong')], [...rt.tokens('order proposal store wrong')]);
+});
+
+test('Portal testen: genau ein Lesezugriff, nichts geschrieben, kein Schlüssel im Protokoll', () => {
+  const w = storeWorld();
+  const res = w.rt.portalTesten();
+  assert.ok(res.ok, JSON.stringify(res.lines));
+  const calls = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(String(calls[0].req.method).toLowerCase(), 'get');
+  assert.ok(/limit=1/.test(calls[0].url) && /spaceKey=ADINT/.test(calls[0].url));
+  assert.strictEqual(calls[0].req.headers.apikey, 'geheim-k');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(/Leergut|Feiertag/.test(res.lines.join('\n')));
+  assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
+test('Größe messen: zählt Jira und Confluence, rechnet hoch, liest nur und schreibt nichts', () => {
+  const w = storeWorld();
+  for (let i = 100; i < 160; i++) w.pages[i] = { title: 'Seite ' + i, html: '<h2>Ziel</h2><p>' + 'Feiertage je Land im Bestellvorschlag. '.repeat(80) + '</p>' };
+  const res = w.rt.groesseMessen();
+  const conf = res.sources.find((x) => x.source === 'confluence'), jira = res.sources.find((x) => x.source === 'jira');
+  assert.strictEqual(conf.docs, 62);
+  assert.ok(jira.exact && jira.docs === 1 && jira.chunks >= 1);
+  assert.ok(conf.chunks >= 62 && res.chunks === conf.chunks + jira.chunks && res.verdict === 'passt', JSON.stringify(res));
+  assert.ok(/ERGEBNIS: Das passt gut/.test(res.lines.join('\n')) && /Confluence ADINT: 62 Seiten/.test(res.lines.join('\n')), res.lines.join('\n'));
+  assert.ok(w.log.every((l) => String(l.req.method).toLowerCase() === 'get'), 'nur GET');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(!w.log.some((l) => /:predict/.test(l.url)), 'nichts eingebettet');
+  assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
+test('Stream-Felder messen: findet Epic Link und Functionally Responsible, zählt Füllgrad und Werte, nur GET, keine Personen im Protokoll', () => {
+  const issues = [];
+  for (let i = 1; i <= 620; i++) {
+    issues.push({ key: 'ABC-' + i, fields: {
+      components: i % 100 === 0 ? [{ name: 'Disposition' }] : [], labels: i % 2 ? ['pilot'] : [],
+      customfield_11111: i % 10 === 0 ? null : (i % 3 ? 'ABC-9001' : 'ABC-9002'),
+      customfield_22222: i % 4 === 0 ? null : (i % 5 === 0 ? { displayName: 'Erika Musterfrau', key: 'emuster', emailAddress: 'erika@example.test' } : { value: i % 2 ? 'Team Logistik' : 'Team Stammdaten' }) } });
+  }
+  const w = storeWorld({ fetch: (url, req) => {
+    w.log.push({ url, req });
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: JSON.stringify([{ id: 'summary', name: 'Summary' }, { id: 'customfield_11111', name: 'Epic Link' }, { id: 'customfield_22222', name: 'Functionally Responsible' }, { id: 'customfield_3', name: 'Sprint' }]) };
+    if (/key%20in|key\+in|key in/.test(decodeURIComponent(url))) return { code: 200, text: JSON.stringify({ total: 2, issues: [{ key: 'ABC-9001', fields: { summary: 'Bestellvorschlag' } }, { key: 'ABC-9002', fields: { summary: 'Leergut' } }] }) };
+    if (url.indexOf('/rest/api/2/search') >= 0) {
+      const start = +((/startAt=(\d+)/.exec(url) || [])[1] || 0);
+      assert.ok(/customfield_11111/.test(decodeURIComponent(url)) && /customfield_22222/.test(decodeURIComponent(url)) && !/customfield_3\b/.test(decodeURIComponent(url)), url);
+      return { code: 200, text: JSON.stringify({ total: issues.length, issues: issues.slice(start, start + 500) }) };
+    }
+    return { code: 404, text: '{}' };
+  } });
+  const res = w.rt.streamFelderMessen();
+  const text = res.lines.join('\n');
+  assert.strictEqual(res.seen, 620);
+  const by = {}; res.fields.forEach((f) => { by[f.name] = f; });
+  assert.strictEqual(by['Komponente'].filled, 6);
+  assert.strictEqual(by['Epic Link'].filled, 558);
+  assert.strictEqual(by['Functionally Responsible'].filled, 465);
+  assert.strictEqual(by['Functionally Responsible'].people, 1);
+  assert.ok(/Epic Link \(customfield_11111\): gefüllt bei 558 von 620 Tickets \(90 %\)/.test(text), text);
+  assert.ok(/ABC-9001 „Bestellvorschlag“ \d+/.test(text) && /Team Logistik \d+/.test(text), text);
+  assert.ok(!/Erika|emuster|example\.test/.test(text + w.rt.__logs.join('\n')), 'keine Person im Protokoll');
+  assert.ok(w.log.every((l) => String(l.req.method).toLowerCase() === 'get'), 'nur GET');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(!/pat-j|geheim/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
+test('Portal testen: erkennt fehlendes /rest/api und nennt die richtige Adresse', () => {
+  const w = storeWorld({ scriptProperties: Object.assign({}, STORE, { CONFLUENCE_API_BASE: PORTAL.replace(/\/rest\/api$/, '') }) });
+  const res = w.rt.portalTesten();
+  assert.ok(res.ok, JSON.stringify(res.lines));
+  assert.strictEqual(res.base, PORTAL);
+  assert.ok(/auf https:\/\/api\.firma\.de\/confluence\/v1\/rest\/api ändern/.test(res.lines.join('\n')), res.lines.join('\n'));
+});
+
+test('Portal testen: 401 wird erklärt, kein zweiter Versuch', () => {
+  const w = storeWorld({ fetch: (url, req) => { w.log.push({ url, req }); return { code: 401, text: '{}' }; } });
+  const res = w.rt.portalTesten();
+  assert.ok(!res.ok);
+  assert.strictEqual(w.log.length, 1);
+  assert.ok(/Schlüssel oder PAT/.test(res.lines.join('\n')));
+});
+
+test('Einrichten: legt Ordner, feste Werte und Admin an, fragt nur Geheimes ab und startet dann den Abgleich', () => {
+  const w = storeWorld({ scriptProperties: { BQ_DATASET: 'alt', CONFLUENCE_SPACES: 'ADF', JIRA_PAT: 'pat-j' } });
+  w.rt.EINRICHTEN_WERTE_ = { JIRA_URL: 'https://jira.firma.de', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_SPACES: 'ADINT',
+    CONFLUENCE_API_KEY_HEADER: 'request.header.apikey' };
+  const props = w.rt.PropertiesService.getScriptProperties();
+  const first = w.rt.einrichten();
+  assert.deepStrictEqual([...first.offen], ['VERTEX_PROJECT_ID', 'CONFLUENCE_PAT', 'CONFLUENCE_API_BASE', 'CONFLUENCE_API_KEY']);
+  assert.strictEqual(props.getProperty('CONFLUENCE_SPACES'), 'ADINT', 'Standardwert ADF wird ersetzt');
+  assert.strictEqual(props.getProperty('JIRA_PAT'), 'pat-j', 'Gefülltes bleibt');
+  assert.strictEqual(props.getProperty('BQ_DATASET'), null);
+  assert.deepStrictEqual(JSON.parse(props.getProperty('USER_ROLES')), { 'chris@firma.de': 'Admin' });
+  const folder = props.getProperty('STORE_FOLDER_ID');
+  assert.ok(w.drive[folder], 'Ordner angelegt');
+  assert.strictEqual(props.getProperty('CONFLUENCE_PAT'), 'PLATZHALTER-hier-eintragen');
+  assert.strictEqual(w.rt.einrichten().offen.length, 4, 'zweiter Lauf ohne Eingaben ändert nichts');
+  assert.strictEqual(props.getProperty('STORE_FOLDER_ID'), folder, 'kein zweiter Ordner');
+  Object.entries({ VERTEX_PROJECT_ID: 'mein-projekt-123', CONFLUENCE_PAT: 'pat-c', CONFLUENCE_API_BASE: PORTAL, CONFLUENCE_API_KEY: 'geheim-k' })
+    .forEach(([k, v]) => props.setProperty(k, v));
+  const done = w.rt.einrichten();
+  assert.strictEqual(done.offen.length, 0);
+  assert.ok(done.report && done.report.ok, JSON.stringify(done.report));
+  assert.ok(w.drive[folder].some((f) => f.name === 'reqalign-store.json'), 'Speicher im neuen Ordner');
+});
+
+test('Anfragezähler: zählt Portal-Aufrufe pro Tag und zeigt sie auf der Datenseite', () => {
+  const w = storeWorld();
+  w.log.length = 0;
+  w.rt.abgleichEinrichten();
+  const portal = w.log.filter((l) => l.url.startsWith(PORTAL)).length;
+  assert.ok(portal > 0);
+  const usage = w.json('reqalign-store.json').usage;
+  const day = new Date().toISOString().slice(0, 10);
+  assert.strictEqual(usage[day], portal, JSON.stringify(usage));
+  w.rt.abgleich();
+  const after = w.json('reqalign-store.json').usage[day];
+  assert.ok(after > portal, 'Teilabgleich zählt dazu');
+  const ctx = call(w.rt, 'GET', '/daten').ctx;
+  assert.deepStrictEqual(ctx.usage, { today: after, month: after, limit: 10000 });
+});
+
+test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich entfernt gelöschte Seiten', () => {
+  const w = storeWorld();
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending, JSON.stringify(first));
+  assert.ok(w.pendingCount() >= 1);
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  const second = w.rt.abgleich();
+  assert.ok(!second.pending, JSON.stringify(second));
+  assert.strictEqual(w.pendingCount(), 0);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+  delete w.pages[8];
+  w.rt.abgleichVoll();
+  assert.deepStrictEqual(Object.keys(w.meta().docs.confluence), ['7']);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')), ['7']);
+});
+
+test('Drive-Speicher: große Warteliste (über 10 MB) wird auf mehrere Dateien verteilt', () => {
+  const w = storeWorld();
+  const long = '<p>' + 'Bestellvorschlag Filiale Lager Feiertag Leergut '.repeat(800) + '</p>';
+  for (let i = 100; i < 400; i++) w.pages[i] = { title: 'Seite ' + i, html: long + i };
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending, JSON.stringify(first.notes));
+  const files = w.drive['speicher-ordner-1'].filter((f) => /^reqalign-pending-confluence-/.test(f.name));
+  assert.ok(files.length > 4, files.length + ' Dateien');
+  assert.ok(files.every((f) => f.text.length < 9500000));
+  assert.ok(files.reduce((n, f) => n + f.text.length, 0) > 10000000, 'insgesamt über 10 MB');
+  assert.ok(w.pendingCount() >= 300);
+  w.rt.STORE_EMBED_PER_RUN_ = 1000000;
+  w.rt.STORE_RUN_SECONDS_ = 600;
+  w.rt.abgleich();
+  assert.strictEqual(w.pendingCount(), 0);
+  assert.strictEqual(Object.keys(w.chunksOf('confluence')).length, 302);
+});
+
+test('Drive-Speicher: alte Warteliste in einer Datei wird übernommen und geleert', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.drive['speicher-ordner-1'].push({ name: 'reqalign-pending.json', text: JSON.stringify({ v: 1, docs: { jira: {}, confluence: { 8: { k: '8', title: 'Leergut Rücknahme', body: 'Kisten werden gezählt.', h: 'x' } } } }) });
+  const dir = w.json('reqalign-docs-confluence.json');
+  dir.docs['8'].h = null;
+  w.file('reqalign-docs-confluence.json').text = JSON.stringify(dir);
+  w.rt.abgleich();
+  assert.ok(/Kisten/.test(w.chunksOf('confluence')['8'][0][2]), 'alter Rest wurde eingebettet');
+  assert.strictEqual(w.pendingCount(), 0);
+});
+
+test('Entwicklersicht: Seite „Daten“ nur für die Rolle Admin, Länder sehen sie nicht', () => {
+  const land = storeWorld({ scriptProperties: Object.assign({}, STORE, { USER_ROLES: '{"chris@firma.de": "Land"}' }) });
+  land.rt.abgleichEinrichten();
+  const res = call(land.rt, 'GET', '/daten');
+  assert.strictEqual(res.template, 'notfound');
+  assert.ok(!JSON.stringify(res.ctx).includes('reqalign-'), 'keine Speicherdetails');
+  assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Land'), false);
+  assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Admin'), true);
+  assert.strictEqual(land.rt.mayViewData({ dataSource: 'mock' }, 'Land'), true, 'mit Testdaten sieht jeder die Seite');
+});
+
+test('Drive-Speicher: großer Bestand baut sich über mehrere Läufe von selbst auf, keine Datei wird zu groß', () => {
+  const w = storeWorld();
+  const bytes = (f) => Buffer.byteLength(f.text, 'utf8');
+  assert.strictEqual(w.rt.utf8Len_('aäя€'), Buffer.byteLength('aäя€', 'utf8'), 'Größe in Bytes, nicht in Zeichen');
+  // 240 Seiten, ein Teil kyrillisch (2 Bytes je Buchstabe); die Dateigrenze ist für den Test klein gestellt
+  const de = 'Der Bestellvorschlag berücksichtigt Feiertage je Land und Filiale. ', bg = 'Предложението за поръчка отчита празниците по държава. ';
+  for (let i = 100; i < 340; i++) w.pages[i] = { title: 'Seite ' + i, html: '<h2>Ziel</h2><p>' + (i % 3 ? de : bg).repeat(40) + ' Nummer ' + i + '</p>' };
+  w.pages[339].html = '<p>Quastenflosser Zeppelin Orgelpfeife im Zentrallager.</p>';
+  w.rt.STORE_FILE_FILL_ = 40000;
+  w.rt.STORE_FILE_MAX_ = 60000;
+  w.rt.STORE_EMBED_PER_RUN_ = 150;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending && first.ok, JSON.stringify(first.notes));
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'abgleichWeiter');
+  assert.deepStrictEqual(weiter().map((t) => t.after), [60000], 'Folgelauf in einer Minute geplant');
+  const status = w.rt.storeSyncStatus_(w.rt.buildContainer().store).find((x) => x.source === 'confluence');
+  assert.ok(status.waiting > 0 && /Aufbau läuft: \d+ von 242 fertig/.test(status.note), status.note);
+  let runs = 1;
+  while (weiter().length && runs < 30) { w.rt.abgleichWeiter(); runs += 1; }
+  assert.ok(runs >= 3 && runs < 30, runs + ' Läufe');
+  assert.strictEqual(weiter().length, 0, 'fertig: kein Folgelauf mehr');
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => t.fn), ['abgleich'], 'nur der Auslöser alle 15 Minuten bleibt');
+  assert.strictEqual(w.pendingCount(), 0);
+  const files = w.drive['speicher-ordner-1'];
+  assert.ok(files.every((f) => bytes(f) <= 60000), 'größte Datei: ' + Math.max.apply(null, files.map(bytes)));
+  assert.ok(files.some((f) => /^reqalign-chunks-confluence-\d+-\d+\.json$/.test(f.name)), 'Abschnitte in Folgedateien');
+  assert.ok(files.some((f) => /^reqalign-docs-confluence-\d+\.json$/.test(f.name)), 'Verzeichnis in Folgedateien');
+  assert.strictEqual(Object.keys(w.chunksOf('confluence')).length, 242);
+  assert.ok(Object.values(w.meta().docs.confluence).every((d) => d.h), 'alles eingebettet');
+  const done = w.rt.storeSyncStatus_(w.rt.buildContainer().store).find((x) => x.source === 'confluence');
+  assert.ok(done.waiting === 0 && !/Aufbau läuft/.test(done.note), done.note);
+  // die Suche findet auch, was in einer Folgedatei liegt
+  const hits = call(w.rt, 'POST', '/abgleich', { text: ['Quastenflosser Zeppelin Orgelpfeife im Zentrallager gesucht'] }).ctx.result.hits;
+  assert.ok(hits.some((h) => h.id === '339'), JSON.stringify(hits.map((h) => h.id)));
+  // ein weiterer Lauf ohne Änderung schreibt keine Abschnitte neu; Löschen räumt auch Folgedateien auf
+  const writes = () => files.filter((f) => /^reqalign-chunks-/.test(f.name)).reduce((n, f) => n + (f.writes || 0), 0);
+  const before = writes();
+  w.rt.abgleich();
+  assert.strictEqual(writes(), before, 'nichts geändert, nichts geschrieben');
+  for (let i = 100; i < 340; i++) delete w.pages[i];
+  w.rt.abgleichVoll();
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+  assert.deepStrictEqual(Object.keys(w.meta().docs.confluence).sort(), ['7', '8']);
+});
+
+test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert; Vertex-Ausfall plant keinen Folgelauf', () => {
+  const w = storeWorld();
+  const inner = w.rt.storeSyncConfluence_;
+  w.rt.storeSyncConfluence_ = () => { throw new w.rt.ConfigError('Lauf abgebrochen'); };
+  assert.throws(() => w.rt.abgleichEinrichten(), /Lauf abgebrochen/);
+  assert.deepStrictEqual(Object.keys(w.meta().docs.jira), ['ADF-1'], 'Jira ist gesichert');
+  assert.ok(w.chunksOf('jira')['ADF-1'].length >= 1);
+  w.rt.storeSyncConfluence_ = inner;
+  const fetch = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) ? { getResponseCode: () => 503, getContentText: () => '', getHeaders: () => ({}) } : fetch(url, req));
+  w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
+  const report = w.rt.abgleich();
+  assert.ok(report.pending && report.notes.some((n) => /Vektoren fehlen/.test(n)), JSON.stringify(report.notes));
+  assert.ok(!w.rt.__triggers.some((t) => t.fn === 'abgleichWeiter'), 'ohne Vertex kein Folgelauf im Minutentakt');
+  w.rt.UrlFetchApp.fetch = fetch;
+  assert.ok(!w.rt.abgleich().pending);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+});
+
+test('Takt des Abgleichs: SYNC_MINUTES stellt den Zeitauslöser, 0 schaltet ihn ab, der Aufbau läuft trotzdem zu Ende', () => {
+  const takt = (v) => {
+    const w = storeWorld({ scriptProperties: Object.assign({}, STORE, v === null ? {} : { SYNC_MINUTES: v }) });
+    const text = w.rt.taktSetzen();
+    return [w.rt.__triggers.filter((t) => t.fn === 'abgleich').map((t) => t.minutes), text, w];
+  };
+  assert.deepStrictEqual(takt(null)[0], [15]);
+  assert.deepStrictEqual(takt('60')[0], [60]);
+  assert.deepStrictEqual(takt('100')[0], [120], 'nächster erlaubter Wert');
+  assert.deepStrictEqual(takt('1440')[0], [1440]);
+  assert.deepStrictEqual(takt('quatsch')[0], [15]);
+  const [none, text, w] = takt('0');
+  assert.deepStrictEqual(none, []);
+  assert.ok(/Kein Zeitauslöser/.test(text));
+  assert.strictEqual(w.log.length, 0, 'taktSetzen gleicht nichts ab');
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  assert.ok(w.rt.abgleichEinrichten().pending);
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => t.fn), ['abgleichWeiter'], 'nur der Folgelauf für den Aufbau');
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  w.rt.abgleichWeiter();
+  assert.deepStrictEqual(w.rt.__triggers.length, 0);
+  assert.strictEqual(w.pendingCount(), 0);
+});
+
+test('Drive-Speicher: Sperre lässt nur die eigenen Dateinamen zu', () => {
+  const w = storeWorld();
+  const store = new w.rt.DriveStore('speicher-ordner-1');
+  assert.throws(() => store.write_('Wichtige Tabelle.json', {}), /Speicher-Sperre/);
+  assert.throws(() => store.write_('../reqalign-store.json', {}), /Speicher-Sperre/);
+  assert.throws(() => new w.rt.DriveStore('x'), /STORE_FOLDER_ID/);
+});
+
+test('Confluence-Portal: Schlüssel als Query-Parameter und ohne Schlüssel nur PAT', () => {
+  const q = storeWorld({ scriptProperties: Object.assign({}, STORE, { CONFLUENCE_API_KEY_HEADER: 'request.queryparam.apikey' }) });
+  q.rt.abgleichEinrichten();
+  const call1 = q.log.find((l) => l.url.startsWith(PORTAL));
+  assert.ok(/[?&]apikey=geheim-k/.test(call1.url) && !call1.req.headers.apikey);
+  const auth = q.rt.confluenceAuth_({ confluenceApiBase: PORTAL, confluencePat: 'p', confluenceApiKeyHeader: 'x-api-key', confluenceApiKey: '' });
+  assert.deepStrictEqual(Object.keys(auth.params), []);
+  assert.strictEqual(auth.headers.Authorization, 'Bearer p');
+});
+
+Promise.all(pendingAsync).then(() => {
+  console.log(failed ? '\n' + failed + ' Test(s) fehlgeschlagen' : '\nAlle Tests bestanden');
+  process.exit(failed ? 1 : 0);
+});
+
+test('Startseite: Treffer beim Tippen (nur lesen, ohne Sprachmodell)', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const short = call(rt, 'POST', '/abgleich/vorschau', { text: ['Wareneingang'] });
+  assert.deepStrictEqual(short.json.items, [], 'unter 20 Zeichen wird nicht gesucht');
+  const prev = call(rt, 'POST', '/abgleich/vorschau', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden'] });
+  assert.ok(prev.json.items.length >= 1 && prev.json.items.length <= 4, JSON.stringify(prev.json));
+  assert.strictEqual(prev.json.items[0].id, 'ADF-1021');
+  assert.ok(prev.json.items.every((h) => ['duplicate', 'similar', 'related'].includes(h.level)));
+  const onlyConf = call(rt, 'POST', '/abgleich/vorschau', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden'], quelle: ['confluence'] });
+  assert.ok(onlyConf.json.items.every((h) => h.source === 'confluence'), 'Quellenwahl gilt auch für die Vorschau');
+});
+
+test('Prüfen nennt den Stream auch ohne Wunsch; derselbe Text als Wunsch bekommt Entwurf', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.';
+  const check = call(rt, 'POST', '/abgleich', { text: [text] }).ctx.result;
+  assert.strictEqual(check.modus, 'pruefen');
+  assert.ok(check.streams.length >= 1 && !check.draft, 'Prüfen: Stream ja, Entwurf nein');
+  const wish = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'] }).ctx.result;
+  assert.ok(wish.draft && wish.draft.markup.length > 50);
+  assert.strictEqual(wish.streams[0].name, check.streams[0].name, 'Wunsch passt zur Prüfung');
+});
+
+test('Treffer aus Jira führen ins Country-Board, wenn das Board gesetzt ist', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock', JIRA_URL: 'https://jira.firma.de/secure/RapidBoard.jspa?rapidView=7', JIRA_BOARD_ADFCR: '42' } });
+  assert.strictEqual(call(rt, 'GET', '/abgleich').ctx.board, 'https://jira.firma.de/secure/RapidBoard.jspa?rapidView=42');
+  const none = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  assert.strictEqual(call(none, 'GET', '/abgleich').ctx.board, '');
+});
+
+test('Antworten auf Rückfragen fließen in den Entwurf, nicht in Suche und Punkte', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können.';
+  const plain = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'] }).ctx.result;
+  assert.ok(plain.draft.open_questions.length >= 1);
+  const more = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'], country: ['DE'], ergaenzung: ['Damit die Filiale Restmengen nachbestellen kann. Heute wird erst bei vollständiger Lieferung gebucht.'] }).ctx.result;
+  assert.deepStrictEqual(more.points.items.map((i) => i.text), plain.points.items.map((i) => i.text), 'Punkte unverändert');
+  assert.deepStrictEqual(more.hits.map((h) => h.id), plain.hits.map((h) => h.id), 'Suche unverändert');
+  assert.ok(more.draft.open_questions.length < plain.draft.open_questions.length, JSON.stringify(more.draft.open_questions));
+  assert.ok(/Restmengen nachbestellen/.test(more.draft.markup));
+  assert.ok(/Teillieferungen/.test(more.draft.title), more.draft.title);
+});

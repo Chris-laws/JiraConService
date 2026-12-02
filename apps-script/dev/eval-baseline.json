@@ -1,0 +1,18 @@
+{
+  "note": "Untergrenzen für dev/test.js. Nur mit node apps-script/dev/eval.js --baseline anheben, nie von Hand senken.",
+  "metrics": {
+    "wish1": 0.214,
+    "wish5": 0.214,
+    "wish10": 0.214,
+    "wish_mrr": 0.214,
+    "wish_found10": 0.857,
+    "wish_stream1": 0.071,
+    "wish_stream3": 0.071,
+    "recall5": 0.714,
+    "recall10": 0.714,
+    "mrr10": 0.631,
+    "ndcg10": 0.652,
+    "stream1": 0.633,
+    "stream3": 0.7
+  }
+}
