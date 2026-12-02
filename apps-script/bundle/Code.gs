@@ -3095,7 +3095,8 @@ function sucheTesten() {
  * Dateien im Ordner (nur diese Namen darf die App schreiben, siehe assertStoreFile_):
  *   reqalign-store.json                 Verzeichnis: je Ticket/Seite Titel, Link, Status, Fingerabdruck; Stand des Abgleichs
  *   reqalign-chunks-<quelle>-<n>.json   Abschnitte mit Vektor (8 Bit, Base64), nach Ticket/Seite auf Teile verteilt
- *   reqalign-pending.json               Texte, die noch eingebettet werden müssen (nächster Lauf)
+ *   reqalign-pending-<quelle>-<n>.json  Texte, die noch eingebettet werden müssen (nächster Lauf), auf Teile verteilt
+ *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
  *
  * Größe: Vektoren mit 256 statt 768 Werten (Vertex outputDimensionality) und 8 Bit je Wert. 10.000 Abschnitte
  * brauchen so rund 15 MB, verteilt auf 12 Dateien. Geschrieben werden je Lauf nur die Teile, die sich ändern.
@@ -3111,7 +3112,8 @@ var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anf
 var STORE_FULL_EVERY_HOURS_ = 20;                // spätestens so oft ein Vollabgleich (entfernt Gelöschtes)
 var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabgleich von Jira
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei
-var STORE_FILE_ = /^reqalign-(store|pending|chunks-(jira|confluence)-\d{1,2})\.json$/;
+var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
+var STORE_FILE_ = /^reqalign-(store|pending|(chunks|pending)-(jira|confluence)-\d{1,2})\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -3123,10 +3125,11 @@ function assertStoreFile_(name) {
 function storeShardName_(source, n) { return 'reqalign-chunks-' + source + '-' + n + '.json'; }
 
 /** Fester Teil je Ticket/Seite: dieselbe Kennung landet immer in derselben Datei. */
-function storeShardOf_(source, id) {
+function storeShardOf_(source, id) { return storeHash_(id) % STORE_SHARDS_[source]; }
+function storeHash_(id) {
   var h = 0, s = String(id);
   for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000003;
-  return h % STORE_SHARDS_[source];
+  return h;
 }
 
 // ---------- Dateien ----------
@@ -3174,6 +3177,7 @@ DriveStore.prototype.write_ = function (name, value) {
 /** Schreibt alle geänderten Dateien. Erst die Abschnitte, zuletzt das Verzeichnis: bricht etwas ab, fehlt höchstens ein Fingerabdruck. */
 DriveStore.prototype.save = function () {
   var self = this;
+  this.flushPending_();
   var names = Object.keys(this.dirty).sort(function (a, b) { return (a === STORE_META_) - (b === STORE_META_); });
   names.forEach(function (name) {
     assertStoreFile_(name);
@@ -3197,13 +3201,56 @@ DriveStore.prototype.meta = function () {
 };
 DriveStore.prototype.touchMeta = function () { this.write_(STORE_META_, this.meta()); };
 
+function storePendingName_(source, n) { return 'reqalign-pending-' + source + '-' + n + '.json'; }
+
+/**
+ * Warteliste als eine Sicht {docs: {jira: {k: doc}, confluence: {…}}}. Liegt auf mehrere Dateien verteilt, weil beim
+ * ersten Lauf alle Texte darin stehen und eine Datei höchstens 10 MB haben darf. Liest auch die alte Einzeldatei.
+ */
 DriveStore.prototype.pending = function () {
-  var p = this.read_(STORE_PENDING_);
-  if (!p || !p.docs) { p = { v: 1, docs: { jira: {}, confluence: {} } }; this.data[STORE_PENDING_] = p; }
-  RAG_SOURCES_.forEach(function (src) { if (!p.docs[src]) p.docs[src] = {}; });
-  return p;
+  if (this.pendView) return this.pendView;
+  var self = this, view = { v: 2, docs: {} };
+  this.pendText = {};
+  RAG_SOURCES_.forEach(function (src) {
+    view.docs[src] = {};
+    for (var n = 0; n < STORE_PENDING_SHARDS_[src]; n++) {
+      var name = storePendingName_(src, n), part = self.read_(name);
+      self.pendText[name] = part ? JSON.stringify(part) : null;
+      if (part && part.docs) Object.keys(part.docs).forEach(function (k) { view.docs[src][k] = part.docs[k]; });
+    }
+  });
+  var legacy = this.read_(STORE_PENDING_);
+  if (legacy && legacy.docs) {
+    RAG_SOURCES_.forEach(function (src) {
+      Object.keys(legacy.docs[src] || {}).forEach(function (k) { if (!view.docs[src][k]) view.docs[src][k] = legacy.docs[src][k]; });
+    });
+    this.legacyPending = Object.keys(legacy.docs).some(function (src) { return Object.keys(legacy.docs[src] || {}).length; });
+  }
+  this.pendView = view;
+  return view;
 };
-DriveStore.prototype.touchPending = function () { this.write_(STORE_PENDING_, this.pending()); };
+DriveStore.prototype.touchPending = function () { this.pending(); this.pendDirty = true; };
+/** Verteilt die Warteliste auf ihre Dateien; geschrieben wird nur, was sich geändert hat. */
+DriveStore.prototype.flushPending_ = function () {
+  if (!this.pendDirty) return;
+  var self = this, view = this.pending();
+  RAG_SOURCES_.forEach(function (src) {
+    var parts = [];
+    for (var n = 0; n < STORE_PENDING_SHARDS_[src]; n++) parts.push({ v: 2, docs: {} });
+    Object.keys(view.docs[src]).forEach(function (k) {
+      parts[storeHash_(k) % STORE_PENDING_SHARDS_[src]].docs[k] = view.docs[src][k];
+    });
+    parts.forEach(function (part, n) {
+      var name = storePendingName_(src, n), text = JSON.stringify(part), had = self.pendText[name];
+      var empty = !Object.keys(part.docs).length;
+      if (text === had || (empty && had === null)) return;
+      self.write_(name, part);
+      self.pendText[name] = text;
+    });
+  });
+  if (this.legacyPending) { this.write_(STORE_PENDING_, { v: 1, docs: { jira: {}, confluence: {} } }); this.legacyPending = false; }
+  this.pendDirty = false;
+};
 
 DriveStore.prototype.shard = function (source, n) {
   var name = storeShardName_(source, n);

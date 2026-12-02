@@ -1130,7 +1130,9 @@ function storeWorld(extra) {
     drive['speicher-ordner-1'].filter((f) => f.name.startsWith('reqalign-chunks-' + source + '-')).forEach((f) => Object.assign(out, JSON.parse(f.text).docs));
     return out;
   };
-  return { rt, log, pages, drive, file, json, chunksOf };
+  const pendingCount = () => drive['speicher-ordner-1'].filter((f) => /^reqalign-pending/.test(f.name))
+    .reduce((n, f) => n + Object.values(JSON.parse(f.text).docs).reduce((m, d) => m + Object.keys(d).length, 0), 0);
+  return { rt, log, pages, drive, file, json, chunksOf, pendingCount };
 }
 
 test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit kurzen Vektoren in den eigenen Ordner', () => {
@@ -1146,7 +1148,7 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const conf = w.chunksOf('confluence');
   assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
   assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
-  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|chunks-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|(chunks|pending)-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
   const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
   assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
   assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
@@ -1262,18 +1264,47 @@ test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich en
   w.rt.STORE_EMBED_PER_RUN_ = 1;
   const first = w.rt.abgleichEinrichten();
   assert.ok(first.pending, JSON.stringify(first));
-  const pend = w.json('reqalign-pending.json');
-  assert.ok(Object.keys(pend.docs.jira).length + Object.keys(pend.docs.confluence).length >= 1);
+  assert.ok(w.pendingCount() >= 1);
   w.rt.STORE_EMBED_PER_RUN_ = 2500;
   const second = w.rt.abgleich();
   assert.ok(!second.pending, JSON.stringify(second));
-  const after = w.json('reqalign-pending.json');
-  assert.strictEqual(Object.keys(after.docs.jira).length + Object.keys(after.docs.confluence).length, 0);
+  assert.strictEqual(w.pendingCount(), 0);
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
   delete w.pages[8];
   w.rt.abgleichVoll();
   assert.deepStrictEqual(Object.keys(w.json('reqalign-store.json').docs.confluence), ['7']);
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')), ['7']);
+});
+
+test('Drive-Speicher: große Warteliste (über 10 MB) wird auf mehrere Dateien verteilt', () => {
+  const w = storeWorld();
+  const long = '<p>' + 'Bestellvorschlag Filiale Lager Feiertag Leergut '.repeat(800) + '</p>';
+  for (let i = 100; i < 400; i++) w.pages[i] = { title: 'Seite ' + i, html: long + i };
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending, JSON.stringify(first.notes));
+  const files = w.drive['speicher-ordner-1'].filter((f) => /^reqalign-pending-confluence-/.test(f.name));
+  assert.ok(files.length > 4, files.length + ' Dateien');
+  assert.ok(files.every((f) => f.text.length < 9500000));
+  assert.ok(files.reduce((n, f) => n + f.text.length, 0) > 10000000, 'insgesamt über 10 MB');
+  assert.ok(w.pendingCount() >= 300);
+  w.rt.STORE_EMBED_PER_RUN_ = 1000000;
+  w.rt.STORE_RUN_SECONDS_ = 600;
+  w.rt.abgleich();
+  assert.strictEqual(w.pendingCount(), 0);
+  assert.strictEqual(Object.keys(w.chunksOf('confluence')).length, 302);
+});
+
+test('Drive-Speicher: alte Warteliste in einer Datei wird übernommen und geleert', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  w.drive['speicher-ordner-1'].push({ name: 'reqalign-pending.json', text: JSON.stringify({ v: 1, docs: { jira: {}, confluence: { 8: { k: '8', title: 'Leergut Rücknahme', body: 'Kisten werden gezählt.', h: 'x' } } } }) });
+  const meta = w.json('reqalign-store.json');
+  meta.docs.confluence['8'].h = null;
+  w.file('reqalign-store.json').text = JSON.stringify(meta);
+  w.rt.abgleich();
+  assert.ok(/Kisten/.test(w.chunksOf('confluence')['8'][0][2]), 'alter Rest wurde eingebettet');
+  assert.strictEqual(w.pendingCount(), 0);
 });
 
 test('Entwicklersicht: Seite „Daten“ nur für die Rolle Admin, Länder sehen sie nicht', () => {
