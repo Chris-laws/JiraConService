@@ -13,7 +13,7 @@ const { tickets, pages, wishes } = require('./eval-data');
 
 const BASELINE = path.join(__dirname, 'eval-baseline.json');
 const PORTAL = 'https://api.example.test/confluence/v1';
-const KEYS = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+const KEYS = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
 
 function issue(t) {
   return { key: t.key, fields: {

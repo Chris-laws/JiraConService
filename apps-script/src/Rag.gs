@@ -282,7 +282,7 @@ function matchPointsLlm_(c, text, rows) {
   var list = top.map(function (r, n) {
     return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + String(r.text || '').replace(/\s+/g, ' ').slice(0, 500);
   }).join('\n');
-  var prompt = POINTS_PROMPT_.replace('{text}', redact(text).slice(0, 3000)).replace('{list}', redact(list || '(keine)'));
+  var prompt = fill_(POINTS_PROMPT_, { text: redact(text).slice(0, 3000), list: redact(list || '(keine)') });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true })); // ohne Nachdenken: sonst wartet jede Anfrage rund 14 Sekunden darauf
   if (!data || !Array.isArray(data.points)) throw new TypeError('KI-Antwort ohne Punkte');
   var flat = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };

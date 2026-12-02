@@ -309,7 +309,7 @@ function streamFelderMessen() {
   if (cands.length === 2) lines.push('Hinweis: Jira kennt kein Feld mit „Epic Link“ oder „Functionally Responsible“ im Namen.');
   var stats = cands.map(function (c) { return { id: c.id, name: c.name, filled: 0, values: {}, people: {} }; });
   var total = 0, seen = 0, params = { jql: s.jiraJql, maxResults: 500, fields: cands.map(function (c) { return c.id; }).join(',') };
-  for (var start = 0; start < 5000; start += 500) {
+  for (var start = 0; start < 5000;) {
     params.startAt = start;
     var data = requestJson('GET', base + '/rest/api/2/search', { headers: auth.headers, params: params });
     var rows = (data && data.issues) || [];
@@ -324,6 +324,7 @@ function streamFelderMessen() {
       });
     });
     if (!rows.length || seen >= total) break;
+    start += rows.length; // begrenzt Jira die Seitengröße, geht es dort weiter, wo die Antwort aufhörte
   }
   // Epics beim Namen nennen: der Schlüssel allein sagt nichts über den Stream.
   var epicNames = {};

@@ -269,8 +269,9 @@ JiraRestReader.prototype.paged_ = function (path, params) {
   var first = check(requestJson('GET', base + path, { headers: bearer_(this.s.jiraPat), params: query(0) }));
   var pages = [first.rows];
   // Die Gesamtzahl steht in der ersten Antwort: die übrigen Seiten gleichzeitig holen (je 6), statt nacheinander.
+  // Schrittweite ist, was Jira wirklich geliefert hat: begrenzt der Server die Seitengröße, fehlt sonst jedes Ticket dazwischen.
   var starts = [];
-  for (var s = first.rows.length; first.rows.length && s < first.total; s += this.max) starts.push(s);
+  for (var s = first.rows.length; first.rows.length && s < first.total; s += first.rows.length) starts.push(s);
   for (var g = 0; g < starts.length; g += 6) {
     var group = starts.slice(g, g + 6);
     requestJsonAll('GET', group.map(function (st) { return { url: base + path, params: query(st) }; }), { headers: bearer_(this.s.jiraPat) })

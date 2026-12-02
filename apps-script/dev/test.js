@@ -208,6 +208,14 @@ test('Jira mit vielen Tickets: erste Seite, dann die übrigen gleichzeitig (fetc
   assert.strictEqual(new Set(got.map((i) => i.key)).size, 1234);
   assert.strictEqual(single, 1, 'nur die erste Seite einzeln');
   assert.strictEqual(parallel, 2, 'die übrigen zwei Seiten gleichzeitig');
+  // Begrenzt Jira die Seitengröße auf 100, geht es in Hunderterschritten weiter: kein Ticket fehlt
+  const capped = (url) => {
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: '[]' };
+    const q = new URL(url).searchParams; const start = +q.get('startAt');
+    return { code: 200, text: JSON.stringify({ startAt: start, maxResults: 100, total: issues.length, issues: issues.slice(start, start + 100) }) };
+  };
+  const rt2 = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'https://jira.firma', JIRA_PAT: 'p' }, fetch: capped });
+  assert.strictEqual(new Set(new rt2.JiraRestReader(rt2.loadSettings()).searchIssues().map((i) => i.key)).size, 1234);
 });
 
 test('Jira: Stream aus dem Feld „Functionally responsible“, Epic aus „Epic Link“; Kennungen aus der Feldliste, gemerkt, Personen sind kein Stream', () => {
@@ -1202,6 +1210,10 @@ test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfu
   // Antwort ohne jede gültige Quelle zählt nicht
   reply = () => JSON.stringify({ found: true, answer: 'Das ist allgemein bekannt [42].' });
   assert.ok(!w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {}).found);
+  // Mehrere Nummern in einer Klammer zählen einzeln, ungültige fallen weg
+  reply = () => JSON.stringify({ found: true, answer: 'Feiertage verschieben den Liefertag [1, 2; 42].' });
+  const m = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(m.found && /Liefertag \[1\]\[2\]\.$/.test(m.answer) && m.sources.length === 2, JSON.stringify(m));
   // Kaputte Antwort: Hinweis, Fundstellen bleiben
   reply = () => 'kein JSON';
   const d = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
@@ -1247,7 +1259,7 @@ test('Karten erzeugen: je Ticket eine Kurzfassung in Paketen, nur die eigene Dat
   w.llm = (prompt) => { calls += 1; if (calls > 1) throw new w.rt.LlmUnavailable('Tageslimit für KI-Aufrufe erreicht'); return w.writer(prompt); };
   const a = w.rt.kartenErzeugen();
   assert.ok(a.made === 12 && a.total === 12 && !a.done && a.tickets === 30, JSON.stringify(a));
-  assert.ok(/Noch nicht fertig \(Tageslimit/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  assert.ok(/Noch nicht fertig, 18 offen \(Tageslimit/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
   // Zweiter Lauf macht weiter; ein Ticket bekommt keine brauchbare Karte
   w.llm = (prompt) => JSON.stringify({ cards: JSON.parse(w.writer(prompt)).cards.filter((x) => x.key !== 'ADF-407') });
   const b = w.rt.kartenErzeugen();
@@ -1276,9 +1288,35 @@ test('Karten erzeugen: je Ticket eine Kurzfassung in Paketen, nur die eigene Dat
   const e = w.rt.kartenErzeugen();
   assert.ok(e.made === 1 && e.total === 30 && e.done, JSON.stringify(e));
   assert.ok(!w.cards()['ADF-999'] && w.cards()['ADF-102'].h !== 'alt');
+  // Ticket ohne erkennbares Anliegen: leere Karte, zählt als erledigt, wird nicht wieder gefragt und nicht durchsucht
+  const store2 = w.rt.buildContainer().store, f2 = store2.read_('reqalign-cards.json');
+  delete f2.cards['ADF-103'];
+  store2.write_('reqalign-cards.json', f2); store2.save();
+  w.llm = (prompt) => JSON.stringify({ cards: JSON.parse(w.writer(prompt)).cards.map((x) => Object.assign(x, { request: '' })) });
+  const g = w.rt.kartenErzeugen();
+  assert.ok(g.made === 1 && g.total === 29 && g.empty === 1 && g.done, JSON.stringify(g));
+  assert.ok(/1 Tickets ohne erkennbares Anliegen/.test(w.rt.__logs.join('\n')));
+  const n2 = w.prompts.length;
+  assert.ok(w.rt.kartenErzeugen().done);
+  assert.strictEqual(w.prompts.length, n2, 'leere Karte: kein weiterer Aufruf');
+  assert.ok(w.rt.cardsIndex_(w.rt.buildContainer()).rows.every((r) => r.id !== 'ADF-103'));
+  // Bricht ein Lauf mit einem unerwarteten Fehler ab, bleiben die schon geschriebenen Karten erhalten
+  const store3 = w.rt.buildContainer().store, f3 = store3.read_('reqalign-cards.json');
+  Object.keys(f3.cards).slice(0, 20).forEach((k) => { delete f3.cards[k]; });
+  store3.write_('reqalign-cards.json', f3); store3.save();
+  let n3 = 0;
+  w.llm = (prompt) => { n3 += 1; if (n3 > 1) throw new Error('unerwartet'); return w.writer(prompt); };
+  assert.throws(() => w.rt.kartenErzeugen(), /unerwartet/);
+  assert.strictEqual(Object.keys(w.cards()).length, 22, 'das erste Paket ist gespeichert');
   // Ohne Gemini: klare Meldung
   w.llm = null;
   assert.throws(() => w.rt.kartenErzeugen(), /Gemini/);
+});
+
+test('Vorlagen: eingesetzter Text bleibt wörtlich, auch mit $-Zeichen oder Platzhaltern darin', () => {
+  const rt = cardsWorld().rt;
+  assert.strictEqual(rt.fill_('A {question} B {list} {"k": 1}', { question: "$& $' {list}", list: 'L' }), 'A $& $\' {list} B L {"k": 1}');
+  assert.strictEqual(rt.fill_('{unbekannt}', {}), '{unbekannt}');
 });
 
 test('Suchwege vergleichen: Karten-Vektor, beides zusammen und Katalog auf den Wunsch-Fällen; nur vorhandene Schlüssel zählen; schreibt nichts', () => {
@@ -1309,7 +1347,7 @@ test('Suchwege vergleichen: Karten-Vektor, beides zusammen und Katalog auf den W
   assert.deepStrictEqual([...res.arms.map((a) => a.name)], ['Suche heute', 'Karten (Vektor)', 'Karten + Suche heute', 'Katalog (Gemini liest)']);
   res.arms.forEach((a) => assert.ok(a.n === 14 && a.h1 <= a.h10 && a.h10 <= a.h40, JSON.stringify(a)));
   assert.strictEqual(res.arms[3].h1, 14, 'der Katalog-Weg zählt das genannte Ticket');
-  assert.ok(/ERGEBNIS: Bester neuer Weg ist „Katalog \(Gemini liest\)“ mit 100 % unter den ersten 10/.test(text) && /erfüllt die Schwelle noch nicht/.test(text) && /unsicher/.test(text), text); // 100 % gegen 86 %: keine 20 Punkte Vorsprung
+  assert.ok(/ERGEBNIS: Bester neuer Weg ist „Katalog \(Gemini liest\)“ mit 100 % unter den ersten 10/.test(text) && /Suche heute auf denselben 14 Fällen 86 %/.test(text) && /erfüllt die Schwelle noch nicht/.test(text) && /unsicher/.test(text), text); // 100 % gegen 86 %: keine 20 Punkte Vorsprung
   assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
   assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
   // Katalog antwortet nicht: der Weg wird nach drei Fehlversuchen ausgelassen, die anderen laufen weiter

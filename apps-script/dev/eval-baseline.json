@@ -5,6 +5,7 @@
     "wish5": 0.214,
     "wish10": 0.214,
     "wish_mrr": 0.214,
+    "wish_found10": 0.857,
     "wish_stream1": 0.071,
     "wish_stream3": 0.071,
     "recall5": 0.714,

@@ -11,7 +11,8 @@
  *     Der Stream wird dabei aus den ANDEREN Treffern abgeleitet (das Ticket selbst stimmt nicht mit ab).
  *
  * Kennzahlen (Mittelwert über alle Fälle):
- *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 steht
+ *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 der ANGEZEIGTEN Treffer steht
+ *   Wunsch gefunden@10     dasselbe vor der Anzeige-Schwelle: liegt es weit über Wunsch@10, findet die Suche, aber die Schwelle blendet aus
  *   Recall@5 / Recall@10   Duplikate: Anteil der erwarteten Treffer unter den ersten 5 bzw. 10
  *   MRR@10                 1 / Rang des ersten erwarteten Treffers (0, wenn nicht unter den ersten 10)
  *   nDCG@10                Reihenfolge-Güte mit Gewichten (1 = perfekt)
@@ -28,8 +29,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
-var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -130,6 +131,7 @@ function bewertenDiagnose() {
 }
 
 var WEGE_CATALOG_CASES_ = 20;   // so viele Fälle liest Gemini den ganzen Katalog (jeder Aufruf ist groß)
+var WEGE_CATALOG_SECONDS_ = 200; // danach beginnt kein Katalog-Aufruf mehr
 var WEGE_ZIEL_ = 0.65;          // ab diesem Anteil unter den ersten 10 gilt ein Weg als tragfähig
 var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche heute
 
@@ -155,7 +157,7 @@ function wegeVergleichen() {
     if (pos && pos <= 10) arm.h10 += 1;
     if (pos && pos <= RAG_RERANK_) arm.h40 += 1;
   };
-  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '';
+  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '', catalogBase10 = 0;
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
     var cs = cases[i], t0 = Date.now();
@@ -171,12 +173,15 @@ function wegeVergleichen() {
     score(arms[0], today, cs.from, t1 - t0);
     score(arms[1], cards, cs.from, t2 - t1);
     score(arms[2], fused, cs.from, t2 - t0);
-    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_) {
+    // Der Katalog-Aufruf ist groß und langsam: spät im Lauf nicht mehr anfangen, sonst bricht Apps Script ohne Protokoll ab.
+    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_ && Date.now() - started < WEGE_CATALOG_SECONDS_ * 1000) {
       var t3 = Date.now();
       try {
         var cat = catalogSearch_(c, cs.text, {});
         catalogChars = cat.chars;
         score(arms[3], cat.keys, cs.from, Date.now() - t3);
+        var p0 = today.indexOf(cs.from) + 1;
+        if (p0 && p0 <= 10) catalogBase10 += 1; // die Suche heute auf genau den Fällen, die auch der Katalog bekam
       } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
         catalogFailed += 1;
@@ -191,17 +196,19 @@ function wegeVergleichen() {
     (withCard < done ? ' (bei ' + (done - withCard) + ' Fällen fehlt die Karte des erwarteten Tickets: erst kartenErzeugen zu Ende laufen lassen)' : '') + '.'];
   arms.forEach(function (a) {
     if (!a.n) { lines.push(a.name + ': nicht gemessen' + (a === arms[3] ? ' (' + (catalogNote || (c.llm.available ? 'keine brauchbare Antwort' : 'ohne KI')) + ')' : '')); return; }
-    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
+    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + (a === arms[3] ? '' : ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n)) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
       (a === arms[3] ? '; Katalog ' + Math.round(catalogChars / 1000) + ' Tsd. Zeichen je Anfrage' + (catalogFailed ? ', ' + catalogFailed + ' Aufrufe ohne Antwort' : '') : ''));
   });
-  var base = arms[0].n ? arms[0].h10 / arms[0].n : 0, best = null;
+  var best = null;
   arms.slice(1).forEach(function (a) { if (a.n && (!best || a.h10 / a.n > best.h10 / best.n)) best = a; });
   if (best) {
+    // Verglichen wird auf denselben Fällen: der Katalog lief nur auf einem Teil, also zählt dort die Suche heute auch nur auf diesem Teil.
+    var baseHits = best === arms[3] ? catalogBase10 : arms[0].h10, baseN = best === arms[3] ? arms[3].n : arms[0].n, base = baseN ? baseHits / baseN : 0;
     var v = best.h10 / best.n, ok = v >= WEGE_ZIEL_ && v - base >= WEGE_VORSPRUNG_;
-    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute ' + pct(arms[0].h10, arms[0].n) + '). ' +
+    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute auf denselben ' + baseN + ' Fällen ' + pct(baseHits, baseN) + '). ' +
       (ok ? 'Das erfüllt die Schwelle (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).'
         : 'Das erfüllt die Schwelle noch nicht (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).') +
-      (done < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, done))) + ' Punkte unsicher.' : ''));
+      (best.n < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, best.n))) + ' Punkte unsicher.' : ''));
   }
   Logger.log(lines.join('\n'));
   return { cases: done, cards: idx.rows.length, arms: arms.map(function (a) { return { name: a.name, n: a.n, h1: a.h1, h10: a.h10, h40: a.h40 }; }), lines: lines };
@@ -290,7 +297,7 @@ function goldCases_(store, meta, built) {
     var m = jira[g.from] || {}, gold = {};
     gold['jira:' + g.from] = 2;
     (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; }); // das verlinkte Duplikat zählt als „passt auch“
-    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: g.stream || m.sr || null };
+    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: m.sr || g.stream || null };
   });
 }
 
@@ -315,7 +322,7 @@ function goldErzeugen() {
     if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
     var d = docs[i];
     try {
-      var data = JSON.parse(c.llm.generate(GOLD_PROMPT_.replace('{text}', redact(d.title + '\n' + d.body).slice(0, 3000)), true, { fast: true }));
+      var data = JSON.parse(c.llm.generate(fill_(GOLD_PROMPT_, { text: redact(d.title + '\n' + d.body).slice(0, 3000) }), true, { fast: true }));
       var wish = String((data && data.wunsch) || '').replace(/\s+/g, ' ').trim();
       if (wish.length < 40 || wish.indexOf(d.id) >= 0) { failed += 1; continue; }
       file.cases.push({ id: 'W-' + d.id, from: d.id, query: wish.slice(0, 800), stream: (meta.docs.jira[d.id] || {}).sr || null, made: 'gemini', at: new Date().toISOString() });
@@ -358,14 +365,23 @@ function evalRun_(c, opts) {
     if (n < rest.length) cases.push(rest[n]);
   }
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
-  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [];
+  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() > deadline) break;
     var cs = cases[i], t0 = Date.now();
-    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
-    var rr = rerank_(c, cs.text, found.rows);
+    var found, rr;
+    try {
+      found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
+      rr = rerank_(c, cs.text, found.rows);
+    } catch (exc) {
+      // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
+      if (!(exc instanceof LlmUnavailable)) throw exc;
+      stopped = exc.message;
+      break;
+    }
+    if (rr.used === 'none') plain += 1;
     var th = thresholdsFor(found.vector ? found.embedder : 'default');
     var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
     times.push(Date.now() - t0);
@@ -373,7 +389,10 @@ function evalRun_(c, opts) {
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; });
     if (cs.wish) {
-      var pos = ranked.indexOf('jira:' + cs.from) + 1;
+      var pos = ranked.indexOf('jira:' + cs.from) + 1, all = [];
+      rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (all.indexOf(k) < 0) all.push(k); });
+      var raw = all.indexOf('jira:' + cs.from) + 1;
+      add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
       add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
       if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
@@ -396,7 +415,7 @@ function evalRun_(c, opts) {
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
   var run = { at: new Date().toISOString(), cases: done, planned: cases.length, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
-    config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline,
+    config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {
     var hist = evalHistory_(c.store);
@@ -442,6 +461,8 @@ function evalText_(run, hist) {
     var b = base && base !== run ? base.metrics[k] : null;
     lines.push(name[k] + ': ' + v.toFixed(3) + (b !== null && b !== undefined ? ' (Baseline ' + b.toFixed(3) + ', ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) + ')' : ''));
   });
+  if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
+  if (run.unranked && run.unranked < run.cases) lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall). Die Zahlen mischen beides.');
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
   if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));

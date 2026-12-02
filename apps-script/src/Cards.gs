@@ -36,6 +36,9 @@ function cardsRead_(store) {
 
 function cardClean_(v, max) { return String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max); }
 
+/** Fingerabdruck dessen, was Gemini für die Karte liest: ändert sich der Text, wird die Karte neu geschrieben. */
+function cardHash_(d) { return textHash_(d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_)); }
+
 /** Text einer Karte für Vektor und Katalog. */
 function cardText_(title, card) {
   return [title, card.r, card.o, card.a, (card.kw || []).join(', ')].filter(String).join(' · ');
@@ -50,52 +53,59 @@ function kartenErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), jira = c.store.meta().docs.jira || {}, file = cardsRead_(c.store);
+  var started = Date.now(), built = c.retriever.build_(), file = cardsRead_(c.store);
   var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
   docs.forEach(function (d) { have[d.id] = true; });
   Object.keys(file.cards).forEach(function (k) { if (!have[k]) { delete file.cards[k]; removed += 1; } });
-  var todo = docs.filter(function (d) { var card = file.cards[d.id], h = (jira[d.id] || {}).h || ''; return !card || card.h !== h; });
-  var embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
-  for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
-    if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
-    var batch = todo.slice(i, i + CARDS_BATCH_);
-    var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
-    var fresh = [];
-    try {
-      var data = JSON.parse(c.llm.generate(CARDS_PROMPT_.replace('{list}', redact(list)), true, { fast: true }));
-      var byKey = {};
-      ((data && data.cards) || []).forEach(function (x) { if (x && x.key) byKey[String(x.key).trim()] = x; });
-      batch.forEach(function (d) {
-        var x = byKey[d.id], r = x ? cardClean_(x.request, 300) : '';
-        if (!r) { failed += 1; return; }
-        var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
-        fresh.push({ id: d.id, title: d.title, card: { h: (jira[d.id] || {}).h || '', r: r, o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
-      });
-    } catch (exc) {
-      if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
-      failed += batch.length;
-      if (exc instanceof LlmUnavailable) { stopped = exc.message; break; } // Tageslimit oder Gemini nicht erreichbar: nicht weiter probieren
-    }
-    if (fresh.length && embedder) {
+  var open = function () { return docs.filter(function (d) { var card = file.cards[d.id]; return !card || card.h !== cardHash_(d); }); };
+  var todo = open(), embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
+  try {
+    for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
+      if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
+      var batch = todo.slice(i, i + CARDS_BATCH_);
+      var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
+      var fresh = [];
       try {
-        var vecs = embedder.embed(fresh.map(function (f) { return cardText_(f.title, f.card); }));
-        fresh.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
-      } catch (exc2) {
-        if (!(exc2 instanceof LlmUnavailable)) throw exc2;
-        stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
-        fresh = [];
+        var data = JSON.parse(c.llm.generate(fill_(CARDS_PROMPT_, { list: redact(list) }), true, { fast: true }));
+        var byKey = {};
+        ((data && data.cards) || []).forEach(function (x) { if (x && x.key) byKey[String(x.key).trim()] = x; });
+        batch.forEach(function (d) {
+          var x = byKey[d.id];
+          if (!x) { failed += 1; return; } // keine Antwort zu diesem Ticket: der nächste Lauf fragt noch einmal
+          // Ein leeres Anliegen ist auch eine Antwort (Ticket ohne Inhalt): die Karte bleibt leer und wird nicht wieder gefragt.
+          var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
+          fresh.push({ id: d.id, title: d.title, card: { h: cardHash_(d), r: cardClean_(x.request, 300), o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
+        });
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+        failed += batch.length;
+        if (exc instanceof LlmUnavailable) { stopped = exc.message; break; } // Tageslimit oder Gemini nicht erreichbar: nicht weiter probieren
       }
+      var filled = fresh.filter(function (f) { return f.card.r; });
+      if (filled.length && embedder) {
+        try {
+          var vecs = embedder.embed(filled.map(function (f) { return cardText_(f.title, f.card); }));
+          filled.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
+        } catch (exc2) {
+          if (!(exc2 instanceof LlmUnavailable)) throw exc2;
+          stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
+          fresh = [];
+        }
+      }
+      fresh.forEach(function (f) { file.cards[f.id] = f.card; made += 1; });
+      if (stopped) break;
     }
-    fresh.forEach(function (f) { file.cards[f.id] = f.card; made += 1; });
-    if (stopped) break;
+  } finally {
+    // Auch wenn der Lauf mittendrin scheitert: was Gemini schon geschrieben hat, bleibt erhalten.
+    if (made || removed) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
   }
-  if (made || removed) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
-  var total = Object.keys(file.cards).length, open = docs.length - total;
-  var text = 'Karten: ' + made + ' neu, ' + total + ' von ' + docs.length + ' Tickets haben eine Karte' + (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
-    (open > 0 ? 'Noch nicht fertig' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
-  var sample = Object.keys(file.cards).slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
+  var left = open().length, keys = Object.keys(file.cards).filter(function (k) { return file.cards[k].r; }), empty = Object.keys(file.cards).length - keys.length;
+  var text = 'Karten: ' + made + ' neu, ' + keys.length + ' von ' + docs.length + ' Tickets haben eine Karte' + (empty ? ', ' + empty + ' Tickets ohne erkennbares Anliegen' : '') +
+    (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
+    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
+  var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
-  return { made: made, total: total, tickets: docs.length, failed: failed, done: open <= 0 };
+  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };
 }
 
 /** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
@@ -104,7 +114,7 @@ function cardsIndex_(c) {
   var built = c.retriever.build_(), file = cardsRead_(c.store), rows = [];
   built.docs.forEach(function (d) {
     var card = d.source === 'jira' ? file.cards[d.id] : null;
-    if (!card) return;
+    if (!card || !card.r) return; // leere Karte: Ticket ohne erkennbares Anliegen
     rows.push({ id: d.id, title: d.title, status: d.status || '', stream: d.stream || '', card: card, text: cardText_(d.title, card), vec: card.vec ? unpackVector_(card.vec) : null });
   });
   // Ohne Vertex passen gespeicherte Vektoren nicht zur Anfrage: dann rechnet der Offline-Embedder sie neu (wie in der Suche).
@@ -139,7 +149,7 @@ function catalogSearch_(c, text, opts) {
     known[r.id] = true;
     return r.id + ' | ' + r.status + ' | ' + r.stream + ' | ' + r.card.r + ' | ' + (r.card.kw || []).slice(0, 8).join(', ');
   }).join('\n');
-  var prompt = CATALOG_PROMPT_.replace('{question}', redact(String(text || '')).slice(0, 2000)).replace('{list}', redact(list));
+  var prompt = fill_(CATALOG_PROMPT_, { question: redact(String(text || '')).slice(0, 2000), list: redact(list) });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
   var seen = {}, keys = [];
   ((data && data.keys) || []).forEach(function (k) { k = String(k).trim(); if (known[k] && !seen[k]) { seen[k] = true; keys.push(k); } });

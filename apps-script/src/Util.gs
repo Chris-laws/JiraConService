@@ -187,6 +187,11 @@ function redact(text) {
   });
 }
 
+/** Setzt Werte in eine Vorlage ein ({name}). Der Text wird wörtlich eingesetzt: „$&“ oder „{list}“ darin bleiben, was sie sind. */
+function fill_(template, values) {
+  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]) : m; });
+}
+
 // ---------- Sonstiges ----------
 
 function compareKeys_(ka, kb) {

@@ -231,7 +231,7 @@ KnowledgeService.prototype.ask = function (question) {
 };
 KnowledgeService.prototype.generate_ = function (question, hits) {
   var sources = hits.map(function (h, n) { return '[' + (n + 1) + '] ' + h.title + ': ' + h.snippet; }).join('\n');
-  var prompt = KNOWLEDGE_PROMPT.replace('{sources}', redact(sources)).replace('{question}', redact(question));
+  var prompt = fill_(KNOWLEDGE_PROMPT, { sources: redact(sources), question: redact(question) });
   return this.llm.generate(prompt).trim();
 };
 KnowledgeService.prototype.extract_ = function (question, hits) {
@@ -510,7 +510,7 @@ TicketWriter.prototype.draft = function (text, country, examples) {
 };
 TicketWriter.prototype.priority_ = function (value) { return this.priorities.indexOf(value) >= 0 ? value : this.def; };
 TicketWriter.prototype.fromLlm_ = function (text, country, examples) {
-  var prompt = TICKET_PROMPT.replace('{priorities}', this.priorities.join(', ')).replace('{country}', country).replace('{text}', redact(text));
+  var prompt = fill_(TICKET_PROMPT, { priorities: this.priorities.join(', '), country: country, text: redact(text) });
   if (examples) prompt += TICKET_EXAMPLES + redact(String(examples)) + '\n"""';
   var data = JSON.parse(this.llm.generate(prompt, true));
   if (!data || typeof data !== 'object' || Array.isArray(data) || !String(data.title || '').trim()) {

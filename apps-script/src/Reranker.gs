@@ -46,7 +46,7 @@ function rerank_(c, query, rows) {
   try {
     var top = rows.filter(function (r) { return r.lead !== false; }).slice(0, RERANK_GEMINI_ROWS_); // je Ticket/Seite der führende Abschnitt
     var list = top.map(function (r, n) { return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 400); }).join('\n');
-    var prompt = RERANK_PROMPT_.replace('{question}', redact(query).slice(0, 2000)).replace('{text}', redact(list));
+    var prompt = fill_(RERANK_PROMPT_, { question: redact(query).slice(0, 2000), text: redact(list) });
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
     var scores = {};
     top.forEach(function (r, n) { var v = data && data.scores ? Number(data.scores[String(n + 1)]) : NaN; if (v >= 0) scores[r.chunk_id] = v / 100; });

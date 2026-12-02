@@ -502,7 +502,7 @@
   /** Suchgüte: Baseline und letzter Bewertungslauf (Eval.gs). Höher ist besser, außer bei der Laufzeit. */
   function evalCard(ev) {
     if (!ev) return '<section class="card"><h3>' + t('ev_title') + '</h3><p class="fine">' + t('ev_none') + '</p></section>';
-    var names = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10', mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
+    var names = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10', mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
     var b = ev.baseline || ev.last, l = ev.last, same = b === l || b.at === l.at;
     var fmt = function (v) { return v === null || v === undefined ? '–' : Number(v).toLocaleString(S.lang === 'en' ? 'en-GB' : 'de-DE', { minimumFractionDigits: 3, maximumFractionDigits: 3 }); };
     var rows = Object.keys(names).filter(function (k) { return l.metrics[k] !== null && l.metrics[k] !== undefined; }).map(function (k) {

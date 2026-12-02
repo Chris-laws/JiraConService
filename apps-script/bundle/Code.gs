@@ -531,6 +531,11 @@ function redact(text) {
   });
 }
 
+/** Setzt Werte in eine Vorlage ein ({name}). Der Text wird wörtlich eingesetzt: „$&“ oder „{list}“ darin bleiben, was sie sind. */
+function fill_(template, values) {
+  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]) : m; });
+}
+
 // ---------- Sonstiges ----------
 
 function compareKeys_(ka, kb) {
@@ -835,8 +840,9 @@ JiraRestReader.prototype.paged_ = function (path, params) {
   var first = check(requestJson('GET', base + path, { headers: bearer_(this.s.jiraPat), params: query(0) }));
   var pages = [first.rows];
   // Die Gesamtzahl steht in der ersten Antwort: die übrigen Seiten gleichzeitig holen (je 6), statt nacheinander.
+  // Schrittweite ist, was Jira wirklich geliefert hat: begrenzt der Server die Seitengröße, fehlt sonst jedes Ticket dazwischen.
   var starts = [];
-  for (var s = first.rows.length; first.rows.length && s < first.total; s += this.max) starts.push(s);
+  for (var s = first.rows.length; first.rows.length && s < first.total; s += first.rows.length) starts.push(s);
   for (var g = 0; g < starts.length; g += 6) {
     var group = starts.slice(g, g + 6);
     requestJsonAll('GET', group.map(function (st) { return { url: base + path, params: query(st) }; }), { headers: bearer_(this.s.jiraPat) })
@@ -2008,11 +2014,11 @@ MemoryRetriever.prototype.search = function (text, opts) {
   var qSet = Object.create(null);
   qTerms.forEach(function (t) { qSet[t] = true; });
   var tfs = pool.map(function (ch) {
-    var tf = {}, terms = ch.terms;
+    var tf = Object.create(null), terms = ch.terms;
     for (var i = 0; i < terms.length; i++) { var t = terms[i]; if (qSet[t]) tf[t] = (tf[t] || 0) + 1; }
     return tf;
   });
-  var df = {};
+  var df = Object.create(null);
   tfs.forEach(function (tf) { Object.keys(tf).forEach(function (t) { df[t] = (df[t] || 0) + 1; }); });
   var n = pool.length, avgdl = b.avgdl;
   var scored = pool.map(function (ch, i) {
@@ -2189,7 +2195,7 @@ function rerank_(c, query, rows) {
   try {
     var top = rows.filter(function (r) { return r.lead !== false; }).slice(0, RERANK_GEMINI_ROWS_); // je Ticket/Seite der führende Abschnitt
     var list = top.map(function (r, n) { return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 400); }).join('\n');
-    var prompt = RERANK_PROMPT_.replace('{question}', redact(query).slice(0, 2000)).replace('{text}', redact(list));
+    var prompt = fill_(RERANK_PROMPT_, { question: redact(query).slice(0, 2000), text: redact(list) });
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
     var scores = {};
     top.forEach(function (r, n) { var v = data && data.scores ? Number(data.scores[String(n + 1)]) : NaN; if (v >= 0) scores[r.chunk_id] = v / 100; });
@@ -2506,7 +2512,7 @@ function matchPointsLlm_(c, text, rows) {
   var list = top.map(function (r, n) {
     return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + String(r.text || '').replace(/\s+/g, ' ').slice(0, 500);
   }).join('\n');
-  var prompt = POINTS_PROMPT_.replace('{text}', redact(text).slice(0, 3000)).replace('{list}', redact(list || '(keine)'));
+  var prompt = fill_(POINTS_PROMPT_, { text: redact(text).slice(0, 3000), list: redact(list || '(keine)') });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true })); // ohne Nachdenken: sonst wartet jede Anfrage rund 14 Sekunden darauf
   if (!data || !Array.isArray(data.points)) throw new TypeError('KI-Antwort ohne Punkte');
   var flat = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
@@ -2638,15 +2644,15 @@ function answerQuestion_(c, question, opts) {
       (r.heading ? ' › ' + r.heading : '') + ':\n' + String(r.text || '').replace(/[ \t]+/g, ' ').slice(0, ANSWER_ROW_CHARS_);
   }).join('\n\n');
   try {
-    var prompt = ANSWER_PROMPT_.replace('{question}', redact(question)).replace('{list}', redact(list));
+    var prompt = fill_(ANSWER_PROMPT_, { question: redact(question), list: redact(list) });
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
     var text = String((data && data.answer) || '').trim().slice(0, ANSWER_MAX_CHARS_);
     // Nur Nummern, die es gibt. Eine Antwort ohne gültige Quelle zählt nicht als Antwort.
     var used = {};
-    text = text.replace(/\[(\d+)\]/g, function (m, d) {
-      var n = Number(d);
-      if (n >= 1 && n <= rows.length) { used[n] = true; return m; }
-      return '';
+    // Auch „[1, 3]“ zählt: jede gültige Nummer bekommt ihre eigene Klammer.
+    text = text.replace(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g, function (m, list) {
+      return list.split(/[,;]/).map(Number).filter(function (n) { return n >= 1 && n <= rows.length; })
+        .map(function (n) { used[n] = true; return '[' + n + ']'; }).join('');
     }).replace(/[ \t]+([.,;:!?])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim();
     var nums = Object.keys(used).map(Number).sort(function (a, b) { return a - b; });
     out.method = 'gemini';
@@ -2723,6 +2729,9 @@ function cardsRead_(store) {
 
 function cardClean_(v, max) { return String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max); }
 
+/** Fingerabdruck dessen, was Gemini für die Karte liest: ändert sich der Text, wird die Karte neu geschrieben. */
+function cardHash_(d) { return textHash_(d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_)); }
+
 /** Text einer Karte für Vektor und Katalog. */
 function cardText_(title, card) {
   return [title, card.r, card.o, card.a, (card.kw || []).join(', ')].filter(String).join(' · ');
@@ -2737,52 +2746,59 @@ function kartenErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), jira = c.store.meta().docs.jira || {}, file = cardsRead_(c.store);
+  var started = Date.now(), built = c.retriever.build_(), file = cardsRead_(c.store);
   var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
   docs.forEach(function (d) { have[d.id] = true; });
   Object.keys(file.cards).forEach(function (k) { if (!have[k]) { delete file.cards[k]; removed += 1; } });
-  var todo = docs.filter(function (d) { var card = file.cards[d.id], h = (jira[d.id] || {}).h || ''; return !card || card.h !== h; });
-  var embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
-  for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
-    if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
-    var batch = todo.slice(i, i + CARDS_BATCH_);
-    var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
-    var fresh = [];
-    try {
-      var data = JSON.parse(c.llm.generate(CARDS_PROMPT_.replace('{list}', redact(list)), true, { fast: true }));
-      var byKey = {};
-      ((data && data.cards) || []).forEach(function (x) { if (x && x.key) byKey[String(x.key).trim()] = x; });
-      batch.forEach(function (d) {
-        var x = byKey[d.id], r = x ? cardClean_(x.request, 300) : '';
-        if (!r) { failed += 1; return; }
-        var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
-        fresh.push({ id: d.id, title: d.title, card: { h: (jira[d.id] || {}).h || '', r: r, o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
-      });
-    } catch (exc) {
-      if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
-      failed += batch.length;
-      if (exc instanceof LlmUnavailable) { stopped = exc.message; break; } // Tageslimit oder Gemini nicht erreichbar: nicht weiter probieren
-    }
-    if (fresh.length && embedder) {
+  var open = function () { return docs.filter(function (d) { var card = file.cards[d.id]; return !card || card.h !== cardHash_(d); }); };
+  var todo = open(), embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
+  try {
+    for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
+      if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
+      var batch = todo.slice(i, i + CARDS_BATCH_);
+      var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
+      var fresh = [];
       try {
-        var vecs = embedder.embed(fresh.map(function (f) { return cardText_(f.title, f.card); }));
-        fresh.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
-      } catch (exc2) {
-        if (!(exc2 instanceof LlmUnavailable)) throw exc2;
-        stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
-        fresh = [];
+        var data = JSON.parse(c.llm.generate(fill_(CARDS_PROMPT_, { list: redact(list) }), true, { fast: true }));
+        var byKey = {};
+        ((data && data.cards) || []).forEach(function (x) { if (x && x.key) byKey[String(x.key).trim()] = x; });
+        batch.forEach(function (d) {
+          var x = byKey[d.id];
+          if (!x) { failed += 1; return; } // keine Antwort zu diesem Ticket: der nächste Lauf fragt noch einmal
+          // Ein leeres Anliegen ist auch eine Antwort (Ticket ohne Inhalt): die Karte bleibt leer und wird nicht wieder gefragt.
+          var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
+          fresh.push({ id: d.id, title: d.title, card: { h: cardHash_(d), r: cardClean_(x.request, 300), o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
+        });
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+        failed += batch.length;
+        if (exc instanceof LlmUnavailable) { stopped = exc.message; break; } // Tageslimit oder Gemini nicht erreichbar: nicht weiter probieren
       }
+      var filled = fresh.filter(function (f) { return f.card.r; });
+      if (filled.length && embedder) {
+        try {
+          var vecs = embedder.embed(filled.map(function (f) { return cardText_(f.title, f.card); }));
+          filled.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
+        } catch (exc2) {
+          if (!(exc2 instanceof LlmUnavailable)) throw exc2;
+          stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
+          fresh = [];
+        }
+      }
+      fresh.forEach(function (f) { file.cards[f.id] = f.card; made += 1; });
+      if (stopped) break;
     }
-    fresh.forEach(function (f) { file.cards[f.id] = f.card; made += 1; });
-    if (stopped) break;
+  } finally {
+    // Auch wenn der Lauf mittendrin scheitert: was Gemini schon geschrieben hat, bleibt erhalten.
+    if (made || removed) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
   }
-  if (made || removed) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
-  var total = Object.keys(file.cards).length, open = docs.length - total;
-  var text = 'Karten: ' + made + ' neu, ' + total + ' von ' + docs.length + ' Tickets haben eine Karte' + (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
-    (open > 0 ? 'Noch nicht fertig' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
-  var sample = Object.keys(file.cards).slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
+  var left = open().length, keys = Object.keys(file.cards).filter(function (k) { return file.cards[k].r; }), empty = Object.keys(file.cards).length - keys.length;
+  var text = 'Karten: ' + made + ' neu, ' + keys.length + ' von ' + docs.length + ' Tickets haben eine Karte' + (empty ? ', ' + empty + ' Tickets ohne erkennbares Anliegen' : '') +
+    (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
+    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
+  var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
-  return { made: made, total: total, tickets: docs.length, failed: failed, done: open <= 0 };
+  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };
 }
 
 /** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
@@ -2791,7 +2807,7 @@ function cardsIndex_(c) {
   var built = c.retriever.build_(), file = cardsRead_(c.store), rows = [];
   built.docs.forEach(function (d) {
     var card = d.source === 'jira' ? file.cards[d.id] : null;
-    if (!card) return;
+    if (!card || !card.r) return; // leere Karte: Ticket ohne erkennbares Anliegen
     rows.push({ id: d.id, title: d.title, status: d.status || '', stream: d.stream || '', card: card, text: cardText_(d.title, card), vec: card.vec ? unpackVector_(card.vec) : null });
   });
   // Ohne Vertex passen gespeicherte Vektoren nicht zur Anfrage: dann rechnet der Offline-Embedder sie neu (wie in der Suche).
@@ -2826,7 +2842,7 @@ function catalogSearch_(c, text, opts) {
     known[r.id] = true;
     return r.id + ' | ' + r.status + ' | ' + r.stream + ' | ' + r.card.r + ' | ' + (r.card.kw || []).slice(0, 8).join(', ');
   }).join('\n');
-  var prompt = CATALOG_PROMPT_.replace('{question}', redact(String(text || '')).slice(0, 2000)).replace('{list}', redact(list));
+  var prompt = fill_(CATALOG_PROMPT_, { question: redact(String(text || '')).slice(0, 2000), list: redact(list) });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
   var seen = {}, keys = [];
   ((data && data.keys) || []).forEach(function (k) { k = String(k).trim(); if (known[k] && !seen[k]) { seen[k] = true; keys.push(k); } });
@@ -3146,7 +3162,7 @@ function streamFelderMessen() {
   if (cands.length === 2) lines.push('Hinweis: Jira kennt kein Feld mit „Epic Link“ oder „Functionally Responsible“ im Namen.');
   var stats = cands.map(function (c) { return { id: c.id, name: c.name, filled: 0, values: {}, people: {} }; });
   var total = 0, seen = 0, params = { jql: s.jiraJql, maxResults: 500, fields: cands.map(function (c) { return c.id; }).join(',') };
-  for (var start = 0; start < 5000; start += 500) {
+  for (var start = 0; start < 5000;) {
     params.startAt = start;
     var data = requestJson('GET', base + '/rest/api/2/search', { headers: auth.headers, params: params });
     var rows = (data && data.issues) || [];
@@ -3161,6 +3177,7 @@ function streamFelderMessen() {
       });
     });
     if (!rows.length || seen >= total) break;
+    start += rows.length; // begrenzt Jira die Seitengröße, geht es dort weiter, wo die Antwort aufhörte
   }
   // Epics beim Namen nennen: der Schlüssel allein sagt nichts über den Stream.
   var epicNames = {};
@@ -3909,7 +3926,8 @@ function einrichten() {
  *     Der Stream wird dabei aus den ANDEREN Treffern abgeleitet (das Ticket selbst stimmt nicht mit ab).
  *
  * Kennzahlen (Mittelwert über alle Fälle):
- *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 steht
+ *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 der ANGEZEIGTEN Treffer steht
+ *   Wunsch gefunden@10     dasselbe vor der Anzeige-Schwelle: liegt es weit über Wunsch@10, findet die Suche, aber die Schwelle blendet aus
  *   Recall@5 / Recall@10   Duplikate: Anteil der erwarteten Treffer unter den ersten 5 bzw. 10
  *   MRR@10                 1 / Rang des ersten erwarteten Treffers (0, wenn nicht unter den ersten 10)
  *   nDCG@10                Reihenfolge-Güte mit Gewichten (1 = perfekt)
@@ -3926,8 +3944,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
-var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -4028,6 +4046,7 @@ function bewertenDiagnose() {
 }
 
 var WEGE_CATALOG_CASES_ = 20;   // so viele Fälle liest Gemini den ganzen Katalog (jeder Aufruf ist groß)
+var WEGE_CATALOG_SECONDS_ = 200; // danach beginnt kein Katalog-Aufruf mehr
 var WEGE_ZIEL_ = 0.65;          // ab diesem Anteil unter den ersten 10 gilt ein Weg als tragfähig
 var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche heute
 
@@ -4053,7 +4072,7 @@ function wegeVergleichen() {
     if (pos && pos <= 10) arm.h10 += 1;
     if (pos && pos <= RAG_RERANK_) arm.h40 += 1;
   };
-  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '';
+  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '', catalogBase10 = 0;
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
     var cs = cases[i], t0 = Date.now();
@@ -4069,12 +4088,15 @@ function wegeVergleichen() {
     score(arms[0], today, cs.from, t1 - t0);
     score(arms[1], cards, cs.from, t2 - t1);
     score(arms[2], fused, cs.from, t2 - t0);
-    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_) {
+    // Der Katalog-Aufruf ist groß und langsam: spät im Lauf nicht mehr anfangen, sonst bricht Apps Script ohne Protokoll ab.
+    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_ && Date.now() - started < WEGE_CATALOG_SECONDS_ * 1000) {
       var t3 = Date.now();
       try {
         var cat = catalogSearch_(c, cs.text, {});
         catalogChars = cat.chars;
         score(arms[3], cat.keys, cs.from, Date.now() - t3);
+        var p0 = today.indexOf(cs.from) + 1;
+        if (p0 && p0 <= 10) catalogBase10 += 1; // die Suche heute auf genau den Fällen, die auch der Katalog bekam
       } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
         catalogFailed += 1;
@@ -4089,17 +4111,19 @@ function wegeVergleichen() {
     (withCard < done ? ' (bei ' + (done - withCard) + ' Fällen fehlt die Karte des erwarteten Tickets: erst kartenErzeugen zu Ende laufen lassen)' : '') + '.'];
   arms.forEach(function (a) {
     if (!a.n) { lines.push(a.name + ': nicht gemessen' + (a === arms[3] ? ' (' + (catalogNote || (c.llm.available ? 'keine brauchbare Antwort' : 'ohne KI')) + ')' : '')); return; }
-    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
+    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + (a === arms[3] ? '' : ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n)) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
       (a === arms[3] ? '; Katalog ' + Math.round(catalogChars / 1000) + ' Tsd. Zeichen je Anfrage' + (catalogFailed ? ', ' + catalogFailed + ' Aufrufe ohne Antwort' : '') : ''));
   });
-  var base = arms[0].n ? arms[0].h10 / arms[0].n : 0, best = null;
+  var best = null;
   arms.slice(1).forEach(function (a) { if (a.n && (!best || a.h10 / a.n > best.h10 / best.n)) best = a; });
   if (best) {
+    // Verglichen wird auf denselben Fällen: der Katalog lief nur auf einem Teil, also zählt dort die Suche heute auch nur auf diesem Teil.
+    var baseHits = best === arms[3] ? catalogBase10 : arms[0].h10, baseN = best === arms[3] ? arms[3].n : arms[0].n, base = baseN ? baseHits / baseN : 0;
     var v = best.h10 / best.n, ok = v >= WEGE_ZIEL_ && v - base >= WEGE_VORSPRUNG_;
-    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute ' + pct(arms[0].h10, arms[0].n) + '). ' +
+    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute auf denselben ' + baseN + ' Fällen ' + pct(baseHits, baseN) + '). ' +
       (ok ? 'Das erfüllt die Schwelle (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).'
         : 'Das erfüllt die Schwelle noch nicht (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).') +
-      (done < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, done))) + ' Punkte unsicher.' : ''));
+      (best.n < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, best.n))) + ' Punkte unsicher.' : ''));
   }
   Logger.log(lines.join('\n'));
   return { cases: done, cards: idx.rows.length, arms: arms.map(function (a) { return { name: a.name, n: a.n, h1: a.h1, h10: a.h10, h40: a.h40 }; }), lines: lines };
@@ -4188,7 +4212,7 @@ function goldCases_(store, meta, built) {
     var m = jira[g.from] || {}, gold = {};
     gold['jira:' + g.from] = 2;
     (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; }); // das verlinkte Duplikat zählt als „passt auch“
-    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: g.stream || m.sr || null };
+    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: m.sr || g.stream || null };
   });
 }
 
@@ -4213,7 +4237,7 @@ function goldErzeugen() {
     if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
     var d = docs[i];
     try {
-      var data = JSON.parse(c.llm.generate(GOLD_PROMPT_.replace('{text}', redact(d.title + '\n' + d.body).slice(0, 3000)), true, { fast: true }));
+      var data = JSON.parse(c.llm.generate(fill_(GOLD_PROMPT_, { text: redact(d.title + '\n' + d.body).slice(0, 3000) }), true, { fast: true }));
       var wish = String((data && data.wunsch) || '').replace(/\s+/g, ' ').trim();
       if (wish.length < 40 || wish.indexOf(d.id) >= 0) { failed += 1; continue; }
       file.cases.push({ id: 'W-' + d.id, from: d.id, query: wish.slice(0, 800), stream: (meta.docs.jira[d.id] || {}).sr || null, made: 'gemini', at: new Date().toISOString() });
@@ -4256,14 +4280,23 @@ function evalRun_(c, opts) {
     if (n < rest.length) cases.push(rest[n]);
   }
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
-  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [];
+  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() > deadline) break;
     var cs = cases[i], t0 = Date.now();
-    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
-    var rr = rerank_(c, cs.text, found.rows);
+    var found, rr;
+    try {
+      found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
+      rr = rerank_(c, cs.text, found.rows);
+    } catch (exc) {
+      // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
+      if (!(exc instanceof LlmUnavailable)) throw exc;
+      stopped = exc.message;
+      break;
+    }
+    if (rr.used === 'none') plain += 1;
     var th = thresholdsFor(found.vector ? found.embedder : 'default');
     var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
     times.push(Date.now() - t0);
@@ -4271,7 +4304,10 @@ function evalRun_(c, opts) {
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; });
     if (cs.wish) {
-      var pos = ranked.indexOf('jira:' + cs.from) + 1;
+      var pos = ranked.indexOf('jira:' + cs.from) + 1, all = [];
+      rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (all.indexOf(k) < 0) all.push(k); });
+      var raw = all.indexOf('jira:' + cs.from) + 1;
+      add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
       add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
       if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
@@ -4294,7 +4330,7 @@ function evalRun_(c, opts) {
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
   var run = { at: new Date().toISOString(), cases: done, planned: cases.length, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
-    config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline,
+    config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {
     var hist = evalHistory_(c.store);
@@ -4340,6 +4376,8 @@ function evalText_(run, hist) {
     var b = base && base !== run ? base.metrics[k] : null;
     lines.push(name[k] + ': ' + v.toFixed(3) + (b !== null && b !== undefined ? ' (Baseline ' + b.toFixed(3) + ', ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) + ')' : ''));
   });
+  if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
+  if (run.unranked && run.unranked < run.cases) lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall). Die Zahlen mischen beides.');
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
   if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));
@@ -4582,7 +4620,7 @@ KnowledgeService.prototype.ask = function (question) {
 };
 KnowledgeService.prototype.generate_ = function (question, hits) {
   var sources = hits.map(function (h, n) { return '[' + (n + 1) + '] ' + h.title + ': ' + h.snippet; }).join('\n');
-  var prompt = KNOWLEDGE_PROMPT.replace('{sources}', redact(sources)).replace('{question}', redact(question));
+  var prompt = fill_(KNOWLEDGE_PROMPT, { sources: redact(sources), question: redact(question) });
   return this.llm.generate(prompt).trim();
 };
 KnowledgeService.prototype.extract_ = function (question, hits) {
@@ -4861,7 +4899,7 @@ TicketWriter.prototype.draft = function (text, country, examples) {
 };
 TicketWriter.prototype.priority_ = function (value) { return this.priorities.indexOf(value) >= 0 ? value : this.def; };
 TicketWriter.prototype.fromLlm_ = function (text, country, examples) {
-  var prompt = TICKET_PROMPT.replace('{priorities}', this.priorities.join(', ')).replace('{country}', country).replace('{text}', redact(text));
+  var prompt = fill_(TICKET_PROMPT, { priorities: this.priorities.join(', '), country: country, text: redact(text) });
   if (examples) prompt += TICKET_EXAMPLES + redact(String(examples)) + '\n"""';
   var data = JSON.parse(this.llm.generate(prompt, true));
   if (!data || typeof data !== 'object' || Array.isArray(data) || !String(data.title || '').trim()) {

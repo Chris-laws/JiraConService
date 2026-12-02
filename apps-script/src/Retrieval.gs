@@ -74,11 +74,11 @@ MemoryRetriever.prototype.search = function (text, opts) {
   var qSet = Object.create(null);
   qTerms.forEach(function (t) { qSet[t] = true; });
   var tfs = pool.map(function (ch) {
-    var tf = {}, terms = ch.terms;
+    var tf = Object.create(null), terms = ch.terms;
     for (var i = 0; i < terms.length; i++) { var t = terms[i]; if (qSet[t]) tf[t] = (tf[t] || 0) + 1; }
     return tf;
   });
-  var df = {};
+  var df = Object.create(null);
   tfs.forEach(function (tf) { Object.keys(tf).forEach(function (t) { df[t] = (df[t] || 0) + 1; }); });
   var n = pool.length, avgdl = b.avgdl;
   var scored = pool.map(function (ch, i) {

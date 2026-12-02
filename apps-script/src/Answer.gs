@@ -54,15 +54,15 @@ function answerQuestion_(c, question, opts) {
       (r.heading ? ' › ' + r.heading : '') + ':\n' + String(r.text || '').replace(/[ \t]+/g, ' ').slice(0, ANSWER_ROW_CHARS_);
   }).join('\n\n');
   try {
-    var prompt = ANSWER_PROMPT_.replace('{question}', redact(question)).replace('{list}', redact(list));
+    var prompt = fill_(ANSWER_PROMPT_, { question: redact(question), list: redact(list) });
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
     var text = String((data && data.answer) || '').trim().slice(0, ANSWER_MAX_CHARS_);
     // Nur Nummern, die es gibt. Eine Antwort ohne gültige Quelle zählt nicht als Antwort.
     var used = {};
-    text = text.replace(/\[(\d+)\]/g, function (m, d) {
-      var n = Number(d);
-      if (n >= 1 && n <= rows.length) { used[n] = true; return m; }
-      return '';
+    // Auch „[1, 3]“ zählt: jede gültige Nummer bekommt ihre eigene Klammer.
+    text = text.replace(/\[(\d+(?:\s*[,;]\s*\d+)*)\]/g, function (m, list) {
+      return list.split(/[,;]/).map(Number).filter(function (n) { return n >= 1 && n <= rows.length; })
+        .map(function (n) { used[n] = true; return '[' + n + ']'; }).join('');
     }).replace(/[ \t]+([.,;:!?])/g, '$1').replace(/[ \t]{2,}/g, ' ').trim();
     var nums = Object.keys(used).map(Number).sort(function (a, b) { return a - b; });
     out.method = 'gemini';

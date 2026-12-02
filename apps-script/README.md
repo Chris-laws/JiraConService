@@ -187,8 +187,9 @@ vorhandenen Beschreibung geschrieben (`kartenErzeugen()`, mehrmals ausführen bi
 Karten, den Gemini liest. `wegeVergleichen()` misst sie auf den Wunsch-Prüffällen gegen die Suche heute.
 
 **Bewertung** (`Eval.gs`): `bewerten()` misst die Suche am eigenen Bestand und vergleicht mit der Baseline
-(`bewertenNeueBaseline()` setzt sie neu), `bewertenDiagnose()` zeigt je Duplikat-Fall, auf welchem Suchweg das
-erwartete Ticket verloren geht. Drei Arten von Fällen: Wünsche in anderen Worten (`goldErzeugen()` lässt Gemini zu
+(`bewertenNeueBaseline()` setzt sie neu), `bewertenDiagnose()` zeigt je Wunsch- und Duplikat-Fall, auf welchem Suchweg das
+erwartete Ticket verloren geht. „Wunsch@10“ zählt die angezeigten Treffer, „Wunsch gefunden@10“ dasselbe vor der
+Anzeige-Schwelle: liegt das zweite weit über dem ersten, findet die Suche, aber die Schwelle blendet aus. Drei Arten von Fällen: Wünsche in anderen Worten (`goldErzeugen()` lässt Gemini zu
 einer festen Stichprobe von Tickets je einen kurzen Wunsch schreiben; erwartet wird dieses Ticket und sein Stream;
 die Fälle liegen in `reqalign-gold.json` im Speicher-Ordner und lassen sich von Hand korrigieren und ergänzen), in
 Jira verlinkte Duplikate und Tickets mit Stream. Im Repo spielt `node apps-script/dev/eval.js` einen erfundenen
