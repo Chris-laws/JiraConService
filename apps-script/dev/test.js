@@ -1187,6 +1187,30 @@ test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet n
   assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
 });
 
+test('Einrichten: legt Ordner, feste Werte und Admin an, fragt nur Geheimes ab und startet dann den Abgleich', () => {
+  const w = storeWorld({ scriptProperties: { BQ_DATASET: 'alt', CONFLUENCE_SPACES: 'ADF', JIRA_PAT: 'pat-j' } });
+  w.rt.EINRICHTEN_WERTE_ = { JIRA_URL: 'https://jira.firma.de', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_SPACES: 'ADINT',
+    CONFLUENCE_API_KEY_HEADER: 'request.header.apikey' };
+  const props = w.rt.PropertiesService.getScriptProperties();
+  const first = w.rt.einrichten();
+  assert.deepStrictEqual([...first.offen], ['VERTEX_PROJECT_ID', 'CONFLUENCE_PAT', 'CONFLUENCE_API_BASE', 'CONFLUENCE_API_KEY']);
+  assert.strictEqual(props.getProperty('CONFLUENCE_SPACES'), 'ADINT', 'Standardwert ADF wird ersetzt');
+  assert.strictEqual(props.getProperty('JIRA_PAT'), 'pat-j', 'Gefülltes bleibt');
+  assert.strictEqual(props.getProperty('BQ_DATASET'), null);
+  assert.deepStrictEqual(JSON.parse(props.getProperty('USER_ROLES')), { 'chris@firma.de': 'Admin' });
+  const folder = props.getProperty('STORE_FOLDER_ID');
+  assert.ok(w.drive[folder], 'Ordner angelegt');
+  assert.strictEqual(props.getProperty('CONFLUENCE_PAT'), 'PLATZHALTER-hier-eintragen');
+  assert.strictEqual(w.rt.einrichten().offen.length, 4, 'zweiter Lauf ohne Eingaben ändert nichts');
+  assert.strictEqual(props.getProperty('STORE_FOLDER_ID'), folder, 'kein zweiter Ordner');
+  Object.entries({ VERTEX_PROJECT_ID: 'mein-projekt-123', CONFLUENCE_PAT: 'pat-c', CONFLUENCE_API_BASE: PORTAL, CONFLUENCE_API_KEY: 'geheim-k' })
+    .forEach(([k, v]) => props.setProperty(k, v));
+  const done = w.rt.einrichten();
+  assert.strictEqual(done.offen.length, 0);
+  assert.ok(done.report && done.report.ok, JSON.stringify(done.report));
+  assert.ok(w.drive[folder].some((f) => f.name === 'reqalign-store.json'), 'Speicher im neuen Ordner');
+});
+
 test('Anfragezähler: zählt Portal-Aufrufe pro Tag und zeigt sie auf der Datenseite', () => {
   const w = storeWorld();
   w.log.length = 0;

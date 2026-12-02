@@ -129,6 +129,12 @@ function createRuntime(options) {
     },
     HtmlService: {},
     DriveApp: {
+      createFolder: (name) => {
+        options.drive = options.drive || {};
+        const id = 'neuer-ordner-' + (Object.keys(options.drive).length + 1);
+        options.drive[id] = [];
+        return { getId: () => id, getName: () => name };
+      },
       // options.drive = { ordnerId: [{name, updated, text} | {name, updated, entries}] }
       getFolderById: (id) => {
         if (!options.drive || !options.drive[id]) throw new Error('Drive ist lokal nicht verfügbar');

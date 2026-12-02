@@ -3459,6 +3459,57 @@ function storeSyncStatus_(store) {
   });
 }
 
+// ---------- Einrichten auf einen Klick ----------
+
+/**
+ * Feste Werte für das Einrichten (Adressen, Bereich, Board). Im Repo leer; das ausgelieferte Paket trägt sie ein.
+ * Geheimes (PATs, Schlüssel) steht nie hier.
+ */
+var EINRICHTEN_WERTE_ = {};
+var EINRICHTEN_SELBST_ = ['VERTEX_PROJECT_ID', 'JIRA_PAT', 'CONFLUENCE_PAT', 'CONFLUENCE_API_BASE', 'CONFLUENCE_API_KEY_HEADER', 'CONFLUENCE_API_KEY'];
+var EINRICHTEN_HINWEIS_ = 'PLATZHALTER-hier-eintragen';
+
+/**
+ * Im Editor ausführen. Erster Lauf: legt den Speicher-Ordner in Drive an, trägt alle festen Werte und dich als Admin
+ * ein und legt leere Felder für das an, was nur du kennst. Zweiter Lauf (wenn die Felder gefüllt sind): richtet den
+ * Abgleich ein. Vorhandene, schon gefüllte Werte bleiben unverändert.
+ */
+function einrichten() {
+  var props = PropertiesService.getScriptProperties(), cur = props.getProperties(), done = [];
+  var leer = function (k) {
+    var v = String(cur[k] === undefined ? '' : cur[k]).trim();
+    return !v || /^PLATZHALTER/i.test(v) || v === PROPERTY_DEFAULTS[k];
+  };
+  Object.keys(EINRICHTEN_WERTE_).forEach(function (k) {
+    if (leer(k) && cur[k] !== EINRICHTEN_WERTE_[k]) { props.setProperty(k, EINRICHTEN_WERTE_[k]); done.push(k); }
+  });
+  if (leer('USER_ROLES')) {
+    var me = Session.getActiveUser().getEmail();
+    if (me) { var roles = {}; roles[me] = 'Admin'; props.setProperty('USER_ROLES', JSON.stringify(roles)); done.push('USER_ROLES (du als Admin)'); }
+  }
+  ['BQ_DATASET', 'CONFLUENCE_EXPORT_FOLDER_ID'].forEach(function (k) {
+    if (String(cur[k] || '').trim()) { props.deleteProperty(k); done.push(k + ' entfernt'); }
+  });
+  if (leer('STORE_FOLDER_ID')) {
+    var name = (props.getProperty('APP_NAME') || PROPERTY_DEFAULTS.APP_NAME) + ' Speicher';
+    props.setProperty('STORE_FOLDER_ID', DriveApp.createFolder(name).getId());
+    done.push('STORE_FOLDER_ID (Ordner „' + name + '“ in deinem Drive)');
+  }
+  var offen = EINRICHTEN_SELBST_.filter(function (k) {
+    var v = props.getProperty(k);
+    if (v === null || v === '' || v === PROPERTY_DEFAULTS[k]) props.setProperty(k, EINRICHTEN_HINWEIS_);
+    return !String(props.getProperty(k)).trim() || /^PLATZHALTER/i.test(props.getProperty(k));
+  });
+  if (done.length) Logger.log('Eingetragen: ' + done.join(', '));
+  if (offen.length) {
+    Logger.log('Bitte in den Skripteigenschaften ausfüllen (steht dort „' + EINRICHTEN_HINWEIS_ + '“): ' + offen.join(', ') +
+      '. Danach einrichten noch einmal ausführen.');
+    return { done: done, offen: offen };
+  }
+  var report = abgleichEinrichten();
+  return { done: done, offen: [], report: report };
+}
+
 // ======================================================= Services.gs
 
 /**
