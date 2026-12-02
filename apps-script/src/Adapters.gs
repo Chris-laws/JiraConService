@@ -1,11 +1,8 @@
 /**
  * Adapter für alle externen Systeme. Die Services kennen nur diese Schnittstellen:
  *
- *   Jira:        searchIssues(), dashboardIssues(), issuesByReporter(email)
- *   JiraWriter:  enabled, createIssue(fields)
- *   Confluence:  pages()
- *   ServiceNow:  bugs(), bug(number), changes()
- *   Dokumente:   documents()
+ *   Jira:        searchIssues(), dashboardIssues(), countryIssues()
+ *   Confluence:  pages(), changedSince(date)
  *
  * Für jedes System gibt es eine Live-Variante (REST über UrlFetchApp, PAT als Bearer) und eine Mock-Variante
  * (MockData.gs). Welche genutzt wird, entscheidet allein buildContainer() anhand von DATA_SOURCE.
@@ -13,16 +10,13 @@
  * Datenobjekte:
  *   Issue    {key, summary, description, status, reporter, updated, url, stream, epic, issue_type, created, resolved, board_scope}
  *   Page     {id, title, body, space, url}
- *   Bug      {number, short_description, description, component, first_seen, url, priority, caller}
- *   Change   {id, title, description, author, deployed_at, components, url, release}
- *   Document {id, title, body, kind, url}     kind: changelog | guide | training
  * Zeiten sind Date-Objekte (siehe parseTime in Util.gs).
  */
 
 // ---------- HTTP ----------
 
 /**
- * Nur-Lesen-Sperre, fest im Code (keine Skripteigenschaft kann sie lockern): Jira, Confluence, ServiceNow und jede
+ * Nur-Lesen-Sperre, fest im Code (keine Skripteigenschaft kann sie lockern): Jira, Confluence und jede
  * andere Adresse bekommen ausschließlich GET. Ausnahmen: Vertex AI (Gemini und Embeddings), das Anfragen technisch
  * per POST erwartet, und der Reranker von Vertex (Ranking API, genau eine Adresse).
  * Jeder HTTP-Aufruf der App läuft hier durch (requestJson und das parallele Einbetten in Embedding.gs).
@@ -143,7 +137,7 @@ function requestJsonAll(method, items, options) {
 /** Erste Zeile der Fehlermeldung, ohne Query-Teile von Adressen (dort könnten Tokens stehen). */
 /**
  * Begründung aus der Fehlerantwort, damit man sieht, WARUM (z. B. Jira: „Das Projekt ADF existiert nicht“).
- * Jira: errorMessages/errors, Confluence: message, ServiceNow: error.message. Gekürzt und ohne Tokens.
+ * Jira: errorMessages/errors, Confluence: message. Gekürzt und ohne Tokens.
  */
 function errorDetail_(resp) {
   var text = '';
@@ -360,11 +354,6 @@ JiraRestReader.prototype.dashboardIssues = function () {
   });
   return order.map(function (k) { return byKey[k]; });
 };
-JiraRestReader.prototype.issuesByReporter = function (email) {
-  var safe = String(email).replace(/"/g, '');
-  return this.search_('reporter = "' + safe + '" ORDER BY updated DESC');
-};
-
 /** JQL um „nur seit N Minuten geändert“ ergänzen; ORDER BY bleibt am Ende. */
 function sinceJql_(jql, minutes) {
   if (!minutes) return jql;
@@ -372,23 +361,7 @@ function sinceJql_(jql, minutes) {
   return '(' + m[1].trim() + ') AND updated >= -' + Math.max(1, Math.ceil(minutes)) + 'm' + (m[2] || '');
 }
 
-/**
- * Diese Fassung liest nur. Es gibt keinen Code, der in Jira etwas anlegt oder ändert; der „Writer“ sagt immer nein.
- * Wer später schreiben will, muss hier bewusst neuen Code einbauen UND die Sperre in assertReadOnly_ lockern.
- */
-function ReadOnlyJiraWriter() { this.enabled = false; }
-ReadOnlyJiraWriter.prototype.createIssue = function () {
-  throw new WriteDisabled('Diese Fassung liest nur. Anlegen in Jira ist gesperrt.');
-};
-
 // ---------- Confluence (Server/Data Center, PAT als Bearer) ----------
-
-function stripHtml(value) {
-  var text = String(value).replace(/<[^>]+>/g, ' ');
-  text = text.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(+n); });
-  return text.replace(/\s+/g, ' ').trim();
-}
 
 function ConfluenceRest(s) { this.s = s; this.limit = 50; }
 /** REST-Wurzel: das API-Portal (CONFLUENCE_API_BASE), sonst Confluence selbst. Links für Menschen zeigen immer auf Confluence. */
@@ -470,48 +443,6 @@ function confluenceAuth_(s) {
 }
 
 /**
- * Im Editor ausführen: probiert die Anmeldewege an Confluence durch (nur GET, ohne Weiterleitungen zu folgen) und
- * schreibt ins Protokoll, was jeweils zurückkommt. Kein Token landet im Protokoll.
- */
-function testConfluence() {
-  var s = loadSettings();
-  var base = requireUrl_(s.confluenceUrl, 'CONFLUENCE_URL');
-  var url = base + '/rest/api/space?limit=1';
-  assertReadOnly_('GET', url);
-  var variants = [
-    ['ohne Anmeldung', {}],
-    ['PAT als Bearer (wie bisher)', bearer_(s.confluencePat)],
-    ['PAT + clientless-mode 1', confluenceHeaders_({ confluencePat: s.confluencePat, confluenceClientless: '1' })],
-    ['PAT + clientless-mode 3', confluenceHeaders_({ confluencePat: s.confluencePat, confluenceClientless: '3' })]
-  ];
-  var lines = ['Confluence-Test gegen ' + base + '/rest/api/space'], works = null;
-  variants.forEach(function (v) {
-    var line = v[0] + ': ';
-    try {
-      var r = UrlFetchApp.fetch(url, { method: 'get', headers: v[1], muteHttpExceptions: true, followRedirects: false });
-      var code = r.getResponseCode();
-      var h = r.getHeaders ? r.getHeaders() : {};
-      var text = String(r.getContentText() || '');
-      var json = false;
-      try { json = !!JSON.parse(text); } catch (e) { json = false; }
-      var title = /<title[^>]*>([^<]{1,80})<\/title>/i.exec(text);
-      var loc = h.Location || h.location;
-      line += 'HTTP ' + code + (json ? ', JSON' : '') + (loc ? ', leitet weiter nach ' + String(loc).split(/[?#]/)[0] : '') +
-        (title ? ', Seite „' + title[1].trim() + '“' : '') + (h.Server || h.server ? ', Server ' + (h.Server || h.server) : '');
-      if (code === 200 && json && v[0] !== 'ohne Anmeldung' && !works) works = v[0];
-    } catch (exc) {
-      line += 'Fehler ' + safeFetchMessage_(exc);
-    }
-    lines.push(safeFetchMessage_({ message: line }));
-  });
-  lines.push(works ? 'ERGEBNIS: Es geht mit „' + works + '“.' + (/clientless-mode (\d)/.test(works)
-    ? ' Skripteigenschaft CONFLUENCE_CLIENTLESS = ' + /clientless-mode (\d)/.exec(works)[1] + ' setzen.' : '')
-    : 'ERGEBNIS: Kein Weg kommt durch das Anmeldegateway. Confluence bitte über das API-Portal (CONFLUENCE_API_BASE) oder den Export im Drive-Ordner.');
-  lines.forEach(function (l) { Logger.log(l); });
-  return lines;
-}
-
-/**
  * Im Editor ausführen, bevor der Abgleich läuft: genau ein Lesezugriff (GET, eine Seite) an das API-Portal mit
  * Schlüssel und PAT. Schreibt nichts, auch nicht in Drive. Fehlt am Ende der Adresse „/rest/api“, wird das mit einem
  * zweiten Lesezugriff erkannt. Im Protokoll stehen nur Status, Seitentitel und Namen, nie Schlüssel oder PAT.
@@ -553,120 +484,6 @@ function portalTesten() {
   lines.forEach(function (l) { Logger.log(l); });
   return { ok: !!ok, base: ok, lines: lines };
 }
-
-// ---------- ServiceNow (Table API): Bugs (Incidents) und Changes (Patches/Deployments) ----------
-
-function snDisplay_(value) {
-  if (value && typeof value === 'object') return String(value.display_value || '');
-  return String(value || '');
-}
-
-function ServiceNowRest(s) {
-  this.s = s;
-  this.bugTable = 'incident';
-  this.bugQuery = 'active=true^ORDERBYDESCopened_at';
-  this.changeQuery = 'state=3^ORDERBYDESCclosed_at';
-  this.limit = 200;
-}
-ServiceNowRest.prototype.table_ = function (table, query) {
-  var base = requireUrl_(this.s.servicenowUrl, 'SERVICENOW_URL');
-  var data = requestJson('GET', base + '/api/now/table/' + table, {
-    headers: bearer_(this.s.servicenowToken),
-    params: { sysparm_query: query, sysparm_limit: this.limit, sysparm_display_value: 'all' }
-  });
-  if (!data || !Array.isArray(data.result)) throw new SourceUnavailable('ServiceNow-Antwort unerwartet');
-  return data.result;
-};
-ServiceNowRest.prototype.toBug_ = function (r) {
-  var base = this.s.servicenowUrl.replace(/\/+$/, '');
-  var number = snDisplay_(r.number);
-  var seen = parseTime(snDisplay_(r.opened_at));
-  if (!number || !seen) throw new SourceUnavailable('ServiceNow-Bug unvollständig');
-  return {
-    number: number,
-    short_description: snDisplay_(r.short_description),
-    description: snDisplay_(r.description),
-    component: snDisplay_(r.cmdb_ci).toLowerCase(),
-    first_seen: seen,
-    url: base + '/nav_to.do?uri=' + this.bugTable + '.do?sysparm_query=number=' + number,
-    priority: snDisplay_(r.priority),
-    caller: snDisplay_(r.caller_id) // personenbezogen: geht nie an das LLM
-  };
-};
-ServiceNowRest.prototype.bugs = function () {
-  var self = this;
-  return this.table_(this.bugTable, this.bugQuery).map(function (r) { return self.toBug_(r); });
-};
-ServiceNowRest.prototype.bug = function (number) {
-  var safe = String(number).replace(/[^A-Za-z0-9]/g, '');
-  var rows = this.table_(this.bugTable, 'number=' + safe);
-  if (!rows.length) throw new Error('Bug nicht gefunden: ' + number);
-  return this.toBug_(rows[0]);
-};
-ServiceNowRest.prototype.changes = function () {
-  var base = this.s.servicenowUrl ? this.s.servicenowUrl.replace(/\/+$/, '') : '';
-  return this.table_('change_request', this.changeQuery).map(function (r) {
-    var id = snDisplay_(r.number);
-    var deployed = parseTime(snDisplay_(r.closed_at) || snDisplay_(r.end_date));
-    if (!id || !deployed) throw new SourceUnavailable('ServiceNow-Change unvollständig');
-    var comp = snDisplay_(r.cmdb_ci).toLowerCase();
-    return {
-      id: id,
-      title: snDisplay_(r.short_description),
-      description: snDisplay_(r.description),
-      author: snDisplay_(r.assigned_to),
-      deployed_at: deployed,
-      components: comp ? [comp] : [],
-      url: base + '/nav_to.do?uri=change_request.do?sysparm_query=number=' + id,
-      release: snDisplay_(r.u_release)
-    };
-  });
-};
-
-// ---------- Dokumente: Change Log, Anleitungen, Schulungen als Markdown ----------
-// Live: Markdown-Dateien in einem Drive-Ordner (Script Property DOCS_FOLDER_ID). Jede Datei beginnt mit
-//   ---
-//   title: Release Notes 2026.10
-//   kind: changelog          # changelog | guide | training
-//   url: https://…           # optional
-//   ---
-
-var DOC_KINDS_ = ['changelog', 'guide', 'training'];
-
-function parseMarkdownDoc(id, text) {
-  var meta = {}, body = text;
-  if (text.indexOf('---') === 0) {
-    var rest = text.slice(3);
-    var end = rest.indexOf('\n---');
-    var head = end >= 0 ? rest.slice(0, end) : rest;
-    body = end >= 0 ? rest.slice(end + 4) : '';
-    head.trim().split('\n').forEach(function (line) {
-      var i = line.indexOf(':');
-      if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).split(' #')[0].trim();
-    });
-    body = body.replace(/^[-\n]+/, '');
-  }
-  var kind = meta.kind || 'guide';
-  return { id: id, title: meta.title || id, body: body.trim(), kind: DOC_KINDS_.indexOf(kind) >= 0 ? kind : 'guide', url: meta.url || '' };
-}
-
-function DriveDocuments(folderId) { this.folderId = folderId; }
-DriveDocuments.prototype.documents = function () {
-  if (!this.folderId) return [];
-  var docs = [];
-  var files = DriveApp.getFolderById(this.folderId).getFiles();
-  while (files.hasNext()) {
-    var file = files.next();
-    var name = file.getName();
-    if (!/\.md$/i.test(name)) continue;
-    docs.push(parseMarkdownDoc(name.replace(/\.md$/i, ''), file.getBlob().getDataAsString('UTF-8')));
-  }
-  return sortBy(docs, function (d) { return d.id; });
-};
-
-/** Ohne DOCS_FOLDER_ID: keine Anleitungen (die Seite sagt, wie man den Drive-Ordner einträgt). */
-function EmptyDocuments() {}
-EmptyDocuments.prototype.documents = function () { return []; };
 
 // ---------- Zwischenspeicher für Live-Abfragen ----------
 // Jede Seite lädt die Jira-Daten neu; für ein paar Minuten reicht der Stand aus dem Cache.
@@ -739,31 +556,9 @@ CachedJira.prototype.dashboardIssues = function () {
   var inner = this.inner;
   return cachedList_('jira:dashboard', function () { return inner.dashboardIssues(); }, ISSUE_DATES_);
 };
-/** ServiceNow-Incidents und -Changes für ein paar Minuten zwischenspeichern; einzelne Bugs aus der Liste. */
-function CachedServiceNow(inner) { this.inner = inner; }
-CachedServiceNow.prototype.bugs = function () {
-  var inner = this.inner;
-  return cachedList_('sn:bugs', function () { return inner.bugs(); }, ['first_seen']);
-};
-CachedServiceNow.prototype.bug = function (number) { return this.inner.bug(number); };
-CachedServiceNow.prototype.changes = function () {
-  var inner = this.inner;
-  return cachedList_('sn:changes', function () { return inner.changes(); }, ['deployed_at']);
-};
 
 function CachedConfluence(inner) { this.inner = inner; }
 CachedConfluence.prototype.pages = function () {
   var inner = this.inner;
   return cachedList_('confluence:pages', function () { return inner.pages(); }, []);
-};
-
-function CachedDocuments(inner) { this.inner = inner; }
-CachedDocuments.prototype.documents = function () {
-  var inner = this.inner;
-  return cachedList_('docs:' + inner.folderId, function () { return inner.documents(); }, []);
-};
-
-CachedJira.prototype.issuesByReporter = function (email) {
-  var inner = this.inner;
-  return cachedList_('jira:reporter:' + String(email).toLowerCase(), function () { return inner.issuesByReporter(email); }, ISSUE_DATES_);
 };

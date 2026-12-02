@@ -37,9 +37,6 @@ function startServer() {
   const d = rt.MOCK_DATA;
   d.issues.slice(0, 12).forEach((i) => { i.summary = 'Titel ' + EVIL; i.description = 'Text ' + EVIL; });
   d.pages.slice(0, 3).forEach((p) => { p.title = 'Seite ' + EVIL; p.body = 'Bestellvorschlag ' + EVIL; });
-  d.bugs.forEach((b) => { b.short_description = 'Bug ' + EVIL; b.description = 'Bestellvorschlag ' + EVIL; });
-  d.changes.slice(0, 5).forEach((c) => { c.title = 'Change ' + EVIL; c.author = 'Felix ' + EVIL; });
-  d.documents.slice(0, 2).forEach((doc) => { doc.title = 'Doku ' + EVIL; doc.body = 'Inhalt ' + EVIL; });
   const shim = `<script>var google = { script: { run: (function () {
     function r(ok, fail) { return new Proxy({}, { get: function (_, n) {
       if (n === 'withSuccessHandler') return function (f) { return r(f, fail); };

@@ -16,8 +16,6 @@ var SourceUnavailable = makeError_('SourceUnavailable');
 var WriteDisabled = makeError_('WriteDisabled');
 /** Kein LLM verfügbar oder Aufruf fehlgeschlagen; Services nutzen dann ihre Offline-Logik. */
 var LlmUnavailable = makeError_('LlmUnavailable');
-/** Ein Ticket darf genau einem Stream gehören. */
-var OneStreamOnly = makeError_('OneStreamOnly');
 
 // ---------- Zeit ----------
 // Alle Zeiten sind "Wanduhr"-Zeiten ohne Zeitzone (wie in Jira angezeigt). Intern als UTC-Date gespeichert,
@@ -31,22 +29,10 @@ function parseTime(value) {
   return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)));
 }
 
-function isoTime(date) {
-  return date ? date.toISOString().slice(0, 19) : null;
-}
-
 /** Jetzt als Wanduhr-Zeit in der Zeitzone des Skripts. */
 function nowLocal() {
   var tz = (typeof Session !== 'undefined' && Session.getScriptTimeZone) ? Session.getScriptTimeZone() : 'Europe/Berlin';
   return parseTime(Utilities.formatDate(new Date(), tz, "yyyy-MM-dd'T'HH:mm:ss"));
-}
-
-function daysBetween(later, earlier) { return (later.getTime() - earlier.getTime()) / 86400000; }
-
-function dateOnlyDays(later, earlier) {
-  var a = Date.UTC(later.getUTCFullYear(), later.getUTCMonth(), later.getUTCDate());
-  var b = Date.UTC(earlier.getUTCFullYear(), earlier.getUTCMonth(), earlier.getUTCDate());
-  return Math.round((a - b) / 86400000);
 }
 
 // ---------- Zahlen ----------

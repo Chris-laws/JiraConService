@@ -131,7 +131,7 @@ def _readonly_files(src) -> list[str]:
             hits.append(f"{path.name}: UrlFetchApp außerhalb von Adapters.gs/Embedding.gs")
         bad = [m.group(1) for m in re.finditer(r"requestJson(?:All)?\(\s*'(\w+)'", text) if m.group(1) != "GET"]
         if bad and path.name not in ("Llm.gs", "Reranker.gs"):
-            hits.append(f"{path.name}: requestJson mit {', '.join(bad)} an Jira/Confluence/ServiceNow")
+            hits.append(f"{path.name}: requestJson mit {', '.join(bad)} an Jira/Confluence")
         if re.search(r"method:\s*'(put|patch|delete)'", text, re.I):
             hits.append(f"{path.name}: PUT/PATCH/DELETE im Code")
     return hits
@@ -168,20 +168,27 @@ def readonly() -> Result:
     return Result(not hits, hits)
 
 
+# Felder einer Prompt-Vorlage, die keinen freien Text tragen (feste Listen aus den Einstellungen).
+PROMPT_FIXED = {"priorities", "country"}
+
+
 def privacy() -> Result:
-    """Gemini-Prompts laufen durch redact(); der Melder (caller) verlässt den Server nicht."""
+    """Jeder Text, der in einen Gemini-Prompt eingesetzt wird, läuft durch redact() (alle Dateien in src/)."""
     hits = []
-    services = (APPS / "src" / "Services.gs").read_text(encoding="utf-8")
-    for m in re.finditer(r"var prompt = [^\n]+", services):
-        line = m.group()
-        needed = 2 if "{question}" in line else 1 if "{text}" in line else 0
-        if line.count("redact(") < needed:
-            hits.append("Services.gs: Prompt ohne redact(): " + line[:80])
-    for m in re.finditer(r"llm\.generate\(([^)]*)\)", services):
-        arg = m.group(1)
-        if "redact(" not in arg and not arg.startswith("prompt"):
-            hits.append("Services.gs: generate() ohne redact(): " + arg[:60])
-    api = (APPS / "src" / "Api.gs").read_text(encoding="utf-8")
-    if "k !== 'caller'" not in api:
-        hits.append("Api.gs: Melder (caller) wird nicht aus dem Bug entfernt")
+    for path in sorted((APPS / "src").glob("*.gs")):
+        if path.name == "MockData.gs":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if "fill_(" in line and "function fill_" not in line:
+                keys = [k for k in re.findall(r"(?:\{ |, )(\w+): ", line) if k not in PROMPT_FIXED and k != "fast"]
+                if line.count("redact(") < len(keys):
+                    hits.append(f"{path.name}: Prompt-Feld ohne redact(): {line.strip()[:90]}")
+            for m in re.finditer(r"llm\.generate\(([^,)]*)", line):
+                arg = m.group(1).strip()
+                if not (arg == "prompt" or arg.startswith("fill_(") or re.fullmatch(r"'[^']*'", arg)):
+                    hits.append(f"{path.name}: generate() mit Text, der nicht aus fill_() kommt: {arg[:60]}")
+        # Ein Prompt entsteht nur über fill_(): sonst greift die Prüfung oben nicht.
+        for m in re.finditer(r"var prompt = (?!fill_\()[^\n]+", text):
+            hits.append(f"{path.name}: Prompt ohne fill_(): {m.group()[:80]}")
     return Result(not hits, hits)

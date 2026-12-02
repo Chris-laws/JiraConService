@@ -293,20 +293,5 @@ DriveStore.prototype.drop = function (source, ids) {
   if (ids.length) this.touchMeta();
 };
 
-/** Confluence-Seiten aus dem Speicher (für Seiten, die ganze Texte brauchen, z. B. die Datenanalyse). */
-function StoreConfluence(store) { this.store = store; }
-StoreConfluence.prototype.pages = function () {
-  var store = this.store, meta = store.meta(), out = [];
-  for (var n = 0; n < STORE_SHARDS_.confluence; n++) {
-    var sh = store.shard('confluence', n);
-    Object.keys(sh.docs).forEach(function (id) {
-      var m = meta.docs.confluence[id];
-      if (!m) return;
-      out.push({ id: id, title: m.t || '', body: sh.docs[id].map(function (r) { return r[2] || ''; }).join('\n\n'), space: m.sp || '', url: m.u || '' });
-    });
-  }
-  return sortBy(out, function (p) { return p.title; });
-};
-
 /** Legt einen neuen Ordner im Drive der ausführenden Person an (für den Speicher) und liefert seine ID. */
 function storeCreateFolder_(name) { return DriveApp.createFolder(String(name)).getId(); }

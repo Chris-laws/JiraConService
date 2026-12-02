@@ -174,19 +174,12 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
 }
 
 function storeSyncConfluence_(c, store, prev, full, runAt, report) {
-  var s = c.settings, pages, via;
-  if (s.confluenceExportFolderId) {
-    var exp = readConfluenceExport_(s.confluenceExportFolderId, s.confluenceUrl);
-    if (!full && prev.mark && exp.updated && exp.updated <= new Date(prev.mark) && prev.ok) { report.confluence = 'unverändert'; return null; }
-    pages = exp.pages; full = true; via = 'aus dem Export';
-  } else {
-    var rest = new ConfluenceRest(s), calls0 = PERF_.fetches;
-    // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
-    pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
-    full = full || !prev.mark;
-    via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
-    if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
-  }
+  var s = c.settings, rest = new ConfluenceRest(s), calls0 = PERF_.fetches;
+  // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
+  var pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+  full = full || !prev.mark;
+  var via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
+  if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   storeUpsert_(store, 'confluence', pages.map(function (p) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
       path: p.path, labels: p.labels, jira_keys: p.jira_keys };
@@ -231,7 +224,7 @@ function runStoreSync_(c, forceFull) {
     var full = forceFull || !jiraPrev.last_full || (runAt - new Date(jiraPrev.last_full)) > STORE_FULL_EVERY_HOURS_ * 3600000;
     var s = c.settings;
     var sources = [['jira', storeSyncJira_]];
-    if (s.confluenceExportFolderId || s.confluenceApiBase || (s.confluenceUrl && s.confluencePat)) sources.push(['confluence', storeSyncConfluence_]);
+    if (s.confluenceApiBase || (s.confluenceUrl && s.confluencePat)) sources.push(['confluence', storeSyncConfluence_]);
     sources.forEach(function (src) {
       var prev = st[src[0]] || {}, res;
       var before = report.notes.length;
@@ -370,6 +363,10 @@ function einrichten() {
   // Reste früherer Fassungen: beides würde dem Drive-Speicher bzw. dem API-Portal vorgehen.
   ['BQ_DATASET', 'CONFLUENCE_EXPORT_FOLDER_ID'].forEach(function (k) {
     if (String(cur[k] || '').trim()) { props.deleteProperty(k); done.push(k + ' entfernt'); }
+  });
+  // Eigenschaften entfernter Funktionen: nur aufräumen, wenn nichts Echtes darin steht.
+  ['SERVICENOW_URL', 'SERVICENOW_TOKEN', 'DOCS_FOLDER_ID'].forEach(function (k) {
+    if (k in cur && (!String(cur[k]).trim() || /^PLATZHALTER/i.test(String(cur[k]).trim()))) { props.deleteProperty(k); done.push(k + ' entfernt'); }
   });
   if (leer('STORE_FOLDER_ID')) {
     var name = (props.getProperty('APP_NAME') || PROPERTY_DEFAULTS.APP_NAME) + ' Speicher';

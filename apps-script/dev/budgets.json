@@ -1,16 +1,18 @@
 {
-  "_hinweis": "Ratsche: Werte dürfen nur sinken. dev/checks/appscript.py vergleicht mit dem letzten Commit.",
+  "_hinweis": "Ratsche: Werte dürfen nur sinken. dev/checks/appscript.py vergleicht mit dem letzten Commit. Seiten und Vorschau haben eigene Grenzen (warm_exec_ms, p95_ms), Auswertungen mit Sprachmodell ebenfalls (analysis_exec_ms, analysis_p95_ms).",
   "page": {
     "raw_bytes": 240000,
     "gzip_bytes": 60000
   },
   "response": {
-    "max_bytes": 220000,
-    "warm_exec_ms": 3000
+    "max_bytes": 40000,
+    "warm_exec_ms": 1500,
+    "analysis_exec_ms": 4000
   },
   "load": {
     "users": 300,
-    "p95_ms": 3000,
+    "p95_ms": 2000,
+    "analysis_p95_ms": 5000,
     "failed_max": 0.005,
     "erlang_b_max": 0.01
   },

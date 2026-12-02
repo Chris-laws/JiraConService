@@ -11,12 +11,9 @@ var SETTINGS = {
   priorities: ['Blocker', 'High', 'Medium', 'Low'],
   default_priority: 'Medium',
 
-  // Rollen: INT (zentrale Koordination), Land und Admin (Entwicklung). Nur Rollen in epic_create_roles dürfen neue
-  // Epics vorschlagen. Die Seite „Daten“ (Datenanalyse, Abschnitte, Abgleich) ist Entwicklersicht und nur für
+  // Rollen: INT (zentrale Koordination), Land und Admin (Entwicklung). Die Seite „Daten“ (Datenanalyse, Abschnitte, Abgleich) ist Entwicklersicht und nur für
   // data_roles sichtbar; mit Testdaten für alle.
-  roles: ['INT', 'Land', 'Admin'],
   default_role: 'Land',
-  epic_create_roles: ['INT', 'Admin'],
   data_roles: ['Admin'],
   // Zuordnung E-Mail → Rolle. Live kommt die E-Mail aus der Google-Anmeldung. Ergänzbar über die
   // Script Property USER_ROLES (JSON, z. B. {"vorname.nachname@firma.de": "INT"}).
@@ -27,12 +24,6 @@ var SETTINGS = {
 
   // Ziel beim Anlegen in Jira. Das Epic-Link-Feld ist je Jira-Instanz ein anderes customfield.
   jira: { project: 'ADF', epic_link_field: 'customfield_10008' },
-
-  // Ticket-Lebenszyklus (Reihenfolge = Phase)
-  lifecycle: [
-    'NEW REQUIREMENT', 'VALIDATION INT', 'ON HOLD DM', 'VALIDATION TEAM', 'ON HOLD',
-    'DEVELOPMENT BACKLOG', 'SELECTED FOR DEVELOPMENT', 'READY FOR DEPLOYMENT', 'DONE', 'REJECTED'
-  ],
 
   // Schwellwerte je Embedder (Kosinus-Ähnlichkeit). Vertex-Embeddings liegen höher als der Offline-Embedder.
   thresholds: {
@@ -98,13 +89,13 @@ var STREAMS = [
 ];
 
 /**
- * Alle Script Properties mit Bedeutung. setup() legt fehlende mit diesem Wert an.
+ * Alle Script Properties mit Bedeutung und ihrem Standardwert.
  * Werte, die mit PLATZHALTER beginnen, gelten als nicht gesetzt.
  */
 var PROPERTY_DEFAULTS = {
   APP_NAME: 'ReqAlign',
   APP_LOGO: '',                        // eigenes Logo oben links: data:image/png;base64,… (höchstens 9 KB) oder https-Adresse; leer = Standardzeichen
-  DATA_SOURCE: 'live',                 // live = echte Daten aus Jira/Confluence/ServiceNow (nur lesend)
+  DATA_SOURCE: 'live',                 // live = echte Daten aus Jira und Confluence (nur lesend)
   VERTEX_PROJECT_ID: 'PLATZHALTER-gcp-projekt-id',
   VERTEX_LOCATION: 'global',
   GEMINI_MODEL: 'gemini-2.5-flash',
@@ -122,12 +113,10 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_URL: 'PLATZHALTER-https://confluence.example.com',
   CONFLUENCE_PAT: 'PLATZHALTER-confluence-pat',
   CONFLUENCE_SPACES: 'ADF',
-  SERVICENOW_URL: 'PLATZHALTER-https://servicenow.example.com',
-  SERVICENOW_TOKEN: 'PLATZHALTER-servicenow-token',
-  DOCS_FOLDER_ID: '',                  // optional: Drive-Ordner mit Markdown-Dateien (Anleitungen, Change Log)
+
   USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"}
   CACHE_MINUTES: '',                   // leer = 30 Minuten; sonst 1 bis 360
-  CONFLUENCE_EXPORT_FOLDER_ID: '',     // optional: Drive-Ordner mit dem Confluence-Export (ZIP, HTML oder Word)
+
   CONFLUENCE_API_BASE: '',             // optional: Confluence über das API-Portal, komplette REST-Wurzel (z. B. https://api…/confluence/v1/rest/api)
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
@@ -140,20 +129,6 @@ var PROPERTY_DEFAULTS = {
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
   RANKING_MODEL: 'semantic-ranker-default@latest'
 };
-
-/** Einmal im Editor ausführen: legt alle Script Properties mit Platzhaltern an (vorhandene bleiben). */
-function setup() {
-  var props = PropertiesService.getScriptProperties();
-  var current = props.getProperties();
-  var added = [];
-  Object.keys(PROPERTY_DEFAULTS).forEach(function (key) {
-    if (!(key in current)) {
-      props.setProperty(key, PROPERTY_DEFAULTS[key]);
-      added.push(key);
-    }
-  });
-  Logger.log(added.length ? 'Angelegt: ' + added.join(', ') : 'Alle Script Properties waren schon da.');
-}
 
 function ConfigError(message) { this.name = 'ConfigError'; this.message = message; }
 ConfigError.prototype = Object.create(Error.prototype);
@@ -243,10 +218,6 @@ function loadSettings(props) {
     confluencePat: prop_(props, 'CONFLUENCE_PAT'),
     confluenceClientless: /^[123]$/.test(prop_(props, 'CONFLUENCE_CLIENTLESS') || '') ? prop_(props, 'CONFLUENCE_CLIENTLESS') : null,
     confluenceSpaces: (prop_(props, 'CONFLUENCE_SPACES') || '').split(',').map(function (s) { return s.trim(); }).filter(String),
-    servicenowUrl: baseUrl_(prop_(props, 'SERVICENOW_URL')),
-    servicenowToken: prop_(props, 'SERVICENOW_TOKEN'),
-    docsFolderId: prop_(props, 'DOCS_FOLDER_ID'),
-    confluenceExportFolderId: prop_(props, 'CONFLUENCE_EXPORT_FOLDER_ID'),
     confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
     confluenceApiKey: prop_(props, 'CONFLUENCE_API_KEY'),
@@ -265,8 +236,6 @@ function loadSettings(props) {
 function roleFor(settings, email) {
   return settings.userRoles[String(email || '').toLowerCase()] || SETTINGS.default_role;
 }
-
-function mayCreateEpic(role) { return SETTINGS.epic_create_roles.indexOf(role) >= 0; }
 
 /** Entwicklersicht (Seite „Daten“): nur Rollen aus data_roles, mit Testdaten alle. */
 function mayViewData(settings, role) { return settings.dataSource === 'mock' || SETTINGS.data_roles.indexOf(role) >= 0; }

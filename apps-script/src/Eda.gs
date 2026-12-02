@@ -14,13 +14,6 @@ function quantiles_(values) {
   return out;
 }
 
-/** Aus APPROX_QUANTILES(x, 100): 101 Werte, Index = Perzentil. */
-function quantilesFromArray_(q) {
-  var out = { max: q.length ? q[q.length - 1] : 0 };
-  EDA_PS_.forEach(function (p) { out['p' + p] = q.length > p ? q[p] : 0; });
-  return out;
-}
-
 /** Zählwerte über alle Dokumente. */
 function edaCounts_(docs) {
   var titles = {}, dup = 0;

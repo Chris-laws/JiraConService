@@ -1,9 +1,9 @@
 // Stresstest für die Apps-Script-Fassung:  node apps-script/dev/stress.js [--quick]
 //
-// 1. Menge: 500 bis 5.000 Jira-Tickets (plus Confluence, ServiceNow) über die Live-Adapter mit nachgebildeten
+// 1. Menge: 500 bis 5.000 Jira-Tickets (plus Confluence) über die Live-Adapter mit nachgebildeten
 //    Antworten. Gemessen werden Rechenzeit je Seite, Anzahl der HTTP-Aufrufe, Antwortgröße und ob der Cache
 //    innerhalb der Apps-Script-Grenzen (100 KB je Wert) bleibt. Die geschätzte Laufzeit in Apps Script rechnet
-//    je HTTP-Aufruf eine feste Wartezeit dazu (Jira/Confluence/ServiceNow 400 ms, Vertex 700 ms).
+//    je HTTP-Aufruf eine feste Wartezeit dazu (Jira/Confluence 400 ms, Vertex 700 ms).
 // 2. Vertex: Embeddings für alle Texte beim ersten Aufruf, danach aus dem Cache.
 // 3. Robustheit: kaputte Pfade, falsche Methoden, riesige und bösartige Eingaben. apiRequest muss immer gültiges
 //    JSON liefern und darf keinen Stacktrace und keine Tokens nach außen geben.
@@ -52,15 +52,6 @@ function makeSystems(n, log) {
   });
   const pages = Array.from({ length: Math.ceil(n / 5) }, (_, i) => ({ id: String(900 + i), title: sentence(r, 4),
     body: { storage: { value: '<p>' + sentence(r, 120) + '</p>' } }, _links: { webui: '/x/' + i } }));
-  const incidents = Array.from({ length: 200 }, (_, i) => ({ number: { display_value: 'INC' + (70000 + i) },
-    short_description: { display_value: sentence(r, 5) }, description: { display_value: sentence(r, 30) },
-    cmdb_ci: { display_value: pick(r, ['Bestellvorschlag', 'Wareneingang', 'Filialstamm', 'Reporting']) },
-    opened_at: { display_value: '2026-10-' + String(1 + (i % 28)).padStart(2, '0') + ' 07:30:00' },
-    priority: { display_value: pick(r, ['1 - Critical', '2 - High', '3 - Moderate']) }, caller_id: { display_value: 'Max' } }));
-  const changes = Array.from({ length: 500 }, (_, i) => ({ number: { display_value: 'CHG' + (30000 + i) },
-    short_description: { display_value: sentence(r, 5) }, description: { display_value: sentence(r, 25) },
-    assigned_to: { display_value: 'Person ' + (i % 25) }, closed_at: { display_value: '2026-' + String(1 + (i % 10)).padStart(2, '0') + '-12 22:00:00' },
-    cmdb_ci: { display_value: pick(r, ['Bestellvorschlag', 'Wareneingang', 'Filialstamm', 'Reporting']) }, u_release: { display_value: '2026.' + (1 + (i % 10)) } }));
 
   const query = (url) => Object.fromEntries(new URL(url).searchParams);
   const fetch = (url, req, batch) => {
@@ -84,30 +75,27 @@ function makeSystems(n, log) {
       return { code: 200, text: JSON.stringify({ startAt: start, maxResults: max, total: pool.length, issues: pool.slice(start, start + max) }) };
     }
     if (url.indexOf('/rest/api/content') >= 0) return { code: 200, text: JSON.stringify({ results: pages }) };
-    if (url.indexOf('/api/now/table/incident') >= 0) {
-      const q = query(url); const m = /number=([A-Z0-9]+)/.exec(q.sysparm_query || '');
-      return { code: 200, text: JSON.stringify({ result: m ? incidents.filter((x) => x.number.display_value === m[1]) : incidents }) };
-    }
-    if (url.indexOf('/api/now/table/change_request') >= 0) return { code: 200, text: JSON.stringify({ result: changes }) };
     return { code: 404, text: '{}' };
   };
-  return { fetch, firstBug: incidents[0].number.display_value };
+  return { fetch };
 }
 
 const LIVE = {
   DATA_SOURCE: 'live', VERTEX_PROJECT_ID: 'mein-projekt-123', VERTEX_LOCATION: 'europe-west3',
   JIRA_URL: 'https://jira.firma.de', JIRA_PAT: 'geheim-pat-jira', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_PAT: 'geheim-pat-wiki',
-  CONFLUENCE_SPACES: 'ADF', SERVICENOW_URL: 'https://sn.firma.de', SERVICENOW_TOKEN: 'geheim-token-sn', JIRA_JQL: 'project = ADF'
+  CONFLUENCE_SPACES: 'ADF', JIRA_JQL: 'project = ADF', USER_ROLES: '{"chris@firma.de": "Admin"}'
 };
 
 // ---------------------------------------------------------------- Messen
 
-const ROUTES = (bug) => [
-  ['GET', '/', {}], ['GET', '/tickets', {}], ['GET', '/tickets', { q: 'Bestellvorschlag Feiertag' }], ['GET', '/meine-tickets', {}],
-  ['GET', '/streams', {}], ['GET', '/ticket', {}],
-  ['POST', '/ticket', { text: 'Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit die Filiale nicht zu viel bestellt.' }],
-  ['GET', '/wissen', { frage: 'Wie funktioniert der Bestellvorschlag an Feiertagen?' }],
-  ['GET', '/bugs', {}], ['GET', '/bugs/' + bug, {}], ['POST', '/bugs/' + bug + '/erklaerung', {}], ['GET', '/admin', {}]
+const WISH = 'Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit die Filiale nicht zu viel bestellt.';
+// Die Wege, die die Oberfläche wirklich aufruft.
+const ROUTES = [
+  ['GET', '/abgleich', {}, 'Startseite'],
+  ['POST', '/abgleich/vorschau', { text: WISH }, 'Vorschau beim Tippen'],
+  ['POST', '/abgleich', { text: WISH }, 'Prüfen'],
+  ['POST', '/abgleich', { text: WISH, modus: 'wunsch' }, 'Wunsch mit Entwurf'],
+  ['GET', '/daten', {}, 'Daten']
 ];
 
 function measure(rt, log, method, path, params) {
@@ -133,24 +121,24 @@ function volume(n) {
   const cacheStats = { gets: 0, puts: 0 };
   const sys = makeSystems(n, log);
   const rt = createRuntime({ scriptProperties: LIVE, fetch: sys.fetch, email: 'chris@firma.de', cacheStats });
-  console.log(`\n## ${n} Jira-Tickets, ${Math.ceil(n / 5)} Confluence-Seiten, 200 Incidents, 500 Changes`);
+  console.log(`\n## ${n} Jira-Tickets, ${Math.ceil(n / 5)} Confluence-Seiten`);
   console.log('   Seite                                  erster Aufruf (geschätzt)   danach (Cache)   HTTP   Antwort');
-  for (const [method, path, params] of ROUTES(sys.firstBug)) {
+  for (const [method, path, params, name] of ROUTES) {
     const first = measure(rt, log, method, path, params);
     const second = measure(rt, log, method, path, params);
-    const label = (method + ' ' + path + (params.q ? '?q' : '')).padEnd(38);
+    const label = (method + ' ' + path + ' (' + name + ')').padEnd(38).slice(0, 38);
     console.log(`   ${label} ${fmt(first.est).padStart(10)} (Rechnen ${fmt(first.cpu)})`.padEnd(73) +
       `${fmt(second.est).padStart(8)}   ${String(first.sys + first.vx).padStart(4)}   ${(first.bytes / 1024).toFixed(0)} KB`);
     for (const r of [first, second]) {
       if (r.out.fatal) fail(`${method} ${path}: ${r.out.fatal}`);
       const notices = (r.out.ctx && r.out.ctx.notices) || [];
       if (notices.length) fail(`${method} ${path}: Hinweis ${notices.join(' | ')}`);
-      const errs = r.out.ctx ? ['issues_error', 'error', 'pages_error'].map((k) => r.out.ctx[k]).filter(Boolean) : [];
+      const errs = r.out.ctx && r.out.ctx.error ? [r.out.ctx.error] : [];
       if (errs.length) fail(`${method} ${path}: ${errs.join(' | ')}`);
     }
     if (first.est > HARD_LIMIT_MS) fail(`${method} ${path}: ${fmt(first.est)} über der 6-Minuten-Grenze`);
     else if (second.est > PAGE_BUDGET_MS) fail(`${method} ${path}: mit Cache ${fmt(second.est)} (Ziel unter 30 s)`);
-    if (second.sys > 0) fail(`${method} ${path}: zweiter Aufruf fragt Jira/Confluence/ServiceNow erneut (${second.sys}×), Cache greift nicht`);
+    if (second.sys > 0) fail(`${method} ${path}: zweiter Aufruf fragt Jira/Confluence erneut (${second.sys}×), Cache greift nicht`);
   }
   console.log(`   Cache: ${rt.__cache.size()} von höchstens 1.000 Einträgen, alle unter 100 KB, ${cacheStats.evictions || 0} verdrängt`);
   if (cacheStats.evictions) fail('Cache läuft über 1.000 Einträge, Listen werden verdrängt');
@@ -172,18 +160,16 @@ function robustness() {
   const evil = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>', '${7*7}', '{{7*7}}', '../../etc/passwd',
     '%E0%A4%A', '\u0000‮\ud800', 'javascript:alert(1)', big];
   const cases = [];
-  ['GET', 'POST', 'PUT', 'DELETE', '', null, 42].forEach((m) => ['/', '/ticket', '/wissen', '/bugs/%E0%A4%A', '/bugs/' + encodeURIComponent('<x>'),
-    '/bugs/x/erklaerung', '//', '/../admin', '/tickets?x=1', '', null, '/' + 'a'.repeat(5000)].forEach((p) => cases.push([m, p, {}])));
+  ['GET', 'POST', 'PUT', 'DELETE', '', null, 42].forEach((m) => ['/', '/abgleich', '/abgleich/vorschau', '/daten', '/abgleich/%E0%A4%A', '/daten/' + encodeURIComponent('<x>'),
+    '//', '/../daten', '/abgleich?x=1', '/ticket', '/wissen', '/bugs/x/erklaerung', '', null, '/' + 'a'.repeat(5000)].forEach((p) => cases.push([m, p, {}])));
   for (const v of evil) {
-    for (const key of ['q', 'text', 'frage', 'scope', 'stream', 'phase', 'verteilung', 'lang', 'mock_user', 'markup', 'history', 'serie']) {
-      cases.push(['GET', '/', { [key]: v }], ['GET', '/tickets', { [key]: v }], ['POST', '/ticket', { [key]: v }],
-        ['POST', '/ticket/pruefen', { [key]: v }], ['POST', '/wissen', { [key]: v }], ['POST', '/benutzer', { [key]: v }],
-        ['POST', '/sprache', { [key]: v }], ['POST', '/ticket/text', { [key]: v }]);
+    for (const key of ['text', 'modus', 'country', 'quelle', 'ergaenzung', 'neu', 'lang', 'mock_user', '_etag', '_perf']) {
+      cases.push(['GET', '/abgleich', { [key]: v }], ['POST', '/abgleich', { [key]: v }], ['POST', '/abgleich', { text: WISH, [key]: v }],
+        ['POST', '/abgleich/vorschau', { [key]: v }], ['GET', '/daten', { [key]: v }]);
     }
   }
-  cases.push(['GET', '/', null], ['GET', '/', 'kein Objekt'], ['GET', '/', { q: ['a', 'b'] }], ['GET', '/', { q: { x: 1 } }],
-    ['POST', '/wissen', { history: '[{"role":"user","text":"' + 'x'.repeat(100000) + '"}]', frage: 'Hallo' }],
-    ['POST', '/wissen', { history: 'kein JSON', frage: 'Hallo' }], ['POST', '/wissen', { history: JSON.stringify(Array(500).fill({ role: 'user', text: 'Frage' })), frage: 'x' }]);
+  cases.push(['GET', '/abgleich', null], ['GET', '/abgleich', 'kein Objekt'], ['POST', '/abgleich', { text: ['a', 'b'] }], ['POST', '/abgleich', { text: { x: 1 } }],
+    ['POST', '/abgleich', { text: WISH, quelle: Array(500).fill('jira') }], ['POST', '/abgleich/vorschau', { text: { x: 1 }, quelle: 'kein Feld' }]);
 
   let total = 0, worst = 0, worstCase = '';
   for (const [name, rt] of runtimes) {
@@ -206,25 +192,28 @@ function robustness() {
 }
 
 function vertexCache() {
-  console.log('\n## Vertex-Embeddings: nur die Vorauswahl einbetten, danach aus dem Cache');
+  // Ohne Drive-Speicher bettet der erste Abgleich den ganzen Bestand ein (parallel) und legt die Vektoren in den Cache.
+  // Mit Drive-Speicher (Regelbetrieb) entfällt das: die Vektoren schreibt der Abgleich im Hintergrund.
+  console.log('\n## Vertex-Embeddings ohne Drive-Speicher: einmal alles einbetten, danach aus dem Cache');
   const log = [];
   const cacheStats = { gets: 0, puts: 0 };
   const sys = makeSystems(2000, log);
   const rt = createRuntime({ scriptProperties: Object.assign({}, LIVE, { EMBEDDINGS: 'vertex' }), fetch: sys.fetch, email: 'chris@firma.de', cacheStats });
   const params = { text: 'Der Bestellvorschlag soll Feiertage je Land berücksichtigen.' };
-  const a = measure(rt, log, 'POST', '/ticket', params);
+  const a = measure(rt, log, 'POST', '/abgleich', params);
   const parallel = log.filter((c) => c.vertex && c.batch).length;
-  const b = measure(rt, log, 'POST', '/ticket', params);
+  const b = measure(rt, log, 'POST', '/abgleich', params);
   console.log(`   erster Aufruf: ${a.vx} Vertex-Aufrufe (${parallel} davon parallel), geschätzt ${fmt(a.est)}`);
   console.log(`   zweiter Aufruf: ${b.vx} Vertex-Aufrufe, ${b.sys} Systemaufrufe, ${fmt(b.est)}`);
   console.log(`   Cache: ${rt.__cache.size()} Einträge, ${cacheStats.evictions || 0} verdrängt`);
-  if (a.vx > 8) fail('erster Aufruf bettet zu viel ein (' + a.vx + ' Vertex-Aufrufe), Vorauswahl greift nicht');
-  if (a.est > 8000) fail('erster Ticketentwurf mit Vertex dauert geschätzt ' + fmt(a.est) + ' (Ziel unter 8 s)');
-  if (b.vx > 1 || b.sys > 0) fail('zweiter Aufruf liest nicht aus dem Cache');
+  if (parallel < a.vx - 6) fail('erster Aufruf bettet nicht parallel ein (' + a.vx + ' Vertex-Aufrufe, ' + parallel + ' parallel)');
+  if (a.est > PAGE_BUDGET_MS) fail('erster Abgleich mit Vertex dauert geschätzt ' + fmt(a.est) + ' (Ziel unter 30 s)');
+  // danach: höchstens der Reranker und ein Aufruf für die Anfrage, kein Abruf von Jira oder Confluence
+  if (b.vx > 2 || b.sys > 0) fail('zweiter Aufruf liest nicht aus dem Cache (' + b.vx + ' Vertex-Aufrufe, ' + b.sys + ' Systemaufrufe)');
   if (cacheStats.evictions) fail('Cache läuft über 1.000 Einträge, Einträge werden verdrängt');
 }
 
-module.exports = { makeSystems, measure, LIVE, ROUTES, LATENCY };
+module.exports = { makeSystems, measure, LIVE, ROUTES, WISH, LATENCY };
 
 if (require.main === module) {
   console.log('Stresstest Apps-Script-Fassung' + (QUICK ? ' (kurz)' : ''));

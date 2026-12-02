@@ -116,7 +116,7 @@ function profileStreams_(c, text) {
 /** Wie schreiben ähnliche Tickets? Vorbilder mit ihren Abschnitten, häufige Abschnitte, Beispieltext für die KI. */
 function writingGuide_(c, hits) {
   var top = hits.filter(function (h) { return h.source === 'jira'; }).slice(0, 3);
-  if (!top.length) return { examples: [], sections: [], prompt: '' };
+  if (!top.length) return { examples: [], sections: [], models: '' };
   var texts = {};
   try {
     c.retriever.issueTexts(top.map(function (h) { return h.id; })).forEach(function (d) { texts[d.id] = d; });
@@ -130,10 +130,10 @@ function writingGuide_(c, hits) {
     names.forEach(function (n) { if (!count[n]) { count[n] = 0; order.push(n); } count[n] += 1; });
     return { id: h.id, title: h.title, url: h.url, sections: names, chars: body.length };
   });
-  var prompt = top.filter(function (h) { return texts[h.id] && texts[h.id].body; }).slice(0, 2).map(function (h) {
+  var models = top.filter(function (h) { return texts[h.id] && texts[h.id].body; }).slice(0, 2).map(function (h) {
     return 'Titel: ' + h.title + '\n' + texts[h.id].body.slice(0, 900);
   }).join('\n---\n');
-  return { examples: examples, prompt: prompt,
+  return { examples: examples, models: models,
     sections: sortBy(order.map(function (n) { return { name: n, n: count[n] }; }), function (x) { return -x.n; }).filter(function (x) { return x.n >= 2; }) };
 }
 
@@ -175,7 +175,7 @@ function ragAnalyse_(c, text, modus, opts) {
     // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
-    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.prompt);
+    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.models);
     out.guide = { examples: guide.examples, sections: guide.sections };
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },

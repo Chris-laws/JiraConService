@@ -773,147 +773,6 @@ var MOCK_DATA = {
    "space": "ADF",
    "body": "Beim Wareneingang wird die Lieferung gegen den Lieferschein geprüft. Abweichungen werden als Differenz erfasst. Teillieferungen sind ab Patch 2026.10.2 möglich."
   }
- ],
- "bugs": [
-  {
-   "number": "INC0041871",
-   "short_description": "Bestellvorschlag rundet Mengen falsch auf Gebinde",
-   "description": "Seit Anfang der Woche schlägt der Bestellvorschlag Mengen vor, die nicht zur Gebindegröße passen. Statt 12 werden 13 Stück bestellt.",
-   "component": "bestellvorschlag",
-   "first_seen": "2026-10-14T07:30:00",
-   "priority": "2 - High",
-   "caller": "Petra Klein, petra.klein@example.com"
-  },
-  {
-   "number": "INC0041902",
-   "short_description": "Wareneingang bricht bei Teillieferung ab",
-   "description": "Beim Buchen einer Teillieferung im Wareneingang erscheint ein Fehler und die Buchung bricht ab.",
-   "component": "wareneingang",
-   "first_seen": "2026-10-15T10:05:00",
-   "priority": "1 - Critical",
-   "caller": "Tom Weber, +49 170 1234567"
-  },
-  {
-   "number": "INC0041950",
-   "short_description": "Länderbericht lädt sehr langsam",
-   "description": "Der Länderbericht Bestandsreichweite braucht mehrere Minuten zum Laden.",
-   "component": "reporting",
-   "first_seen": "2026-10-16T09:00:00",
-   "priority": "3 - Moderate",
-   "caller": "Sara Vogel"
-  },
-  {
-   "number": "INC0042010",
-   "short_description": "Anmeldung am Handscanner schlägt sporadisch fehl",
-   "description": "Mitarbeiter können sich gelegentlich nicht am Handscanner anmelden.",
-   "component": "handscanner",
-   "first_seen": "2026-10-20T06:15:00",
-   "priority": "3 - Moderate",
-   "caller": "Nina Roth"
-  }
- ],
- "changes": [
-  {
-   "id": "CHG0030110",
-   "title": "Rundungslogik Bestellvorschlag auf Gebindegrößen umgestellt",
-   "description": "Bestellmengen im Bestellvorschlag werden jetzt auf die Gebindegröße des Lieferanten gerundet statt auf Stück.",
-   "author": "Felix Hartmann",
-   "deployed_at": "2026-10-13T22:00:00",
-   "components": [
-    "bestellvorschlag",
-    "stammdaten"
-   ],
-   "release": "2026.10.2"
-  },
-  {
-   "id": "CHG0030111",
-   "title": "Validierung Teillieferungen im Wareneingang",
-   "description": "Neue Validierung für Teillieferungen beim Wareneingang in der Filiale.",
-   "author": "Lea Brandt",
-   "deployed_at": "2026-10-13T22:00:00",
-   "components": [
-    "wareneingang"
-   ],
-   "release": "2026.10.2"
-  },
-  {
-   "id": "CHG0030112",
-   "title": "Performance-Optimierung Reporting-Abfragen",
-   "description": "Indizes und Caching für Reporting-Abfragen der Länderberichte angepasst.",
-   "author": "Jonas Keller",
-   "deployed_at": "2026-10-13T22:00:00",
-   "components": [
-    "reporting"
-   ],
-   "release": "2026.10.2"
-  },
-  {
-   "id": "CHG0030090",
-   "title": "Feiertagskalender Update",
-   "description": "Zentraler Feiertagskalender für 2027 eingespielt.",
-   "author": "Mia Schulz",
-   "deployed_at": "2026-10-06T22:00:00",
-   "components": [
-    "bestellvorschlag"
-   ],
-   "release": "2026.10.1"
-  },
-  {
-   "id": "CHG0030095",
-   "title": "Lieferantenstammdaten Schnittstelle erweitert",
-   "description": "Gebindegrößen werden aus der Lieferantenschnittstelle in den Artikelstamm übernommen.",
-   "author": "Felix Hartmann",
-   "deployed_at": "2026-10-06T22:00:00",
-   "components": [
-    "stammdaten"
-   ],
-   "release": "2026.10.1"
-  },
-  {
-   "id": "CHG0030130",
-   "title": "Logging im Wareneingang erweitert",
-   "description": "Zusätzliches Logging für Fehleranalyse im Wareneingang.",
-   "author": "Lea Brandt",
-   "deployed_at": "2026-10-16T22:00:00",
-   "components": [
-    "wareneingang"
-   ],
-   "release": "2026.10.3"
-  },
-  {
-   "id": "CHG0029900",
-   "title": "Tourenplanung Zeitfenster",
-   "description": "Anlieferzeitfenster in der Tourenplanung.",
-   "author": "Can Yilmaz",
-   "deployed_at": "2026-09-15T22:00:00",
-   "components": [
-    "logistik"
-   ],
-   "release": "2026.09.2"
-  }
- ],
- "documents": [
-  {
-   "id": "anleitung-bestellvorschlag",
-   "title": "Anleitung Bestellvorschlag prüfen und freigeben",
-   "kind": "guide",
-   "url": "https://wiki.example.com/adf/anleitung/bestellvorschlag",
-   "body": "So prüfst du den automatischen Bestellvorschlag in der Filiale:\n\n1. Öffne die Übersicht Bestellvorschlag und wähle den Liefertag.\n2. Prüfe Artikel mit Hinweis auf Mindestbestand oder Aktionsware. Mengen lassen sich je Zeile anpassen.\n3. Feiertage werden aktuell nicht automatisch berücksichtigt. Erhöhe die Menge vor regionalen Feiertagen\n   manuell (siehe Ticket ADF-1012).\n4. Gib den Vorschlag bis zum Bestellschluss frei. Danach ist die Bestellung beim Lieferanten."
-  },
-  {
-   "id": "changelog-2026-10",
-   "title": "Change Log Release 2026.10.2",
-   "kind": "changelog",
-   "url": "https://wiki.example.com/adf/changelog/2026-10-2",
-   "body": "Release 2026.10.2, ausgerollt am 13.10.2026.\n\n- Bestellvorschlag: Bestellmengen werden auf die Gebindegröße des Lieferanten gerundet statt auf Stück.\n- Wareneingang: neue Validierung für Teillieferungen in der Filiale.\n- Reporting: Indizes und Caching für die Abfragen der Länderberichte angepasst.\n- Stammdaten: EAN-Dubletten im Artikelstamm werden beim Anlegen erkannt und gemeldet."
-  },
-  {
-   "id": "schulung-wareneingang",
-   "title": "Schulung Wareneingang und Teillieferungen",
-   "kind": "training",
-   "url": "https://wiki.example.com/adf/schulung/wareneingang",
-   "body": "Schulungsunterlage für Filialteams, Modul Wareneingang.\n\nEine Teillieferung liegt vor, wenn weniger Paletten ankommen als im Lieferavis angekündigt. Erfasse zuerst die\ngelieferten Paletten, dann markiere die fehlenden Positionen als offen. Seit Release 2026.10.2 prüft das System\nTeillieferungen beim Abschluss. Bricht der Wareneingang ab, melde die Störung mit Lieferscheinnummer über\nServiceNow."
-  }
  ]
 };
 
@@ -921,7 +780,6 @@ var MOCK_DATA = {
 
 var MOCK_JIRA_URL = 'https://jira.example.com';
 var MOCK_CONFLUENCE_URL = 'https://confluence.example.com';
-var MOCK_SERVICENOW_URL = 'https://servicenow.example.com';
 
 function MockJira() {
   this.issues = MOCK_DATA.issues.map(function (r) {
@@ -935,11 +793,6 @@ function MockJira() {
 }
 MockJira.prototype.searchIssues = function () { return this.issues.filter(function (i) { return i.board_scope !== 'adfcr'; }); };
 MockJira.prototype.dashboardIssues = function () { return this.issues.slice(); };
-MockJira.prototype.issuesByReporter = function (email) {
-  email = String(email).trim().toLowerCase();
-  return this.issues.filter(function (i) { return i.reporter.toLowerCase() === email; });
-};
-
 function MockConfluence() {}
 MockConfluence.prototype.pages = function () {
   return MOCK_DATA.pages.map(function (r) {
@@ -947,31 +800,3 @@ MockConfluence.prototype.pages = function () {
   });
 };
 
-function MockServiceNow() {}
-MockServiceNow.prototype.bugs = function () {
-  return MOCK_DATA.bugs.map(function (r) {
-    return {
-      number: r.number, short_description: r.short_description, description: r.description, component: r.component,
-      first_seen: parseTime(r.first_seen), url: MOCK_SERVICENOW_URL + '/incident/' + r.number,
-      priority: r.priority || '', caller: r.caller || ''
-    };
-  });
-};
-MockServiceNow.prototype.bug = function (number) {
-  var hit = this.bugs().filter(function (b) { return b.number === number; })[0];
-  if (!hit) throw new Error('Bug nicht gefunden: ' + number);
-  return hit;
-};
-MockServiceNow.prototype.changes = function () {
-  return MOCK_DATA.changes.map(function (r) {
-    return {
-      id: r.id, title: r.title, description: r.description, author: r.author, deployed_at: parseTime(r.deployed_at),
-      components: r.components.slice(), url: MOCK_SERVICENOW_URL + '/change/' + r.id, release: r.release || ''
-    };
-  });
-};
-
-function MockDocuments() {}
-MockDocuments.prototype.documents = function () {
-  return MOCK_DATA.documents.map(function (d) { return { id: d.id, title: d.title, body: d.body, kind: d.kind, url: d.url }; });
-};

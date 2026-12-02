@@ -20,26 +20,22 @@
 const fs = require('fs');
 const path = require('path');
 const { createRuntime } = require('./runtime');
-const { makeSystems, LIVE } = require('./stress');
+const { makeSystems, LIVE, WISH } = require('./stress');
 
 const QUICK = process.argv.includes('--quick');
 const BUDGETS = JSON.parse(fs.readFileSync(path.join(__dirname, 'budgets.json'), 'utf8'));
 const M = BUDGETS.model;
 const CACHE_SECONDS = 300;
 
-// Seitenmix einer Spitzenstunde (Anteil der Seitenaufrufe). Persönlich = Liste je Person im Cache.
+// Mix einer Spitzenstunde (Anteil der Aufrufe): Startseite, Vorschau beim Tippen, Prüfen, Wunsch mit Entwurf, Daten.
+// analysis = Auswertung mit Sprachmodell (Reranker, Punkte, Entwurf): die Person wartet dort auf eine Antwort der KI.
+// Für sie gilt ein eigener Grenzwert (load.analysis_p95_ms), für Seiten und Vorschau load.p95_ms.
 const MIX = [
-  { route: ['GET', '/', {}], share: 0.24, personal: true },
-  { route: ['GET', '/tickets', {}], share: 0.14 },
-  { route: ['GET', '/tickets', { q: ['Bestellvorschlag Feiertag'] }], share: 0.08 },
-  { route: ['GET', '/meine-tickets', {}], share: 0.15, personal: true },
-  { route: ['GET', '/streams', {}], share: 0.08 },
-  { route: ['GET', '/ticket', {}], share: 0.07 },
-  { route: ['POST', '/ticket', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit die Filiale nicht zu viel bestellt.'] }], share: 0.05 },
-  { route: ['GET', '/wissen', { frage: ['Wie funktioniert der Bestellvorschlag an Feiertagen?'] }], share: 0.05 },
-  { route: ['GET', '/bugs/BUG', {}], share: 0.07 },
-  { route: ['POST', '/bugs/BUG/erklaerung', {}], share: 0.02 },
-  { route: ['GET', '/admin', {}], share: 0.05 },
+  { route: ['GET', '/abgleich', {}], share: 0.30 },
+  { route: ['POST', '/abgleich/vorschau', { text: [WISH] }], share: 0.30 },
+  { route: ['POST', '/abgleich', { text: [WISH] }], share: 0.27, analysis: true },
+  { route: ['POST', '/abgleich', { text: [WISH], modus: ['wunsch'] }], share: 0.10, analysis: true },
+  { route: ['GET', '/daten', {}], share: 0.03 },
 ];
 const VIEW_EVERY_S = 30;
 const PREFETCH_PER_VIEW = 0.15; // Vorladen: höchstens eins gleichzeitig, nur nach 80 ms Zeigen, nicht bei frischem Stand
@@ -65,13 +61,12 @@ function serviceTimes() {
   const sys = makeSystems(2000, log);
   const rt = createRuntime({ scriptProperties: LIVE, fetch: sys.fetch, email: 'chris@firma.de' });
   const rt2 = createRuntime({ scriptProperties: LIVE, fetch: sys.fetch, email: 'person1@firma.de', cache: rt.__cache });
-  const fix = (p) => p.replace('BUG', sys.firstBug);
   return MIX.map((m) => {
     const [method, p, params] = m.route;
-    const cold = execMs(rt, log, method, fix(p), params);
-    const warm = Math.min(execMs(rt, log, method, fix(p), params), execMs(rt, log, method, fix(p), params));
-    const userCold = m.personal ? execMs(rt2, log, method, fix(p), params) : warm; // andere Person, geteilte Listen warm
-    return Object.assign({}, m, { cold, warm, userCold, label: method + ' ' + p + (params.q ? '?q' : '') });
+    const cold = execMs(rt, log, method, p, params);
+    const warm = Math.min(execMs(rt, log, method, p, params), execMs(rt, log, method, p, params));
+    const userCold = m.personal ? execMs(rt2, log, method, p, params) : warm; // andere Person, geteilte Listen warm
+    return Object.assign({}, m, { cold, warm, userCold, label: method + ' ' + p + (params.modus ? ' (Wunsch)' : '') });
   });
 }
 
@@ -104,11 +99,11 @@ function simulate(users, routes, seconds, seed) {
   while (t < seconds * 1000) { t += expo(1000 / rate); push([t, 'arrive', { rt: pickRoute(), start: t, attempt: 0 }]); }
 
   let busy = 0, peak = 0, done = 0, retried = 0, failed = 0, firstRejected = 0, total = 0, busyArea = 0, lastT = 0;
-  const times = [];
+  const times = [], pageTimes = [], analysisTimes = [];
   while (events.length) {
     const [now, kind, req] = events.shift();
     busyArea += busy * (now - lastT); lastT = now;
-    if (kind === 'finish') { busy--; done++; times.push(now - req.start + M.client_ms); continue; }
+    if (kind === 'finish') { busy--; done++; times.push(now - req.start + M.client_ms); (req.rt.analysis ? analysisTimes : pageTimes).push(now - req.start + M.client_ms); continue; }
     if (req.attempt === 0) total++;
     if (busy < M.concurrent) {
       busy++; peak = Math.max(peak, busy);
@@ -120,10 +115,10 @@ function simulate(users, routes, seconds, seed) {
     if (req.rt.route[0] !== 'GET' || req.attempt >= 2) { failed++; continue; }
     push([now + 500 * Math.pow(3, req.attempt) * (0.5 + r()), 'arrive', Object.assign({}, req, { attempt: req.attempt + 1 })]);
   }
-  times.sort((a, b) => a - b);
-  const q = (p) => times[Math.min(times.length - 1, Math.floor(p * times.length))] || 0;
+  const quant = (list) => { list.sort((a, b) => a - b); return (p) => list[Math.min(list.length - 1, Math.floor(p * list.length))] || 0; };
+  const q = quant(times), qPage = quant(pageTimes), qAnalysis = quant(analysisTimes);
   const meanS = routes.reduce((s, rt) => s + rt.share * rt.warm, 0) / shareSum; // grob, für Erlang-B
-  return { users, rate, total, done, failed, retried, firstRejected, p50: q(0.5), p95: q(0.95), peak,
+  return { users, rate, total, done, failed, retried, firstRejected, p50: q(0.5), p95: q(0.95), pageP95: qPage(0.95), analysisP95: qAnalysis(0.95), peak,
     util: busyArea / lastT / M.concurrent, erlangs: rate * meanS / 1000 };
 }
 
@@ -148,24 +143,25 @@ function main() {
 
   const seconds = QUICK ? 900 : 3600;
   const steps = QUICK ? [100, 300, 1000] : [100, 300, 500, 1000];
-  console.log(`\n## Spitze: jede Person öffnet alle ${VIEW_EVERY_S} s eine Seite, ${seconds / 60} Minuten simuliert`);
-  console.log('   Personen  Aufrufe/s  Erlang  Erlang-B  p50      p95      wiederholt  gescheitert  höchste Gleichz.');
+  console.log(`\n## Spitze: jede Person löst alle ${VIEW_EVERY_S} s einen Aufruf aus, ${seconds / 60} Minuten simuliert`);
+  console.log('   Personen  Aufrufe/s  Erlang  Erlang-B  p50      p95 Seiten  p95 Auswertung  wiederholt  gescheitert  höchste Gleichz.');
   const results = steps.map((n) => {
     const s = simulate(n, routes, seconds, n);
     const b = erlangB(M.concurrent, s.erlangs);
     console.log(`   ${String(n).padStart(8)}  ${s.rate.toFixed(1).padStart(9)}  ${s.erlangs.toFixed(1).padStart(6)}  ${pct(b).padStart(8)}  ` +
-      `${fmt(s.p50).padStart(7)}  ${fmt(s.p95).padStart(7)}  ${pct(s.retried / s.total).padStart(10)}  ${pct(s.failed / s.total).padStart(11)}  ${String(s.peak).padStart(6)} von ${M.concurrent}`);
+      `${fmt(s.p50).padStart(7)}  ${fmt(s.pageP95).padStart(10)}  ${fmt(s.analysisP95).padStart(14)}  ${pct(s.retried / s.total).padStart(10)}  ${pct(s.failed / s.total).padStart(11)}  ${String(s.peak).padStart(6)} von ${M.concurrent}`);
     return Object.assign(s, { erlangB: b });
   });
 
   const L = BUDGETS.load;
   const target = results.find((s) => s.users === L.users) || simulate(L.users, routes, seconds, L.users);
   const problems = [];
-  if (target.p95 > L.p95_ms) problems.push(`p95 bei ${L.users} Personen ${fmt(target.p95)} > ${fmt(L.p95_ms)}`);
+  if (target.pageP95 > L.p95_ms) problems.push(`p95 der Seiten bei ${L.users} Personen ${fmt(target.pageP95)} > ${fmt(L.p95_ms)}`);
+  if (target.analysisP95 > L.analysis_p95_ms) problems.push(`p95 der Auswertung bei ${L.users} Personen ${fmt(target.analysisP95)} > ${fmt(L.analysis_p95_ms)}`);
   if (target.failed / target.total > L.failed_max) problems.push(`gescheitert bei ${L.users} Personen ${pct(target.failed / target.total)} > ${pct(L.failed_max)}`);
   if (erlangB(M.concurrent, target.erlangs) > L.erlang_b_max) problems.push(`Erlang-B bei ${L.users} Personen ${pct(erlangB(M.concurrent, target.erlangs))} > ${pct(L.erlang_b_max)}`);
   const limit = results.find((s) => s.failed / s.total > 0.01);
-  console.log('\n   Ziel (budgets.json): ' + L.users + ' Personen gleichzeitig aktiv, p95 ≤ ' + fmt(L.p95_ms) + ', gescheitert ≤ ' + pct(L.failed_max));
+  console.log('\n   Ziel (budgets.json): ' + L.users + ' Personen gleichzeitig aktiv, p95 Seiten ≤ ' + fmt(L.p95_ms) + ', p95 Auswertung ≤ ' + fmt(L.analysis_p95_ms) + ', gescheitert ≤ ' + pct(L.failed_max));
   if (limit) console.log('   Grenze: ab etwa ' + limit.users + ' gleichzeitig aktiven Personen scheitern über 1 % der Aufrufe (dann: zweite Bereitstellung oder executeAs USER_ACCESSING).');
   problems.forEach((p) => console.log('   FAIL ' + p));
   console.log(problems.length ? `\n${problems.length} Grenzwerte gerissen` : '\nAlle Grenzwerte eingehalten');

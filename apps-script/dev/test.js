@@ -11,44 +11,23 @@ function test(name, fn) {
 }
 const call = (rt, method, path, params) => JSON.parse(rt.apiRequest(method, path, params || {}));
 
-const PAGES = [['GET', '/'], ['GET', '/tickets'], ['GET', '/ticket'], ['GET', '/meine-tickets'], ['GET', '/admin'],
-  ['GET', '/wissen'], ['GET', '/bugs/INC0041871'], ['GET', '/streams'], ['GET', '/dokumente'], ['GET', '/releases']];
+const W0 = 'Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit nicht zu viel bestellt wird.';
+// Wege früherer Fassungen: es gibt sie nicht mehr, sie führen auf die Seite „nicht gefunden“.
+const GONE = [['GET', '/'], ['GET', '/tickets'], ['POST', '/ticket'], ['POST', '/ticket/pruefen'], ['GET', '/wissen'], ['GET', '/bugs/INC1'],
+  ['POST', '/bugs/INC1/erklaerung'], ['GET', '/admin'], ['POST', '/benutzer'], ['POST', '/sprache']];
 
-test('Testdaten: jede Seite liefert eine Vorlage', () => {
+test('Testdaten: Abgleich und Daten liefern ihre Vorlage, Wege früherer Fassungen gibt es nicht mehr', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  for (const [m, p] of PAGES) {
-    const res = call(rt, m, p);
-    assert.ok(res.template, p + ' ohne Vorlage: ' + JSON.stringify(res).slice(0, 200));
-  }
-  assert.strictEqual(call(rt, 'GET', '/bugs').redirect, '/bugs/INC0042010');
+  assert.strictEqual(call(rt, 'GET', '/abgleich').template, 'abgleich');
+  assert.strictEqual(call(rt, 'GET', '/daten').template, 'daten');
+  for (const [m, p] of GONE) assert.strictEqual(call(rt, m, p).template, 'notfound', m + ' ' + p);
 });
 
-test('Ticketentwurf mit zwei Streams wird gesperrt und schlägt Aufteilung vor', () => {
-  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  const ctx = call(rt, 'GET', '/ticket', { beispiel: ['1'] }).ctx;
-  assert.ok(ctx.result.classification.multi_stream);
-  assert.strictEqual(ctx.result.blocked, 'Das Ticket betrifft mehrere Streams. Bitte aufteilen, je Stream ein Ticket.');
-  assert.ok(ctx.result.duplicates.some((d) => d.level === 'duplicate'));
-});
-
-test('Maske prüfen: Anlegen ist gesperrt, nur Text zum Kopieren', () => {
-  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  const draft = call(rt, 'GET', '/ticket', { beispiel: ['0'] }).ctx.result.form;
-  const fields = {};
-  Object.keys(draft).forEach((k) => { fields[k] = [Array.isArray(draft[k]) ? draft[k].join('\n') : String(draft[k])]; });
-  fields.current_state = ['Heute wird der Mindestbestand manuell überschrieben.'];
-  fields.reviewed = ['1'];
-  fields.action = ['anlegen'];
-  const ctx = call(rt, 'POST', '/ticket/pruefen', fields).ctx;
-  assert.strictEqual(ctx.result.blocked, 'Diese Fassung liest nur. Text kopieren und in Jira einfügen.');
-  assert.ok(ctx.result.markup.indexOf('h3. 3. Ausgangssituation\nHeute wird der Mindestbestand manuell überschrieben.') >= 0);
-});
-
-test('Live mit Platzhaltern: Seiten zeigen den Fehler im Block statt abzustürzen', () => {
+test('Live mit Platzhaltern: die Seite nennt den Fehler als Hinweis statt abzustürzen', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'PLATZHALTER-https://jira.example.com' } });
-  const ctx = call(rt, 'GET', '/').ctx;
-  assert.ok(/JIRA_URL ist nicht konfiguriert/.test(ctx.issues_error), ctx.issues_error);
-  assert.ok(/SERVICENOW_URL/.test(call(rt, 'GET', '/bugs').ctx.error));
+  const res = call(rt, 'POST', '/abgleich', { text: [W0] });
+  assert.ok(res.template === 'abgleich' && !res.fatal, JSON.stringify(res).slice(0, 200));
+  assert.ok(res.ctx.notices.some((n) => /JIRA_URL ist nicht konfiguriert/.test(n)), JSON.stringify(res.ctx.notices));
 });
 
 function fakeSystems(log) {
@@ -76,16 +55,6 @@ function fakeSystems(log) {
     if (url.indexOf('/rest/api/content') >= 0) {
       return { code: 200, text: JSON.stringify({ results: [{ id: '7', title: 'Leitfaden', body: { storage: { value: '<p>Text &amp; mehr</p>' } }, _links: { webui: '/x/7' } }] }) };
     }
-    if (url.indexOf('/api/now/table/incident') >= 0) {
-      return { code: 200, text: JSON.stringify({ result: [{ number: { display_value: 'INC1' }, short_description: { display_value: 'Fehler' },
-        description: { display_value: 'Bestellvorschlag rundet falsch' }, cmdb_ci: { display_value: 'Bestellvorschlag' },
-        opened_at: { display_value: '2026-10-14 07:30:00' }, priority: { display_value: '2 - High' }, caller_id: { display_value: 'Max' } }] }) };
-    }
-    if (url.indexOf('/api/now/table/change_request') >= 0) {
-      return { code: 200, text: JSON.stringify({ result: [{ number: { display_value: 'CHG1' }, short_description: { display_value: 'Rundung' },
-        description: { display_value: 'Rundung im Bestellvorschlag' }, assigned_to: { display_value: 'Felix' },
-        closed_at: { display_value: '2026-10-13 22:00:00' }, cmdb_ci: { display_value: 'Bestellvorschlag' }, u_release: { display_value: '2026.10' } }] }) };
-    }
     return { code: 404, text: '{}' };
   };
 }
@@ -93,30 +62,22 @@ function fakeSystems(log) {
 const LIVE = {
   DATA_SOURCE: 'live', VERTEX_PROJECT_ID: 'mein-projekt-123', VERTEX_LOCATION: 'europe-west3',
   JIRA_URL: 'https://jira.firma.de/', JIRA_PAT: 'pat-j', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_PAT: 'pat-c',
-  CONFLUENCE_SPACES: 'ADF', SERVICENOW_URL: 'https://sn.firma.de', SERVICENOW_TOKEN: 'tok-s'
+  CONFLUENCE_SPACES: 'ADF'
 };
 
-test('Live: REST-Adapter lesen Jira, Confluence und ServiceNow mit PAT als Bearer', () => {
+test('Live: REST-Adapter lesen Jira und Confluence mit PAT als Bearer', () => {
   const log = [];
   const rt = createRuntime({ scriptProperties: LIVE, fetch: fakeSystems(log), email: 'chris@firma.de' });
-  const dash = call(rt, 'GET', '/').ctx;
-  assert.strictEqual(dash.issues_error, null);
-  assert.strictEqual(dash.overall_total, 1);
-  assert.strictEqual(dash.mine_open, 1);
-  const jiraCall = log.find((l) => l.url.indexOf('jira.firma.de/rest/api/2/search') >= 0);
-  assert.strictEqual(jiraCall.req.headers.Authorization, 'Bearer pat-j');
-  const bug = call(rt, 'GET', '/bugs/INC1').ctx;
-  assert.strictEqual(bug.result.candidates[0].change.id, 'CHG1');
-  assert.strictEqual(bug.bug.caller, undefined, 'Melder darf nicht an die Oberfläche gehen');
-  const snCall = log.find((l) => l.url.indexOf('sn.firma.de') >= 0);
-  assert.strictEqual(snCall.req.headers.Authorization, 'Bearer tok-s');
+  const ctx = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx;
+  assert.ok(ctx.error === null && ctx.result && !ctx.notices.some((n) => /nicht erreichbar/.test(n)), JSON.stringify(ctx.notices));
+  assert.strictEqual(log.find((l) => l.url.indexOf('jira.firma.de/rest/api/2/search') >= 0).req.headers.Authorization, 'Bearer pat-j');
+  assert.strictEqual(log.find((l) => l.url.indexOf('wiki.firma.de/rest/api/content') >= 0).req.headers.Authorization, 'Bearer pat-c');
 });
 
 test('Vertex: OAuth-Token und Projekt-ID im Header, kein API-Key, regionale Adresse', () => {
   const log = [];
   const rt = createRuntime({ scriptProperties: LIVE, fetch: fakeSystems(log), oauthToken: 'ya29.token' });
-  const ctx = call(rt, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] }).ctx;
-  assert.strictEqual(ctx.answer.source, 'gemini');
+  call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] });
   const gen = log.find((l) => /:generateContent$/.test(l.url));
   assert.strictEqual(gen.url, 'https://europe-west3-aiplatform.googleapis.com/v1/projects/mein-projekt-123/locations/europe-west3/publishers/google/models/gemini-2.5-flash:generateContent');
   assert.strictEqual(gen.req.headers.Authorization, 'Bearer ya29.token');
@@ -131,21 +92,10 @@ test('Vertex verweigert (403): Offline-Rechnung mit Hinweis, Ticketentwurf offli
     scriptProperties: { DATA_SOURCE: 'mock', VERTEX_PROJECT_ID: 'mein-projekt-123' },
     fetch: () => ({ code: 403, text: '{"error":{}}' })
   });
-  const ctx = call(rt, 'GET', '/ticket', { beispiel: ['0'] }).ctx;
+  const ctx = call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx;
   assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)), JSON.stringify(ctx.notices));
-  assert.ok(/KI nicht nutzbar/.test(ctx.result.form.notice));
-  assert.strictEqual(ctx.result.form.stream, 'disposition');
-});
-
-test('Sprache und Testperson werden je Nutzer gespeichert', () => {
-  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  assert.strictEqual(call(rt, 'POST', '/sprache', { lang: ['en'], back: ['/tickets?q=x'] }).redirect, '/tickets?q=x');
-  assert.strictEqual(call(rt, 'GET', '/').ctx.lang, 'en');
-  assert.strictEqual(call(rt, 'POST', '/sprache', { lang: ['de'], back: ['//evil.example'] }).redirect, '/');
-  call(rt, 'POST', '/benutzer', { user: ['marco.rossi@example.com'], role: ['Land'], back: ['/'] });
-  const me = call(rt, 'GET', '/').ctx.me;
-  assert.strictEqual(me.email, 'marco.rossi@example.com');
-  assert.strictEqual(me.role, 'Land');
+  assert.ok(ctx.result.draft.source === 'offline' && /KI nicht nutzbar/.test(ctx.result.draft.notice), JSON.stringify(ctx.result.draft).slice(0, 300));
+  assert.strictEqual(ctx.result.streams[0].id, 'disposition');
 });
 
 test('Datenschutz: E-Mail und Telefonnummer werden vor der KI maskiert', () => {
@@ -169,7 +119,7 @@ test('Fehlerantwort: Begründung von Jira wird angezeigt, ohne Tokens; HTML-Seit
   ];
   for (const [text, rx] of answers) {
     const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', JIRA_URL: 'https://jira.x', JIRA_PAT: 'geheim' }, fetch: () => ({ code: 400, text }) });
-    const err = call(rt, 'GET', '/').ctx.issues_error;
+    const err = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx.notices.join(' ');
     assert.ok(rx.test(err), err);
     assert.ok(!/geheim|abc123/.test(err), err);
   }
@@ -188,7 +138,7 @@ test('Adressen aus dem Browser: Grundadresse wird erkannt (Board-, Bereichs- und
   for (const [raw, want] of cases) assert.strictEqual(rt.baseUrl_(raw), want, raw);
   const log = [];
   const r2 = createRuntime({ scriptProperties: Object.assign({}, LIVE, { CONFLUENCE_URL: 'https://wiki.firma.de/spaces/ADF/overview' }), fetch: fakeSystems(log) });
-  call(r2, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] });
+  call(r2, 'POST', '/abgleich', { text: [W0] });
   assert.ok(log.some((l) => l.url.indexOf('https://wiki.firma.de/rest/api/content') === 0), 'Confluence-API unter der Grundadresse');
 });
 
@@ -272,35 +222,14 @@ test('Kein JSON: Seitentitel und Weiterleitungsziel werden genannt (z. B. SSO st
   });
 });
 
-test('Wissen: Confluence hinter Anmeldeseite, Suche läuft mit Jira weiter und zeigt einen Hinweis', () => {
+test('Confluence hinter Anmeldeseite: die Suche läuft mit Jira weiter und zeigt einen Hinweis', () => {
   const log = [];
   const systems = fakeSystems(log);
   const fetch = (url, req) => (url.indexOf('/rest/api/content') >= 0 ? { code: 200, text: '<html><title>BIG-IP logout page</title></html>' } : systems(url, req));
   const rt = createRuntime({ scriptProperties: LIVE, fetch });
-  const ctx = call(rt, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] }).ctx;
+  const ctx = call(rt, 'POST', '/abgleich', { text: ['Bestellvorschlag Feiertage im Test berücksichtigen'] }).ctx;
   assert.ok(ctx.notices.some((n) => /Confluence ist gerade nicht erreichbar.*BIG-IP/.test(n)), JSON.stringify(ctx.notices));
-  assert.ok(ctx.answer.sources.some((h) => h.source === 'jira'), 'Treffer aus Jira');
-});
-
-test('Ticketliste: 250 Zeilen je Paket, „Weitere laden“ bis zur Obergrenze', () => {
-  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  const base = rt.MOCK_DATA.issues.filter((i) => !String(i.key).startsWith('ADFCR'));
-  const many = [];
-  for (let n = 0; many.length < 600; n++) many.push(Object.assign({}, base[n % base.length], { key: 'ADF-' + (9000 + n), description: 'x'.repeat(500) }));
-  rt.MOCK_DATA.issues = rt.MOCK_DATA.issues.concat(many);
-  const first = call(rt, 'GET', '/tickets').ctx;
-  assert.strictEqual(first.rows.length, 250);
-  assert.ok(first.matched >= 600, String(first.matched));
-  assert.strictEqual(first.more, 250);
-  assert.ok(first.rows.every((r) => r.description.length <= 241), 'Beschreibung wird gekürzt');
-  const second = call(rt, 'GET', '/tickets', { limit: '500' }).ctx;
-  assert.strictEqual(second.rows.length, 500);
-  assert.strictEqual(second.more, Math.min(250, first.matched - 500));
-  const huge = call(rt, 'GET', '/tickets', { limit: '999999' }).ctx;
-  assert.strictEqual(huge.limit, 5000);
-  assert.strictEqual(huge.rows.length, first.matched);
-  assert.ok(huge.more <= 0);
-  assert.strictEqual(call(rt, 'GET', '/tickets', { limit: 'abc' }).ctx.rows.length, 250);
+  assert.ok(ctx.result.hits.some((h) => h.source === 'jira'), 'Treffer aus Jira');
 });
 
 function fakeVertex(log, failFirst) {
@@ -350,20 +279,6 @@ test('Vertex-Embeddings: Fehler in einem Paket behält die fertigen Vektoren, 42
   assert.strictEqual(log3.length, 2);
 });
 
-test('Suche: Stichwort-Vorauswahl, nur die besten 60 plus Anfrage werden eingebettet, Treffer stimmt', () => {
-  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  const seen = [];
-  const embedder = { name: 'test', embed: (texts) => { seen.push(texts.length); return new rt.HashingEmbedder().embed(texts); } };
-  const index = new rt.VectorIndex(embedder);
-  const items = Array.from({ length: 3000 }, (_, i) => ({ id: 'T' + i, text: 'Ticket ' + i + ' Lager Palette Etikett Scanner ' + (i % 7 ? 'Tour' : 'Retoure'), title: 'T' + i, url: '', source: 'jira', payload: {} }));
-  items.push({ id: 'ZIEL', text: 'Bestellvorschlag berücksichtigt regionale Feiertage nicht', title: 'Ziel', url: '', source: 'jira', payload: {} });
-  index.add(items);
-  assert.strictEqual(seen.length, 0, 'Aufbau bettet nichts ein');
-  const hits = index.search('Feiertage im Bestellvorschlag fehlen', 3, 0);
-  assert.strictEqual(hits[0].id, 'ZIEL');
-  assert.ok(seen.length === 1 && seen[0] <= 61, 'höchstens 60 Kandidaten plus Anfrage, waren ' + seen);
-});
-
 test('Cache wie Apps Script: höchstens 1.000 Einträge, die kurzlebigen fliegen zuerst', () => {
   const { memoryCache } = require('./runtime');
   const c = memoryCache();
@@ -379,15 +294,15 @@ test('Cache wie Apps Script: höchstens 1.000 Einträge, die kurzlebigen fliegen
 
 test('Ladezeit: unveränderte Seite kommt als {same}, Messwerte mit _perf, Log-Zeile je Aufruf', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
-  const first = call(rt, 'GET', '/streams');
+  const first = call(rt, 'GET', '/abgleich');
   assert.ok(first.etag && first.template);
-  const again = call(rt, 'GET', '/streams', { _etag: [first.etag] });
+  const again = call(rt, 'GET', '/abgleich', { _etag: [first.etag] });
   assert.deepStrictEqual(again, { same: true, etag: first.etag });
-  assert.ok(call(rt, 'GET', '/streams', { _etag: ['alt'] }).template, 'anderer Stand liefert die ganze Seite');
-  const perf = call(rt, 'GET', '/', { _perf: ['1'] }).perf;
+  assert.ok(call(rt, 'GET', '/abgleich', { _etag: ['alt'] }).template, 'anderer Stand liefert die ganze Seite');
+  const perf = call(rt, 'GET', '/abgleich', { _perf: ['1'] }).perf;
   assert.ok(perf && perf.ms >= 0 && perf.bytes > 0, JSON.stringify(perf));
-  assert.ok(rt.__logs.some((l) => /^api GET \/ \d+ ms/.test(l)), 'Log-Zeile „api <route> <ms> ms“');
-  assert.strictEqual(call(rt, 'POST', '/sprache', { lang: ['de'] }).etag, undefined, 'POST ohne Kennung');
+  assert.ok(rt.__logs.some((l) => /^api GET \/abgleich \d+ ms/.test(l)), 'Log-Zeile „api <route> <ms> ms“');
+  assert.strictEqual(call(rt, 'POST', '/abgleich', { text: [W0] }).etag, undefined, 'POST ohne Kennung');
 });
 
 test('Netz wackelt: GET wird mit Wartezeit wiederholt, POST nicht', () => {
@@ -396,29 +311,28 @@ test('Netz wackelt: GET wird mit Wartezeit wiederholt, POST nicht', () => {
   const systems = fakeSystems(log);
   const flaky = (url, req) => (req.method === 'get' && /rest\/api\/2\/search/.test(url) && fails++ < 2 ? { code: 503, text: '' } : systems(url, req));
   const rt = createRuntime({ scriptProperties: LIVE, fetch: flaky, email: 'chris@firma.de' });
-  assert.strictEqual(call(rt, 'GET', '/').ctx.issues_error, null, 'nach zwei 503 klappt der dritte Versuch');
+  const notices = call(rt, 'POST', '/abgleich', { text: [W0] }).ctx.notices;
+  assert.ok(!notices.some((n) => /Jira ist gerade nicht erreichbar/.test(n)), 'nach zwei 503 klappt der dritte Versuch: ' + JSON.stringify(notices));
+  assert.ok(fails >= 3, 'zwei Fehlversuche, dann der dritte');
 });
 
-test('Nur lesen: kein POST/PUT/DELETE an Jira, Confluence, ServiceNow, auch nicht mit alter Schreib-Einstellung', () => {
+test('Nur lesen: kein POST/PUT/DELETE an Jira und Confluence, auch nicht mit alter Schreib-Einstellung', () => {
   const log = [];
   const systems = fakeSystems(log);
   const methods = [];
   const props = Object.assign({}, LIVE, { JIRA_WRITE_ENABLED: 'true' });
   const rt = createRuntime({ scriptProperties: props, email: 'chris@firma.de',
     fetch: (url, req) => { methods.push([String(req.method).toUpperCase(), url]); return systems(url, req); } });
-  // alle Seiten und alle Formulare, auch „anlegen“
-  for (const [m, p] of PAGES) call(rt, m, p);
-  call(rt, 'GET', '/bugs/INC1');
-  call(rt, 'POST', '/bugs/INC1/erklaerung', {});
-  call(rt, 'POST', '/wissen', { frage: ['Bestellvorschlag Feiertage'] });
-  const draft = call(rt, 'POST', '/ticket', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen, damit nicht zu viel bestellt wird.'] }).ctx.result.form;
-  const fields = {};
-  Object.keys(draft).forEach((k) => { fields[k] = [Array.isArray(draft[k]) ? draft[k].join('\n') : String(draft[k])]; });
-  Object.assign(fields, { current_state: ['Heute manuell.'], reviewed: ['1'], action: ['anlegen'], stream: ['disposition'] });
-  const res = call(rt, 'POST', '/ticket/pruefen', fields).ctx.result;
-  assert.ok(!res.created, 'nichts angelegt');
-  assert.ok(methods.length > 5, 'Live-Abrufe fanden statt');
-  const writes = methods.filter(([m, u]) => m !== 'GET' && !/^https:\/\/([a-z0-9-]+-)?aiplatform\.googleapis\.com\//.test(u));
+  // alle Wege der Oberfläche, auch die früherer Fassungen
+  for (const [m, p] of GONE) call(rt, m, p, { text: [W0], action: ['anlegen'] });
+  call(rt, 'GET', '/abgleich');
+  call(rt, 'GET', '/daten');
+  call(rt, 'POST', '/abgleich/vorschau', { text: [W0] });
+  call(rt, 'POST', '/abgleich', { text: [W0] });
+  call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'], ergaenzung: ['Heute manuell.'] });
+  assert.ok(methods.length >= 3, 'Live-Abrufe fanden statt');
+  // Erlaubt sind nur die zwei festen Ausnahmen der Sperre: Vertex AI und die Methode rank des Rerankers (beide ändern nichts).
+  const writes = methods.filter(([m, u]) => m !== 'GET' && !/^https:\/\/([a-z0-9-]+-)?aiplatform\.googleapis\.com\//.test(u) && !/^https:\/\/discoveryengine\.googleapis\.com\/v1\/projects\/[^/]+\/locations\/global\/rankingConfigs\/default_ranking_config:rank$/.test(u));
   assert.deepStrictEqual(writes, [], 'nur GET an Jira & Co.');
   // Die Sperre selbst: jede andere Methode an jede andere Adresse wird verweigert, bevor ein Aufruf rausgeht.
   const before = methods.length;
@@ -429,8 +343,7 @@ test('Nur lesen: kein POST/PUT/DELETE an Jira, Confluence, ServiceNow, auch nich
     }
   }
   assert.strictEqual(methods.length, before, 'verweigerte Aufrufe gehen nicht raus');
-  assert.throws(() => new rt.ReadOnlyJiraWriter().createIssue({}), rt.WriteDisabled);
-  assert.strictEqual(typeof rt.JiraRestWriter, 'undefined', 'kein Code zum Anlegen mehr');
+  assert.ok(typeof rt.JiraRestWriter === 'undefined' && typeof rt.ReadOnlyJiraWriter === 'undefined' && typeof rt.ticketCreate === 'undefined', 'kein Code zum Anlegen');
 });
 
 test('Ausgelieferte Fassung ohne Testdaten: DATA_SOURCE=mock gibt einen klaren Fehler, Standard ist live', () => {
@@ -441,19 +354,21 @@ test('Ausgelieferte Fassung ohne Testdaten: DATA_SOURCE=mock gibt einen klaren F
   assert.throws(() => rt.loadSettings(), /Testdaten sind in dieser Fassung nicht enthalten/);
   const live = createRuntime({ scriptProperties: {}, codeFiles: bundle });
   assert.strictEqual(live.loadSettings().dataSource, 'live');
-  const docs = call(live, 'GET', '/dokumente');
-  assert.ok(docs.template && !docs.fatal, 'Seite ohne Drive-Ordner läuft');
+  const page = call(live, 'GET', '/abgleich');
+  assert.ok(page.template === 'abgleich' && !page.fatal, 'Startseite läuft ohne Einstellungen');
 });
 
-test('KI-Tageslimit je Person: danach Regel-Logik mit Hinweis', () => {
+test('KI-Tageslimit je Person: danach kein Aufruf mehr, mit klarer Meldung; andere Personen haben ihr eigenes', () => {
   const log = [];
-  const rt = createRuntime({ scriptProperties: Object.assign({}, LIVE, { LLM_DAILY_LIMIT: '2' }), fetch: fakeSystems(log), email: 'a@firma.de' });
-  for (let i = 0; i < 2; i++) assert.strictEqual(call(rt, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] }).ctx.answer.source, 'gemini');
-  const third = call(rt, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] }).ctx.answer;
-  assert.notStrictEqual(third.source, 'gemini');
-  assert.ok(/Tageslimit/.test(third.notice), third.notice);
-  const other = createRuntime({ scriptProperties: Object.assign({}, LIVE, { LLM_DAILY_LIMIT: '2' }), fetch: fakeSystems(log), email: 'b@firma.de', cache: rt.__cache });
-  assert.strictEqual(call(other, 'GET', '/wissen', { frage: ['Bestellvorschlag Feiertage'] }).ctx.answer.source, 'gemini', 'andere Person hat eigenes Limit');
+  const props = Object.assign({}, LIVE, { LLM_DAILY_LIMIT: '2' });
+  const rt = createRuntime({ scriptProperties: props, fetch: fakeSystems(log), email: 'a@firma.de' });
+  const llm = rt.buildContainer().llm;
+  for (let i = 0; i < 2; i++) assert.strictEqual(llm.generate('Frage', false), 'Antwort laut [1].');
+  const sent = log.length;
+  assert.throws(() => llm.generate('Frage', false), (e) => e instanceof rt.LlmUnavailable && /Tageslimit/.test(e.message));
+  assert.strictEqual(log.length, sent, 'über dem Limit geht kein Aufruf raus');
+  const other = createRuntime({ scriptProperties: props, fetch: fakeSystems(log), email: 'b@firma.de', cache: rt.__cache });
+  assert.strictEqual(other.buildContainer().llm.generate('Frage', false), 'Antwort laut [1].', 'andere Person hat eigenes Limit');
 });
 
 test('Seite ohne Kommentare (minify): Skripte bleiben gültig, die Oberfläche zeichnet gekürzt dasselbe', () => {
@@ -497,9 +412,11 @@ test('Gebündelte Fassung (bundle/) ist aktuell und rechnet gleich', () => {
   require('child_process').execFileSync(process.execPath, [path.join(__dirname, 'bundle.js')]);
   assert.strictEqual(fs.readFileSync(path.join(__dirname, '..', 'bundle', 'Code.gs'), 'utf8'), before, 'bundle/ war veraltet, jetzt neu erzeugt: bitte mit committen');
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: [path.join(__dirname, '..', 'bundle', 'Code.gs'), path.join(__dirname, '..', 'src', 'MockData.gs')] });
-  const a = call(rt, 'GET', '/ticket', { beispiel: ['2'] }).ctx.result.markup;
-  const b = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'GET', '/ticket', { beispiel: ['2'] }).ctx.result.markup;
-  assert.strictEqual(a, b);
+  const a = call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx.result;
+  const b = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx.result;
+  assert.ok(a.draft.markup && a.hits.length);
+  assert.strictEqual(a.draft.markup, b.draft.markup);
+  assert.deepStrictEqual(a.hits.map((h) => [h.id, h.level, h.score]), b.hits.map((h) => [h.id, h.level, h.score]));
   const html = fs.readFileSync(path.join(__dirname, '..', 'bundle', 'Index.html'), 'utf8');
   assert.ok(!/include\(/.test(html), 'Index.html enthält noch include()');
 });
@@ -519,13 +436,10 @@ test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihe
   assert.deepStrictEqual(a.hits.map((h) => [h.id, h.level, h.score]), b.hits.map((h) => [h.id, h.level, h.score]));
 });
 
-// ---------- Abgleich in den Drive-Speicher (Jira über das Country-Board, Confluence aus dem Export) ----------
+// ---------- Abgleich in den Drive-Speicher (Jira über das Country-Board, Confluence über REST) ----------
 
-const SYNC = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', CONFLUENCE_EXPORT_FOLDER_ID: 'ordner1', JIRA_BOARD_ADFCR: '42249' });
-const EXPORT_HTML = (title, body) => `<html><head><title>ADINT : ${title}</title></head><body><div id="breadcrumbs">Start</div>` +
-  `<div id="main-content" class="wiki-content group"><p>${body}</p></div><div class="pageSection group">Anhänge</div></body></html>`;
-
-/** Welt mit Drive-Speicher: Jira über das Country-Board, Confluence aus dem Export im Drive-Ordner. */
+const SYNC = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', JIRA_BOARD_ADFCR: '42249' });
+/** Welt mit Drive-Speicher: Jira über das Country-Board, Confluence über REST. */
 function syncWorld(extra) {
   const log = [];
   const systems = fakeSystems(log);
@@ -536,12 +450,7 @@ function syncWorld(extra) {
     if (url.indexOf('/rest/agile/1.0/board/42249/issue') >= 0) { log.push({ url, req }); return { code: 200, text: JSON.stringify({ total: board.length, issues: board }) }; }
     return systems(url, req);
   };
-  const drive = Object.assign({ ordner1: [{ name: 'ADINT-export.zip', updated: new Date('2026-11-01T08:00:00Z'), entries: [
-    { name: 'ADINT/index.html', text: '<html><title>Index</title></html>' },
-    { name: 'ADINT/Feiertagslogik_123456.html', text: EXPORT_HTML('Feiertagslogik', 'Feiertage je Land werden im Bestellvorschlag berücksichtigt &amp; gepflegt.') }] },
-  { name: 'Leitfaden.doc', updated: new Date('2026-10-01T08:00:00Z'),
-    text: 'MIME-Version: 1.0\nContent-Transfer-Encoding: quoted-printable\n\n<html><head><title>ADINT : Leitfaden Tickets</title></head><body>Gr=C3=BC=\nnde f=C3=BCr Tickets</body></html>' }],
-  'speicher-ordner-1': [] }, (extra && extra.drive) || {});
+  const drive = Object.assign({ 'speicher-ordner-1': [] }, (extra && extra.drive) || {});
   const rt = createRuntime(Object.assign({ scriptProperties: SYNC, fetch, email: 'chris@firma.de' }, extra || {}, { drive }));
   return Object.assign({ rt, log, board, drive }, storeView(drive));
 }
@@ -568,7 +477,7 @@ function storeView(drive) {
 }
 
 test('Abgleich: fällt Jira aus, läuft Confluence trotzdem; der Stand nennt den Fehler', () => {
-  const drive = { ordner1: [{ name: 'Seite_555.html', updated: new Date('2026-11-01T08:00:00Z'), text: EXPORT_HTML('Seite', 'Inhalt der Seite') }], 'speicher-ordner-1': [] };
+  const drive = { 'speicher-ordner-1': [] };
   const rt = createRuntime({ scriptProperties: SYNC, email: 'chris@firma.de', drive,
     fetch: (url, req) => (url.indexOf('jira.firma.de') >= 0 ? { code: 503, text: '' } : fakeSystems([])(url, req)) });
   const rep = rt.abgleichVoll();
@@ -577,80 +486,7 @@ test('Abgleich: fällt Jira aus, läuft Confluence trotzdem; der Stand nennt den
   assert.strictEqual(meta.state.jira.ok, false);
   assert.ok(/HTTP 503/.test(meta.state.jira.note), meta.state.jira.note);
   assert.strictEqual(meta.state.confluence.ok, true, 'Confluence lief trotzdem');
-  assert.deepStrictEqual(Object.keys(meta.docs.confluence), ['555']);
-});
-
-test('Confluence-Test: probiert Anmeldewege nur mit GET, nennt den passenden und keinen Token', () => {
-  const seen = [];
-  const rt = createRuntime({ scriptProperties: LIVE, fetch: (url, req) => {
-    seen.push([req.method, req.followRedirects, req.headers['clientless-mode'] || '']);
-    if (req.headers['clientless-mode'] === '3') return { code: 200, text: '{"results":[]}' };
-    return { code: 302, text: '', headers: { Location: 'https://wiki.firma.de/my.policy?x=1', Server: 'BigIP' } };
-  } });
-  const lines = rt.testConfluence();
-  assert.ok(seen.every(([m, f]) => m === 'get' && f === false));
-  assert.ok(lines.some((l) => /leitet weiter nach https:\/\/wiki\.firma\.de\/my\.policy, Server BigIP/.test(l)), lines.join('\n'));
-  assert.ok(/CONFLUENCE_CLIENTLESS = 3/.test(lines[lines.length - 1]), lines.join('\n'));
-  assert.ok(!lines.join(' ').includes('pat-c'));
-  const rt2 = createRuntime({ scriptProperties: Object.assign({}, LIVE, { CONFLUENCE_CLIENTLESS: '3' }), fetch: (url, req) => {
-    seen.push(['live', req.headers['clientless-mode']]);
-    return { code: 200, text: JSON.stringify({ results: [{ id: '7', title: 'A', body: { storage: { value: 'x' } }, _links: { webui: '/x/7' } }] }) };
-  } });
-  assert.strictEqual(rt2.buildContainer().confluence.pages().length, 1);
-  assert.deepStrictEqual(seen[seen.length - 1], ['live', '3']);
-});
-
-
-test('Confluence-Knopf (startet)', () => {
-  const vmod = require('vm');
-  const { knopfCode, page } = require('./knopf-page');
-  const calls = [];
-  const all = Array.from({ length: 120 }, (_, i) => ({ id: 1000 + i, title: 'Seite ' + i, body: { storage: { value: '<p>Text ' + i + ' &amp; mehr</p><script>x()</script>' } },
-    _links: { webui: '/pages/viewpage.action?pageId=' + (1000 + i) }, version: { when: '2026-11-01T10:00:00Z' } }));
-  let saved = null, shown = '';
-  const el = () => ({ style: {}, set textContent(v) { shown = v; }, get textContent() { return shown; }, remove() {}, click() { saved = this.download; } });
-  const sandbox = {
-    window: { AJS: { contextPath: () => '/wiki' } }, AJS: { contextPath: () => '/wiki' }, location: { origin: 'https://wiki.firma.de' },
-    prompt: (q, def) => def, setTimeout: () => {}, console,
-    document: { createElement: el, body: { appendChild: () => {} } },
-    URL: { createObjectURL: () => 'blob:x' },
-    Blob: function (parts) { this.text = parts.join(''); sandbox.__blob = this.text; },
-    fetch: async (url, opt) => {
-      calls.push([opt.method, opt.credentials, url]);
-      const u = new URL(url, 'https://wiki.firma.de');
-      const st = +u.searchParams.get('start'), lim = +u.searchParams.get('limit');
-      return { ok: true, status: 200, json: async () => ({ results: all.slice(st, st + lim) }) };
-    },
-  };
-  vmod.createContext(sandbox);
-  pendingAsync.push(vmod.runInContext(knopfCode('ADF').replace(/\}\)\(\);\s*$/, '})()'), sandbox).then(() => {
-    assert.ok(calls.length === 3 && calls.every(([m, c, u]) => m === 'GET' && c === 'same-origin' && u.startsWith('/wiki/rest/api/content?')), JSON.stringify(calls));
-    assert.strictEqual(saved, 'confluence-ADF-' + new Date().toISOString().slice(0, 10) + '.json');
-    const pages = createRuntime({}).confluenceJsonPages_(sandbox.__blob, 'x.json');
-    assert.strictEqual(pages.length, 120);
-    assert.ok(!/<|x\(\)/.test(JSON.parse(sandbox.__blob).pages[0].body), 'nur Text, ohne HTML und Skript');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(pages[0])), { id: '1000', title: 'Seite 0', body: 'Text 0 & mehr', space: 'ADF', url: 'https://wiki.firma.de/wiki/pages/viewpage.action?pageId=1000' });
-    assert.ok(/href="javascript:/.test(page('ADF')) && !/<script/i.test(page('ADF').replace(/&lt;script/g, '')));
-    // Als Lesezeichen steht der Code in einer Zeile: er muss dann noch gültig sein (kein Zeilenkommentar frisst den Rest).
-    const href = /href="(javascript:[^"]+)"/.exec(page('ADF'))[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&quot;/g, '"');
-    const oneLine = decodeURIComponent(href.slice('javascript:'.length));
-    assert.ok(!/\n/.test(oneLine));
-    new vmod.Script(oneLine);
-    assert.ok(/await fetch\(/.test(oneLine) && /a\.click\(\)/.test(oneLine), 'Code vollständig');
-    console.log('ok   Confluence-Knopf: liest im Browser nur mit GET (alle Seiten), Datei wird von der App gelesen');
-  }).catch((err) => { failed += 1; console.log('FAIL Confluence-Knopf\n     ' + (err.stack || err)); }));
-});
-
-test('Ohne Speicher: Confluence kommt aus dem Drive-Ordner (Knopf-Datei, neueste gilt), Wissen findet es', () => {
-  const file = (body, d) => ({ name: 'confluence-ADF-' + d + '.json', updated: new Date(d + 'T10:00:00Z'),
-    text: JSON.stringify({ format: 'confluence-pages', space: 'ADF', pages: [{ id: '9', title: 'Feiertage', body: '<p>' + body + '</p>', url: 'https://wiki.firma.de/x/9' }] }) });
-  const rt = createRuntime({ scriptProperties: Object.assign({}, LIVE, { CONFLUENCE_EXPORT_FOLDER_ID: 'o' }), fetch: fakeSystems([]), email: 'chris@firma.de',
-    drive: { o: [file('alt', '2026-10-01'), file('Feiertage je Land im Bestellvorschlag', '2026-11-03')] } });
-  const pages = rt.buildContainer().confluence.pages();
-  assert.strictEqual(pages.length, 1);
-  assert.strictEqual(pages[0].body, 'Feiertage je Land im Bestellvorschlag');
-  const ans = call(rt, 'POST', '/wissen', { frage: ['Feiertage je Land'] }).ctx.answer;
-  assert.ok(ans.sources.some((x) => x.source === 'confluence' && x.id === '9'), JSON.stringify(ans.sources));
+  assert.deepStrictEqual(Object.keys(meta.docs.confluence), ['7']);
 });
 
 // ---------- Abgleich: Chunking, Hybrid-Suche, Reranker, Streams, Datenanalyse ----------
@@ -934,13 +770,12 @@ test('Neue Chunk-Einstellung: alles wird neu zerlegt; geänderter Text ersetzt s
   assert.deepStrictEqual(seven.map((c) => c.chunk_no).sort((a, b) => a - b), seven.map((_, i) => i), 'alte Chunks ersetzt, keine doppelten');
   assert.strictEqual(w.chunks('jira').length, before - 1 + seven.length);
   // andere Größe → Kennung passt nicht mehr → der nächste Lauf zerlegt alles neu
-  const drive2 = { ordner1: [], 'speicher-ordner-1': w.drive['speicher-ordner-1'] };
+  const drive2 = { 'speicher-ordner-1': w.drive['speicher-ordner-1'] };
   const rt2 = createRuntime({ scriptProperties: Object.assign({}, SYNC, { RERANKER: 'none', CHUNK_CHARS: '600', CHUNK_OVERLAP: '60' }), fetch: (url, req) => { const r = w.rt.UrlFetchApp.fetch(url, req); return { code: r.getResponseCode(), text: r.getContentText() }; }, email: 'chris@firma.de', drive: drive2 });
   rt2.abgleichVoll();
   const jira = w.meta().docs.jira;
   assert.ok(Object.keys(jira).every((k) => /\|v1\|600\|60\|/.test(jira[k].m) && jira[k].h), JSON.stringify(Object.keys(jira).map((k) => jira[k].m)));
   assert.ok(w.chunks('jira').filter((c) => c.doc_id === 'ADFCR-7').length > seven.length, 'kleinere Chunks, also mehr');
-  assert.strictEqual(w.chunks('confluence').length, 0, 'Seiten, die nicht mehr im Ordner sind, verlieren ihre Chunks');
   w.board.splice(2, 1);
   rt2.abgleichVoll();
   assert.ok(!w.chunks('jira').some((c) => c.doc_id === 'ADFCR-9') && !w.meta().docs.jira['ADFCR-9']);
