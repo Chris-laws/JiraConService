@@ -102,9 +102,9 @@ besten Textstellen der Quellen.
 | `SERVICENOW_URL`, `SERVICENOW_TOKEN` | ServiceNow-Table-API für Incidents und Changes |
 | `DOCS_FOLDER_ID` | Optional: Drive-Ordner mit Markdown-Dateien für Anleitungen, Schulungen, Change Log |
 | `USER_ROLES` | Optional: Rollen als JSON, z. B. `{"vorname.nachname@firma.de": "INT"}` |
-| `CACHE_MINUTES` | Wie lange Listen aus Jira, Confluence und ServiceNow gelten (leer: 30 Minuten, mit BigQuery 6 Stunden; sonst 1 bis 360) |
-| `BQ_DATASET` | Optional: eigener BigQuery-Datensatz (z. B. `reqalign`). Schaltet den Abgleich ein, siehe „BigQuery“ |
-| `BQ_PROJECT`, `BQ_LOCATION` | Projekt (leer = `VERTEX_PROJECT_ID`) und Ort (Standard `EU`) des Datensatzes |
+| `CACHE_MINUTES` | Wie lange Listen aus Jira, Confluence und ServiceNow gelten (leer: 30 Minuten; sonst 1 bis 360) |
+| `STORE_FOLDER_ID` | Drive-Ordner für den eigenen Vektorspeicher. Schaltet den Abgleich ein, siehe „Speicher im Drive“. `einrichten` legt den Ordner an |
+| `CONFLUENCE_API_BASE`, `CONFLUENCE_API_KEY_HEADER`, `CONFLUENCE_API_KEY` | Optional: Confluence über ein API-Portal (Adresse bis vor `/content`, Name des Schlüssel-Headers, Schlüssel) |
 | `CONFLUENCE_CLIENTLESS` | Optional: `1` oder `3`, wenn Confluence hinter einem F5-Anmeldegateway steht und `testConfluence` im Editor das empfiehlt |
 | `CONFLUENCE_EXPORT_FOLDER_ID` | Optional: Drive-Ordner mit dem Confluence-Export (ZIP, HTML oder Word) |
 | `CHUNK_CHARS`, `CHUNK_OVERLAP` | Größe eines Chunks in Zeichen und Überlappung (Standard 1200 / 150). Die Seite „Daten“ empfiehlt Werte für die eigenen Daten |
@@ -122,34 +122,30 @@ Eintrag in `STREAMS`.
 2. Ist ein System nicht erreichbar oder fehlt ein PAT, zeigt die jeweilige Seite den Grund im Block an. Die übrigen
    Seiten laufen weiter.
 
-## BigQuery (empfohlen ab mehreren Ländern)
+## Speicher im Drive (eigener Vektorspeicher)
 
-Ohne BigQuery fragt jede Seite Jira direkt (mit Cache). Mit `BQ_DATASET` gleicht ein Zeitauslöser alle 15 Minuten
-ab und die Seiten lesen nur noch aus BigQuery:
+Mit `STORE_FOLDER_ID` gleicht ein Zeitauslöser alle 15 Minuten ab, und die Suche liest nur noch aus dem eigenen
+Speicher: JSON-Dateien `reqalign-*.json` in diesem Drive-Ordner (`Store.gs`, `Sync.gs`).
 
 - **Jira:** Teilabgleich (nur seit dem letzten Lauf geänderte Tickets), einmal am Tag Vollabgleich, der auch
   gelöschte oder verschobene Tickets entfernt. Jira wird dabei nur gelesen (GET).
-- **Confluence:** Confluence ist von Google aus oft nicht erreichbar (Anmeldeseite vor der API). Deshalb liest der
-  Abgleich einen Export aus einem Drive-Ordner: Bereich exportieren als HTML (ZIP, braucht Bereichs-Admin) oder
-  einzelne Seiten als Word (`.doc`) oder HTML. Neuer Export in den Ordner = beim nächsten Lauf drin; Seiten, die
-  im Ordner fehlen, fliegen raus. Ohne Admin-Rechte: der **Confluence-Knopf** (`node apps-script/dev/knopf-page.js
-  --space ADF`) liest den Bereich im Browser mit der eigenen Anmeldung (nur GET) und speichert eine `.json`-Datei für
-  den Ordner. Der Ordner funktioniert auch ohne BigQuery.
-- **Vektoren:** Für neue oder geänderte Texte rechnet Vertex beim Abgleich die Embeddings, BigQuery speichert sie.
-  Eine Suche bettet nur noch die Anfrage ein, die Ähnlichkeit rechnet BigQuery (`ML.DISTANCE`).
-- **Sicherheit:** Einzige zusätzliche POST-Adresse ist der Abfrage-Endpunkt von BigQuery. Jede Anweisung muss im
-  eigenen Datensatz bleiben (kein DROP, TRUNCATE, ALTER, GRANT, eine Anweisung je Aufruf); Daten gehen nur als
-  Parameter in die Abfrage.
+- **Confluence:** über das API-Portal (`CONFLUENCE_API_BASE`, nur GET; Teilabgleich per CQL) oder, wo Confluence
+  von Google aus nicht erreichbar ist, aus einem Export im Drive-Ordner `CONFLUENCE_EXPORT_FOLDER_ID` (HTML-ZIP,
+  Word, HTML oder die `.json` des **Confluence-Knopfs**, `node apps-script/dev/knopf-page.js --space ADF`).
+- **Vektoren:** Für neue oder geänderte Texte rechnet Vertex beim Abgleich die Embeddings (256 Werte, 8 Bit).
+  Eine Suche bettet nur noch die Anfrage ein.
+- **Aufbau in Etappen:** Ein Lauf bettet höchstens 2.500 Abschnitte ein. Wartet danach noch Text, startet eine
+  Minute später der nächste Lauf von selbst (`abgleichWeiter`), bis alles fertig ist. Nach jeder Quelle wird
+  gespeichert, ein Abbruch kostet also nur den laufenden Teil. Die Seite „Daten“ zeigt „x von y fertig“.
+- **Dateigrößen:** Drive erlaubt 10 MB je Datei. Jeder Teil des Speichers (Abschnitte, Warteliste, Verzeichnis)
+  bekommt deshalb Folgedateien (`…-1.json`, `…-2.json`), sobald er zu groß wird; gezählt wird in Bytes.
+- **Sicherheit:** Geschrieben wird nur in die eigenen Dateien im Ordner (Speicher-Sperre `assertStoreFile_`).
 
-Einrichten:
+Einrichten: im Editor `einrichten` ausführen (legt Ordner und feste Werte an, fragt nur nach den geheimen Werten)
+und danach noch einmal. Stand des Abgleichs: Seite „Daten“. Sofort neu abgleichen: `abgleichVoll` im Editor.
 
-1. In Google Cloud (Projekt wie `VERTEX_PROJECT_ID`) braucht die bereitstellende Person die Rollen
-   **BigQuery-Nutzer** (Jobs ausführen, Datensatz anlegen) und **BigQuery-Dateneditor**. Darf sie keine Datensätze
-   anlegen, legt jemand den Datensatz einmal in der Konsole an (Ort `EU`).
-2. Skripteigenschaften: `BQ_DATASET` (z. B. `reqalign`), optional `CONFLUENCE_EXPORT_FOLDER_ID`.
-3. Im Editor einmal `abgleichEinrichten` ausführen und die neue Berechtigung (Zeitauslöser) erlauben. Das legt die
-   Tabellen an, gleicht einmal komplett ab und richtet den Auslöser ein. Danach neue Bereitstellung.
-4. Stand des Abgleichs: Admin-Seite. Sofort neu abgleichen: `abgleichVoll` im Editor.
+Grenze: Die Suche lädt den ganzen Speicher in den Arbeitsspeicher des Skripts. Das trägt einige zehntausend
+Abschnitte; für deutlich mehr braucht es eine Vektor-Datenbank.
 
 „Meine Tickets“ fragt weiter direkt in Jira (immer aktuell, kleine Abfrage je Person).
 
@@ -161,18 +157,19 @@ Epic der Wunsch gehört (abgeleitet aus den ähnlichsten vorhandenen Tickets), u
 der Vorgabemaske, formuliert nach dem Vorbild ähnlicher Tickets. **Daten** wertet die eigenen Daten aus und empfiehlt
 die Chunk-Größe.
 
-So läuft die Suche (`Rag.gs`):
+So läuft die Suche (`Rag.gs` setzt die Bausteine zusammen: `Chunking.gs`, `Embedding.gs`, `Retrieval.gs`,
+`Reranker.gs`, `Llm.gs`; Datenanalyse in `Eda.gs`, Bewertung in `Eval.gs`):
 
 1. **Chunking:** Texte werden an Überschriften getrennt (Jira `h1.` bis `h6.`, Confluence-Überschriften), kleine
    Abschnitte zusammengelegt, lange an Absätzen und Sätzen geteilt, mit Überlappung. Jeder Chunk trägt Titel und
    Überschrift im Text.
 2. **Hybrid-Suche:** Stichwörter (BM25 über Wortstämme) und Bedeutung (Vektoren von Vertex), zusammengeführt mit
-   Reciprocal Rank Fusion. Mit BigQuery ist das eine Abfrage über die Tabelle `chunks`.
+   Reciprocal Rank Fusion.
 3. **Reranker:** Vertex Ranking API ordnet die besten 40 Abschnitte neu. Ist sie nicht erreichbar, springt Gemini
    ein, sonst bleibt die Reihenfolge der Suche. Im Cloud-Projekt nötig: Discovery Engine API aktiviert, Rolle
    „Discovery Engine Viewer“.
-4. **Einstufung:** Duplikat, sehr ähnlich, verwandt (Schwellen in `SETTINGS.thresholds`). Fällt Vertex aus, sucht
-   die App nur über Stichwörter und nennt dann nichts „Duplikat“.
+4. **Einstufung:** Duplikat, sehr ähnlich, verwandt (Schwellen in `SETTINGS.thresholds`). Fällt Vertex aus, rechnet
+   die App die Ähnlichkeit ohne Netz weiter und sagt das oben auf der Seite.
 
 Im Editor: `datenanalyse()` schreibt die Auswertung ins Protokoll, `sucheTesten()` macht eine Probesuche und zeigt,
 ob Stichwörter, Vektoren und Reranker arbeiten. Nach einer neuen Chunk-Größe `abgleichVoll()` ausführen; große
@@ -204,8 +201,7 @@ Diese Fassung schreibt nirgends hin. Abgesichert in mehreren Schichten:
 1. **Sperre im Code** (`assertReadOnly_` in `Adapters.gs`): Jeder HTTP-Aufruf der App läuft hindurch. An Jira,
    Confluence, ServiceNow und jede andere Adresse geht nur `GET`. Einzige Ausnahme ist Vertex AI
    (`*aiplatform.googleapis.com`), das Anfragen per `POST` erwartet, dazu der Reranker von Vertex (genau die
-   Methode `rank` der Ranking API, sie bewertet Texte und ändert nichts) und der Abfrage-Endpunkt von BigQuery für den
-   eigenen Datensatz. Keine Skripteigenschaft kann das lockern.
+   Methode `rank` der Ranking API, sie bewertet Texte und ändert nichts). Keine Skripteigenschaft kann das lockern.
 2. **Kein Code zum Anlegen:** Der frühere Jira-Writer ist entfernt; „Einreichen“ bleibt gesperrt, das Ticket wird
    als Text kopiert und von Hand in Jira eingefügt.
 3. **Berechtigungen:** Drive lesen; schreiben nur die eigenen Speicherdateien `reqalign-*.json` im Ordner `STORE_FOLDER_ID` (Speicher-Sperre in `Store.gs`, Guard-Check). Keine Gmail-, Kalender- oder Tabellen-Rechte.

@@ -87,7 +87,7 @@ function createRuntime(options) {
       deleteTrigger: (t) => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); },
       newTrigger: (fn) => {
         const t = { fn, minutes: null, getHandlerFunction: () => fn };
-        const b = { timeBased: () => b, everyMinutes: (m) => { t.minutes = m; return b; }, create: () => { triggers.push(t); return t; } };
+        const b = { timeBased: () => b, everyMinutes: (m) => { t.minutes = m; return b; }, after: (ms) => { t.after = ms; return b; }, create: () => { triggers.push(t); return t; } };
         return b;
       },
     },
@@ -141,12 +141,13 @@ function createRuntime(options) {
         const mkFile = (f) => {
           const blobOf = () => { const b = fakeBlob(f.name, f.text || ''); b._entries = f.entries; return b; };
           return { getName: () => f.name, getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
-            getId: () => 'id-' + f.name, setContent: (text) => { if (text.length > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
+            getId: () => 'id-' + f.name, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
         };
         return { getFilesByName: (name) => {
           const list = options.drive[id].filter((f) => f.name === name).map(mkFile);
           return { hasNext: () => list.length > 0, next: () => list.shift() };
         }, createFile: (name, text, mime) => {
+          if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß');
           const f = { name, text, mime, updated: new Date(), writes: 1 };
           options.drive[id].push(f);
           return mkFile(f);
@@ -156,7 +157,7 @@ function createRuntime(options) {
             const f = list.shift();
             const blob = fakeBlob(f.name, f.text || '');
             blob._entries = f.entries;
-            return { getName: () => f.name, getLastUpdated: () => f.updated || new Date(0), getBlob: () => blob };
+            return Object.assign(mkFile(f), { getBlob: () => blob });
           } };
         } };
       },

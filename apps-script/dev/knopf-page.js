@@ -50,7 +50,7 @@ Er liest nur, er ändert in Confluence nichts. Die Datei legst du in den Drive-O
 <textarea readonly>${esc(code)}</textarea>
 
 <h2>Wie oft?</h2>
-<p>Wann immer sich in Confluence Wichtiges geändert hat, z. B. einmal pro Woche. Die App übernimmt die neue Datei beim nächsten Abgleich (mit BigQuery: innerhalb von 15 Minuten; ohne: nach Ablauf des Caches).</p>
+<p>Wann immer sich in Confluence Wichtiges geändert hat, z. B. einmal pro Woche. Die App übernimmt die neue Datei beim nächsten Abgleich (innerhalb von 15 Minuten).</p>
 </body></html>
 `;
 }

@@ -454,233 +454,80 @@ test('Gebündelte Fassung (bundle/) ist aktuell und rechnet gleich', () => {
 });
 
 
-// ---------- BigQuery (Nachbildung: erkennt jede Anweisung an ihrem „-- op:“-Etikett) ----------
+test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihenfolge der Dateien)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = path.join(__dirname, '..', 'src');
+  const names = fs.readdirSync(src).filter((f) => f.endsWith('.gs')).sort();
+  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
+  assert.ok(!names.includes('BigQuery.gs') && !names.includes('Vertex.gs'));
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: names.slice().reverse().map((f) => path.join(src, f)) });
+  const a = call(rt, 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
+  const b = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
+  assert.ok(a.hits.length >= 1);
+  assert.deepStrictEqual(a.hits.map((h) => [h.id, h.level, h.score]), b.hits.map((h) => [h.id, h.level, h.score]));
+});
 
-function fakeBigQuery(db, calls) {
-  db.chunks = db.chunks || [];
-  const T = (d) => (d ? String(new Date(d).getTime() / 1000) : null);
-  const out = (fields, rows) => ({ code: 200, text: JSON.stringify({ jobComplete: true,
-    schema: { fields: fields.map(([name, type, mode]) => ({ name, type, mode: mode || 'NULLABLE' })) },
-    rows: rows.map((r) => ({ f: fields.map(([n, type, mode]) => ({ v: mode === 'REPEATED' ? (r[n] || []).map((x) => ({ v: String(x) }))
-      : r[n] === null || r[n] === undefined ? null : type === 'TIMESTAMP' ? T(r[n]) : String(r[n]) })) })) }) });
-  const ISSUE = [['key', 'STRING'], ['summary', 'STRING'], ['description', 'STRING'], ['status', 'STRING'], ['reporter', 'STRING'],
-    ['updated', 'TIMESTAMP'], ['url', 'STRING'], ['stream', 'STRING'], ['epic', 'STRING'], ['issue_type', 'STRING'],
-    ['created', 'TIMESTAMP'], ['resolved', 'TIMESTAMP'], ['board_scope', 'STRING']];
-  const quant = (values, n) => { const v = values.slice().sort((x, y) => x - y); return Array.from({ length: n + 1 }, (_, i) => (v.length ? v[Math.min(v.length - 1, Math.floor((i / n) * v.length))] : 0)); };
-  return (url, req) => {
-    const body = JSON.parse(req.payload);
-    const p = {};
-    (body.queryParameters || []).forEach((q) => {
-      p[q.name] = q.parameterType.type === 'ARRAY' ? q.parameterValue.arrayValues.map((x) => +x.value) : q.parameterValue.value === undefined ? null : q.parameterValue.value;
-    });
-    const op = /-- op: ([\w-]+)/.exec(body.query)[1];
-    calls.push({ op, sql: body.query, params: p, url, headers: req.headers });
-    const table = /-(issues|pages)$/.exec(op);
-    const keyCol = table && table[1] === 'issues' ? 'key' : 'id';
-    const rows = table ? db[table[1]] : null;
-    const titleOf = (r) => (table[1] === 'issues' ? r.summary : r.title) || '';
-    const bodyOf = (r) => (table[1] === 'issues' ? r.description : r.body) || '';
-    if (op === 'schema') return out([], []);
-    if (op === 'state-read') return out([['source', 'STRING'], ['mark', 'TIMESTAMP'], ['last_run', 'TIMESTAMP'], ['last_full', 'TIMESTAMP'],
-      ['ok', 'BOOL'], ['note', 'STRING'], ['row_count', 'INT64']], Object.values(db.state));
-    if (op === 'state-write') { db.state[p.source] = { source: p.source, mark: p.mark, last_run: p.last_run, last_full: p.last_full, ok: p.ok === 'true', note: p.note, row_count: +p.rows }; return out([], []); }
-    if (op.startsWith('existing-')) {
-      const keys = JSON.parse(p.keys);
-      return out([['k', 'STRING'], ['text_hash', 'STRING'], ['emb_model', 'STRING']],
-        rows.filter((r) => keys.includes(r[keyCol])).map((r) => ({ k: r[keyCol], text_hash: r.text_hash, emb_model: r.emb_model })));
-    }
-    if (op.startsWith('merge-')) {
-      JSON.parse(p.rows).forEach((r) => {
-        const old = rows.find((x) => x[keyCol] === r[keyCol]);
-        const row = Object.assign({}, r, { synced_at: p.run, emb_model: r.emb_model === null ? (old ? old.emb_model : null) : r.emb_model });
-        if (old) Object.assign(old, row); else rows.push(row);
-      });
-      return out([], []);
-    }
-    if (op.startsWith('prune-')) { const keep = JSON.parse(p.keys); db[table[1]] = rows.filter((r) => keep.includes(r[keyCol])); return out([], []); }
-    if (op === 'chunks-delete') { const ids = JSON.parse(p.ids); db.chunks = db.chunks.filter((c) => !(c.source === p.source && ids.includes(c.doc_id))); return out([], []); }
-    if (op === 'chunks-insert') { JSON.parse(p.rows).forEach((r) => db.chunks.push(Object.assign({}, r, { synced_at: p.run }))); return out([], []); }
-    if (op === 'chunks-prune') { const keep = JSON.parse(p.keys); db.chunks = db.chunks.filter((c) => c.source !== p.source || keep.includes(c.doc_id)); return out([], []); }
-    if (op.startsWith('backfill-')) {
-      return out([['k', 'STRING'], ['title', 'STRING'], ['body', 'STRING']], rows.filter((r) => !r.text_hash || r.emb_model !== p.marker).slice(0, +p.n)
-        .map((r) => ({ k: r[keyCol], title: titleOf(r), body: bodyOf(r) })));
-    }
-    if (op.startsWith('mark-')) {
-      JSON.parse(p.rows).forEach((x) => { const r = rows.find((y) => y[keyCol] === x.k); if (r) Object.assign(r, { emb_model: p.marker, text_hash: x.text_hash }); });
-      return out([], []);
-    }
-    if (op === 'search-issues') return out(ISSUE, db.issues.filter((r) => r.in_search));
-    if (op === 'dashboard-issues') return out(ISSUE, db.issues.filter((r) => r.in_country || r.in_search)
-      .map((r) => Object.assign({}, r, { stream: r.in_country ? null : r.stream, board_scope: r.in_country ? 'adfcr' : r.board_scope || r.stream })));
-    if (op === 'pages') return out([['id', 'STRING'], ['title', 'STRING'], ['body', 'STRING'], ['space', 'STRING'], ['url', 'STRING']], db.pages);
-    if (op === 'docs-by-id') {
-      const keys = JSON.parse(p.keys);
-      return out([['id', 'STRING'], ['title', 'STRING'], ['body', 'STRING']], db.issues.filter((r) => keys.includes(r.key)).map((r) => ({ id: r.key, title: r.summary, body: r.description })));
-    }
-    if (op === 'hybrid-search') {
-      // Rechnet wie die Abfrage: BM25 über die Wortstämme, Kosinus über die Vektoren, je Weg die besten @pool, RRF.
-      const sources = JSON.parse(p.sources), terms = p.terms ? JSON.parse(p.terms) : [];
-      const pool = db.chunks.filter((c) => sources.includes(c.source));
-      const tfs = pool.map((c) => { const tf = {}; c.terms.forEach((x) => { if (terms.includes(x)) tf[x] = (tf[x] || 0) + 1; }); return tf; });
-      const df = {}; tfs.forEach((tf) => Object.keys(tf).forEach((x) => { df[x] = (df[x] || 0) + 1; }));
-      const avgdl = pool.reduce((s, c) => s + c.n_terms, 0) / (pool.length || 1) || 1;
-      const rank = (list) => list.sort((x, y) => y.score - x.score || (x.c.chunk_id < y.c.chunk_id ? -1 : 1)).slice(0, +p.pool).map((x, i) => Object.assign(x, { r: i + 1 }));
-      const lex = /lexr AS/.test(body.query) ? rank(pool.map((c, i) => ({ c, cov: Object.keys(tfs[i]).length / +p.nq,
-        score: Object.keys(tfs[i]).reduce((s, x) => s + Math.log(1 + (pool.length - df[x] + 0.5) / (df[x] + 0.5)) * tfs[i][x] * 2.2 / (tfs[i][x] + 1.2 * (0.25 + 0.75 * c.n_terms / avgdl)), 0) }))
-        .filter((x) => x.cov > 0)) : [];
-      const dotp = (x, y) => x.reduce((s, v, i) => s + v * y[i], 0);
-      const vec = /vecr AS/.test(body.query) ? rank(pool.filter((c) => c.emb_model === p.model && c.embedding.length === +p.dim).map((c) => ({ c, score: dotp(c.embedding, p.q) }))) : [];
-      const fused = new Map();
-      lex.forEach((x) => fused.set(x.c.chunk_id, { c: x.c, rrf: 1 / (+p.rrf + x.r), lex: x.score, cov: x.cov, vec: null }));
-      vec.forEach((x) => { const f = fused.get(x.c.chunk_id) || { c: x.c, rrf: 0, lex: null, cov: 0, vec: null }; f.rrf += 1 / (+p.rrf + x.r); f.vec = x.score; fused.set(x.c.chunk_id, f); });
-      const res = [...fused.values()].sort((x, y) => y.rrf - x.rrf || (x.c.chunk_id < y.c.chunk_id ? -1 : 1)).slice(0, +p.k).map((f) => {
-        const i = f.c.source === 'jira' ? db.issues.find((r) => r.key === f.c.doc_id) : null;
-        const pg = f.c.source === 'confluence' ? db.pages.find((r) => r.id === f.c.doc_id) : null;
-        return { chunk_id: f.c.chunk_id, source: f.c.source, doc_id: f.c.doc_id, chunk_no: f.c.chunk_no, heading: f.c.heading, text: f.c.text, rrf: f.rrf, lex: f.lex,
-          cov: f.cov, vec: f.vec, title: i ? i.summary : pg ? pg.title : null, url: i ? i.url : pg ? pg.url : null, status: i ? i.status : null,
-          stream: i ? i.stream : null, epic: i ? i.epic : null, space: pg ? pg.space : null, updated: i ? i.updated : null };
-      });
-      return out([['chunk_id', 'STRING'], ['source', 'STRING'], ['doc_id', 'STRING'], ['chunk_no', 'INT64'], ['heading', 'STRING'], ['text', 'STRING'],
-        ['rrf', 'FLOAT64'], ['lex', 'FLOAT64'], ['cov', 'FLOAT64'], ['vec', 'FLOAT64'], ['title', 'STRING'], ['url', 'STRING'], ['status', 'STRING'],
-        ['stream', 'STRING'], ['epic', 'STRING'], ['space', 'STRING'], ['updated', 'TIMESTAMP']], res);
-    }
-    if (op === 'eda-issues' || op === 'eda-pages') {
-      const seen = new Set(rows.map((r) => titleOf(r).trim().toLowerCase()));
-      return out([['docs', 'INT64'], ['empty', 'INT64'], ['dup_titles', 'INT64'], ['q', 'INT64', 'REPEATED']],
-        [{ docs: rows.length, empty: rows.filter((r) => !bodyOf(r).trim()).length, dup_titles: rows.length - seen.size, q: quant(rows.map((r) => bodyOf(r).length), 100) }]);
-    }
-    if (op.startsWith('eda-sample-')) return out([['title', 'STRING'], ['body', 'STRING']], rows.slice(0, +p.n).map((r) => ({ title: titleOf(r), body: bodyOf(r).slice(0, +p.cap) })));
-    if (op === 'eda-groups') {
-      const res = [];
-      const tally = (kind, list, key) => { const m = {}; list.forEach((r) => { const k = r[key] || '(ohne)'; m[k] = (m[k] || 0) + 1; }); Object.keys(m).forEach((k) => res.push({ kind, name: k, n: m[k] })); };
-      tally('stream', db.issues, 'stream'); tally('status', db.issues, 'status'); tally('space', db.pages, 'space');
-      return out([['kind', 'STRING'], ['name', 'STRING'], ['n', 'INT64']], res);
-    }
-    if (op === 'eda-chunks') {
-      return out([['source', 'STRING'], ['chunks', 'INT64'], ['docs', 'INT64'], ['embedded', 'INT64'], ['q', 'INT64', 'REPEATED']], ['jira', 'confluence'].map((s) => {
-        const mine = db.chunks.filter((c) => c.source === s);
-        return { source: s, chunks: mine.length, docs: new Set(mine.map((c) => c.doc_id)).size, embedded: mine.filter((c) => c.embedding.length).length, q: quant(mine.map((c) => c.text.length), 4) };
-      }).filter((r) => r.chunks));
-    }
-    throw new Error('Unbekannte BigQuery-Anweisung: ' + op);
-  };
-}
+// ---------- Abgleich in den Drive-Speicher (Jira über das Country-Board, Confluence aus dem Export) ----------
 
-const BQ = Object.assign({}, LIVE, { BQ_DATASET: 'reqalign', CONFLUENCE_EXPORT_FOLDER_ID: 'ordner1', JIRA_BOARD_ADFCR: '42249' });
+const SYNC = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', CONFLUENCE_EXPORT_FOLDER_ID: 'ordner1', JIRA_BOARD_ADFCR: '42249' });
 const EXPORT_HTML = (title, body) => `<html><head><title>ADINT : ${title}</title></head><body><div id="breadcrumbs">Start</div>` +
   `<div id="main-content" class="wiki-content group"><p>${body}</p></div><div class="pageSection group">Anhänge</div></body></html>`;
 
-function bqWorld(extra) {
-  const db = { issues: [], pages: [], chunks: [], state: {} };
-  const log = [], calls = [];
+/** Welt mit Drive-Speicher: Jira über das Country-Board, Confluence aus dem Export im Drive-Ordner. */
+function syncWorld(extra) {
+  const log = [];
   const systems = fakeSystems(log);
-  const bq = fakeBigQuery(db, calls);
   const board = [{ key: 'ADFCR-7', fields: { summary: 'Feiertage im Bestellvorschlag', description: 'Land AT braucht Feiertage',
     status: { name: 'NEW REQUIREMENT' }, reporter: { emailAddress: 'chris@firma.de' }, updated: '2026-11-02T09:00:00.000+0100',
     created: '2026-11-01T09:00:00.000+0100', resolutiondate: null, components: [], issuetype: { name: 'Story' } } }];
   const fetch = (url, req) => {
-    if (url.startsWith('https://bigquery.googleapis.com/')) return bq(url, req);
     if (url.indexOf('/rest/agile/1.0/board/42249/issue') >= 0) { log.push({ url, req }); return { code: 200, text: JSON.stringify({ total: board.length, issues: board }) }; }
     return systems(url, req);
   };
-  const drive = { ordner1: [{ name: 'ADINT-export.zip', updated: new Date('2026-11-01T08:00:00Z'), entries: [
+  const drive = Object.assign({ ordner1: [{ name: 'ADINT-export.zip', updated: new Date('2026-11-01T08:00:00Z'), entries: [
     { name: 'ADINT/index.html', text: '<html><title>Index</title></html>' },
     { name: 'ADINT/Feiertagslogik_123456.html', text: EXPORT_HTML('Feiertagslogik', 'Feiertage je Land werden im Bestellvorschlag berücksichtigt &amp; gepflegt.') }] },
   { name: 'Leitfaden.doc', updated: new Date('2026-10-01T08:00:00Z'),
-    text: 'MIME-Version: 1.0\nContent-Transfer-Encoding: quoted-printable\n\n<html><head><title>ADINT : Leitfaden Tickets</title></head><body>Gr=C3=BC=\nnde f=C3=BCr Tickets</body></html>' }] };
-  const rt = createRuntime(Object.assign({ scriptProperties: BQ, fetch, email: 'chris@firma.de', drive }, extra || {}));
-  return { rt, db, log, calls, board };
+    text: 'MIME-Version: 1.0\nContent-Transfer-Encoding: quoted-printable\n\n<html><head><title>ADINT : Leitfaden Tickets</title></head><body>Gr=C3=BC=\nnde f=C3=BCr Tickets</body></html>' }],
+  'speicher-ordner-1': [] }, (extra && extra.drive) || {});
+  const rt = createRuntime(Object.assign({ scriptProperties: SYNC, fetch, email: 'chris@firma.de' }, extra || {}, { drive }));
+  return Object.assign({ rt, log, board, drive }, storeView(drive));
+}
+/** Blick in den Speicher-Ordner: Verzeichnis und Abschnitte als flache Liste. */
+/** Stand und Verzeichnis des Speichers wie die App sie sieht: reqalign-store.json plus reqalign-docs-<quelle>*.json. */
+function storeMeta(files) {
+  const head = JSON.parse(files.find((f) => f.name === 'reqalign-store.json').text);
+  const docs = { jira: {}, confluence: {} };
+  files.filter((f) => /^reqalign-docs-/.test(f.name)).forEach((f) => Object.assign(docs[/docs-(\w+?)(-\d+)?\.json$/.exec(f.name)[1]], JSON.parse(f.text).docs));
+  return Object.assign({}, head, { docs });
+}
+function storeView(drive) {
+  const files = () => drive['speicher-ordner-1'];
+  const meta = () => storeMeta(files());
+  const chunks = (source) => {
+    const out = [];
+    files().filter((f) => f.name.startsWith('reqalign-chunks-' + (source || ''))).forEach((f) => {
+      const src = /chunks-(\w+)-/.exec(f.name)[1], docs = JSON.parse(f.text).docs;
+      Object.keys(docs).forEach((id) => docs[id].forEach((row) => out.push({ source: src, doc_id: id, chunk_no: row[0], heading: row[1], text: row[2], vec: row[3] })));
+    });
+    return out;
+  };
+  return { meta, chunks };
 }
 
-test('BigQuery-Abgleich: Jira und Confluence-Export landen mit Vektoren im eigenen Datensatz, Auslöser alle 15 Minuten', () => {
-  const { rt, db, log, calls } = bqWorld();
-  const report = rt.abgleichEinrichten();
-  assert.ok(report.ok, JSON.stringify(report));
-  assert.deepStrictEqual(rt.__triggers.map((t) => [t.fn, t.minutes]), [['abgleich', 15]]);
-  assert.deepStrictEqual(db.issues.map((i) => [i.key, i.in_search, i.in_country]).sort(), [['ADF-1', true, false], ['ADFCR-7', false, true]]);
-  const MARK = 'text-multilingual-embedding-002|v1|1200|150';
-  assert.ok(db.issues.every((i) => i.text_hash && i.emb_model === MARK), JSON.stringify(db.issues.map((i) => [i.text_hash, i.emb_model])));
-  assert.deepStrictEqual(db.chunks.map((c) => c.chunk_id).sort(), ['confluence:123456#0', 'confluence:Leitfaden#0', 'jira:ADF-1#0', 'jira:ADFCR-7#0']);
-  assert.ok(db.chunks.every((c) => c.embedding.length === 8 && c.emb_model === 'text-multilingual-embedding-002' && c.terms.length === c.n_terms && c.n_terms > 0));
-  assert.ok(db.chunks.find((c) => c.doc_id === 'ADFCR-7').terms.includes('feiertag'), 'Wortstämme aus Titel und Text');
-  assert.deepStrictEqual(db.pages.map((p) => [p.id, p.title, p.space]).sort(), [['123456', 'Feiertagslogik', 'ADINT'], ['Leitfaden', 'Leitfaden Tickets', 'ADINT']]);
-  assert.strictEqual(db.pages.find((p) => p.id === '123456').body, 'Feiertage je Land werden im Bestellvorschlag berücksichtigt & gepflegt.');
-  assert.strictEqual(db.pages.find((p) => p.id === '123456').url, 'https://wiki.firma.de/pages/viewpage.action?pageId=123456');
-  assert.strictEqual(db.pages.find((p) => p.id === 'Leitfaden').body, 'Gründe für Tickets');
-  assert.strictEqual(db.state.jira.ok, true);
-  assert.ok(/Vollabgleich: 2 Tickets/.test(db.state.jira.note), db.state.jira.note);
-  // Jira nur GET, BigQuery nur über den Abfrage-Endpunkt mit Google-Token und Projekt
-  assert.ok(log.filter((l) => /jira\.firma\.de/.test(l.url)).every((l) => l.req.method === 'get'));
-  assert.ok(calls.every((c) => c.url === 'https://bigquery.googleapis.com/bigquery/v2/projects/mein-projekt-123/queries' && c.headers.Authorization === 'Bearer test-token'));
-  assert.ok(calls.every((c) => !/ADFCR-7|Feiertag/.test(c.sql)), 'Daten nur als Parameter, nie im SQL-Text');
-});
-
-test('BigQuery-Abgleich: Teilabgleich fragt nur Änderungen ab und bettet nur geänderte Texte neu ein', () => {
-  const { rt, db, log, calls, board } = bqWorld();
-  rt.abgleichEinrichten();
-  const predicts = () => log.filter((l) => /:predict$/.test(l.url)).reduce((n, l) => n + JSON.parse(l.req.payload).instances.length, 0);
-  const before = predicts();
-  log.length = 0;
-  board[0].fields.description = 'Land AT und CH brauchen Feiertage';
-  rt.abgleich();
-  const jql = log.filter((l) => /jira\.firma\.de/.test(l.url)).map((l) => decodeURIComponent(l.url.split('jql=')[1] || '').split('&')[0]);
-  assert.ok(jql.length && jql.every((q) => /updated >= -1\dm/.test(q.replace(/\+/g, ' '))), jql.join(' | '));
-  assert.ok(jql.some((q) => /^\(project = ADF\) AND updated >= -\d+m ORDER BY updated DESC$/.test(q.replace(/\+/g, ' '))), jql.join(' | '));
-  assert.strictEqual(predicts(), 1, 'nur das geänderte Ticket (Confluence-Ordner unverändert)');
-  assert.ok(before >= 4);
-  assert.strictEqual(db.issues.find((i) => i.key === 'ADFCR-7').description, 'Land AT und CH brauchen Feiertage');
-  assert.ok(/Teilabgleich/.test(db.state.jira.note));
-  assert.ok(!calls.slice(-6).some((c) => c.op === 'prune-issues'), 'Teilabgleich löscht nichts');
-});
-
-test('BigQuery-Modus: Seiten lesen aus BigQuery, Suche rechnet dort (nur die Anfrage geht an Vertex)', () => {
-  const { rt, log, calls } = bqWorld();
-  rt.abgleichEinrichten();
-  rt.__cache.advance(99999);
-  log.length = 0; calls.length = 0;
-  const dash = call(rt, 'GET', '/').ctx;
-  assert.strictEqual(dash.issues_error, null);
-  assert.ok(!log.some((l) => /rest\/agile|rest\/api\/2\/search\?jql=project/.test(l.url)), 'Übersicht ohne Jira-Abfrage der Boards');
-  const ans = call(rt, 'POST', '/wissen', { frage: ['Feiertage im Bestellvorschlag'] }).ctx.answer;
-  assert.ok(ans.sources.length, JSON.stringify(ans));
-  assert.ok(ans.sources.some((s) => s.source === 'confluence' && s.id === '123456'), JSON.stringify(ans.sources.map((s) => s.id)));
-  const embeds = log.filter((l) => /:predict$/.test(l.url)).map((l) => JSON.parse(l.req.payload).instances.length);
-  assert.deepStrictEqual(embeds, [1, 1], 'Verbindungstest und die Frage, sonst nichts');
-  assert.ok(calls.some((c) => c.op === 'hybrid-search'));
-  const admin = call(rt, 'GET', '/admin').ctx;
-  assert.ok(admin.checks.some((c) => c[0] === 'Abgleich Jira' && c[1] === true), JSON.stringify(admin.checks));
-});
-
-test('BigQuery-Sperre: nur eigener Datensatz, kein DROP/TRUNCATE/ALTER, eine Anweisung, nichts geht raus', () => {
-  const { rt, calls } = bqWorld();
-  const bq = new rt.BigQueryClient(rt.loadSettings());
-  const bad = ['DROP TABLE `mein-projekt-123.reqalign.issues`', 'TRUNCATE TABLE `mein-projekt-123.reqalign.issues`',
-    'DELETE FROM `anderes-projekt.daten.kunden` WHERE true', 'SELECT * FROM `mein-projekt-123.anderer.issues`',
-    'DELETE FROM `mein-projekt-123.reqalign.issues` WHERE true; DROP TABLE `mein-projekt-123.reqalign.pages`',
-    'CREATE OR REPLACE TABLE `mein-projekt-123.reqalign.x` AS SELECT 1', 'ALTER TABLE `mein-projekt-123.reqalign.issues` ADD COLUMN x STRING',
-    'GRANT `roles/bigquery.dataViewer` ON TABLE `mein-projekt-123.reqalign.issues` TO "user:x@y.de"', 'UPDATE issues SET key = 1',
-    'DELETE FROM issues WHERE true'];
-  bad.forEach((sql) => assert.throws(() => bq.query(sql), (e) => e instanceof rt.WriteDisabled && /BigQuery-Sperre/.test(e.message), sql));
-  assert.strictEqual(calls.length, 0);
-  assert.throws(() => rt.requestJson('POST', 'https://bigquery.googleapis.com/bigquery/v2/projects/p/datasets', { json: {} }), rt.WriteDisabled);
-  assert.throws(() => rt.requestJson('POST', 'https://bigquery.googleapis.com/bigquery/v2/projects/p/queries/x', { json: {} }), rt.WriteDisabled);
-  assert.throws(() => rt.loadSettings() && new rt.BigQueryClient(Object.assign(rt.loadSettings(), { bqDataset: 'a.b' })), /BQ_DATASET/);
-});
-
-test('BigQuery-Abgleich: fällt Jira aus, läuft Confluence trotzdem; der Stand nennt den Fehler', () => {
-  const db = { issues: [], pages: [], chunks: [], state: {} };
-  const drive = { ordner1: [{ name: 'Seite_555.html', updated: new Date('2026-11-01T08:00:00Z'), text: EXPORT_HTML('Seite', 'Inhalt der Seite') }] };
-  const rt = createRuntime({ scriptProperties: BQ, email: 'chris@firma.de', drive,
-    fetch: (url, req) => (url.indexOf('jira.firma.de') >= 0 ? { code: 503, text: '' } : url.startsWith('https://bigquery.googleapis.com/')
-      ? fakeBigQuery(db, [])(url, req) : fakeSystems([])(url, req)) });
+test('Abgleich: fällt Jira aus, läuft Confluence trotzdem; der Stand nennt den Fehler', () => {
+  const drive = { ordner1: [{ name: 'Seite_555.html', updated: new Date('2026-11-01T08:00:00Z'), text: EXPORT_HTML('Seite', 'Inhalt der Seite') }], 'speicher-ordner-1': [] };
+  const rt = createRuntime({ scriptProperties: SYNC, email: 'chris@firma.de', drive,
+    fetch: (url, req) => (url.indexOf('jira.firma.de') >= 0 ? { code: 503, text: '' } : fakeSystems([])(url, req)) });
   const rep = rt.abgleichVoll();
   assert.strictEqual(rep.ok, false);
-  assert.strictEqual(db.state.jira.ok, false);
-  assert.ok(/HTTP 503/.test(db.state.jira.note), db.state.jira.note);
-  assert.strictEqual(db.state.confluence.ok, true, 'Confluence lief trotzdem');
-  assert.deepStrictEqual(db.pages.map((p) => p.id), ['555']);
+  const meta = storeView(drive).meta();
+  assert.strictEqual(meta.state.jira.ok, false);
+  assert.ok(/HTTP 503/.test(meta.state.jira.note), meta.state.jira.note);
+  assert.strictEqual(meta.state.confluence.ok, true, 'Confluence lief trotzdem');
+  assert.deepStrictEqual(Object.keys(meta.docs.confluence), ['555']);
 });
-
 
 test('Confluence-Test: probiert Anmeldewege nur mit GET, nennt den passenden und keinen Token', () => {
   const seen = [];
@@ -743,7 +590,7 @@ test('Confluence-Knopf (startet)', () => {
   }).catch((err) => { failed += 1; console.log('FAIL Confluence-Knopf\n     ' + (err.stack || err)); }));
 });
 
-test('Ohne BigQuery: Confluence kommt aus dem Drive-Ordner (Knopf-Datei, neueste gilt), Wissen findet es', () => {
+test('Ohne Speicher: Confluence kommt aus dem Drive-Ordner (Knopf-Datei, neueste gilt), Wissen findet es', () => {
   const file = (body, d) => ({ name: 'confluence-ADF-' + d + '.json', updated: new Date(d + 'T10:00:00Z'),
     text: JSON.stringify({ format: 'confluence-pages', space: 'ADF', pages: [{ id: '9', title: 'Feiertage', body: '<p>' + body + '</p>', url: 'https://wiki.firma.de/x/9' }] }) });
   const rt = createRuntime({ scriptProperties: Object.assign({}, LIVE, { CONFLUENCE_EXPORT_FOLDER_ID: 'o' }), fetch: fakeSystems([]), email: 'chris@firma.de',
@@ -753,25 +600,6 @@ test('Ohne BigQuery: Confluence kommt aus dem Drive-Ordner (Knopf-Datei, neueste
   assert.strictEqual(pages[0].body, 'Feiertage je Land im Bestellvorschlag');
   const ans = call(rt, 'POST', '/wissen', { frage: ['Feiertage je Land'] }).ctx.answer;
   assert.ok(ans.sources.some((x) => x.source === 'confluence' && x.id === '9'), JSON.stringify(ans.sources));
-});
-
-test('BigQuery-Abgleich: großer Bestand verteilt sich auf mehrere Läufe (Budget), nichts doppelt eingebettet', () => {
-  const many = Array.from({ length: 30 }, (_, i) => ({ id: String(500 + i), title: 'Seite ' + i, body: '<p>Inhalt Nummer ' + i + ' Bestellung</p>', url: 'https://wiki.firma.de/x/' + i }));
-  const { rt, db, log } = bqWorld({ drive: { ordner1: [{ name: 'confluence-ADF-2026-11-03.json', updated: new Date('2026-11-03T10:00:00Z'),
-    text: JSON.stringify({ format: 'confluence-pages', space: 'ADF', pages: many }) }] } });
-  rt.BQ_EMBED_PER_RUN_ = 10;
-  const embedded = () => log.filter((l) => /:predict$/.test(l.url)).reduce((n, l) => n + JSON.parse(l.req.payload).instances.length, 0);
-  rt.abgleichEinrichten();
-  assert.strictEqual(db.pages.length, 30, 'alle Seiten gespeichert');
-  assert.strictEqual(db.chunks.filter((c) => c.source === 'confluence' && c.embedding.length).length, 8, '10 Vektoren je Lauf, 2 davon für Jira');
-  assert.strictEqual(db.pages.filter((p) => p.text_hash).length, 8, 'Fingerabdruck nur, wo die Chunks geschrieben sind');
-  for (let i = 0; i < 4; i++) rt.abgleich();
-  assert.strictEqual(db.pages.filter((p) => p.text_hash).length, 30, 'nach weiteren Läufen alles da');
-  assert.strictEqual(db.chunks.filter((c) => c.source === 'confluence' && c.embedding.length).length, 30);
-  const total = embedded();
-  rt.abgleichVoll();
-  assert.strictEqual(embedded() - total, 0, 'Vollabgleich bettet nichts erneut ein');
-  assert.ok(/Seiten/.test(rt.syncSummary_({ ok: true, jira: 1, confluence: 30, embedded: 0, notes: [] })));
 });
 
 // ---------- Abgleich: Chunking, Hybrid-Suche, Reranker, Streams, Datenanalyse ----------
@@ -795,7 +623,7 @@ test('Chunking: trennt an Überschriften, legt kleine Abschnitte zusammen, teilt
   assert.ok(chunks.every((c) => c.embed_text.startsWith('Lang › ')), 'Titel und Überschrift stehen in jedem Chunk');
   for (let i = 0; i < 30; i++) assert.ok(chunks.some((c) => c.text.includes('Satz Nummer ' + i + ' ')), 'kein Satz geht verloren: ' + i);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.chunkDoc_({ source: 'jira', title: 'Nur Titel', body: '' }, cfg))),
-    [{ chunk_no: 0, heading: '', text: '', embed_text: 'Nur Titel' }]);
+    [{ chunk_no: 0, heading: '', heads: [], text: '', embed_text: 'Nur Titel' }]);
   const giant = rt.chunkDoc_({ source: 'confluence', title: 'X', body: 'wort '.repeat(40000) }, cfg);
   assert.ok(giant.length <= 80, 'Obergrenze je Seite');
 });
@@ -811,10 +639,10 @@ test('Confluence-HTML wird zu Text mit Aufbau: Überschriften, Absätze, Listen;
 
 const RANK_URL = 'https://discoveryengine.googleapis.com/v1/projects/mein-projekt-123/locations/global/rankingConfigs/default_ranking_config:rank';
 
-/** Welt mit BigQuery, mehreren Tickets (Streams/Epics) und einem Reranker nach Wahl. */
+/** Welt mit Drive-Speicher, mehreren Tickets (Streams/Epics) und einem Reranker nach Wahl. */
 function ragWorld(opts) {
   opts = opts || {};
-  const w = bqWorld({ scriptProperties: Object.assign({}, BQ, opts.props || {}) });
+  const w = syncWorld({ scriptProperties: Object.assign({}, SYNC, opts.props || {}) });
   const mk = (key, summary, description, comp, epic) => ({ key, fields: { summary, description, status: { name: 'NEW REQUIREMENT' },
     reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100', created: '2026-11-01T09:00:00.000+0100', resolutiondate: null,
     components: comp ? [{ name: comp }] : [], issuetype: { name: 'Story' }, customfield_10008: epic || null } });
@@ -838,12 +666,12 @@ const withRanker = (w, handler, log) => {
 };
 const WISH = 'Wir brauchen im Bestellvorschlag die Feiertage je Land, damit an Feiertagen nicht zu viel bestellt wird.';
 
-test('Abgleich mit BigQuery: Hybrid-Suche (Stichwörter + Vektor) in einer Abfrage, Reranker ordnet, Treffer je Ticket', () => {
+test('Abgleich: Hybrid-Suche (Stichwörter + Vektor), Reranker ordnet, Treffer je Ticket', () => {
   const w = ragWorld();
   const ranks = [];
   withRanker(w, (body) => ({ code: 200, text: JSON.stringify({ records: body.records.map((r) => ({ id: r.id, score: /ADFCR-8/.test(r.id) ? 0.97 : /ADFCR-7/.test(r.id) ? 0.9 : 0.02 })) }) }), ranks);
   w.rt.abgleichEinrichten();
-  w.calls.length = 0; w.log.length = 0;
+  w.log.length = 0;
   const ctx = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx;
   assert.strictEqual(ctx.error, null);
   const res = ctx.result;
@@ -851,11 +679,6 @@ test('Abgleich mit BigQuery: Hybrid-Suche (Stichwörter + Vektor) in einer Abfra
   assert.deepStrictEqual(res.hits.slice(0, 2).map((h) => h.id), ['ADFCR-8', 'ADFCR-7'], 'Reihenfolge vom Reranker');
   assert.ok(res.hits.every((h) => ['duplicate', 'similar', 'related'].includes(h.level) && h.passages.length >= 1 && h.score >= 0 && h.score <= 100));
   assert.ok(res.hits[0].by_keyword && res.hits[0].by_meaning);
-  const search = w.calls.filter((c) => c.op === 'hybrid-search');
-  assert.strictEqual(search.length, 1, 'eine Abfrage');
-  assert.ok(/lexr AS/.test(search[0].sql) && /vecr AS/.test(search[0].sql) && /FULL OUTER JOIN/.test(search[0].sql));
-  assert.ok(!/Feiertag|Bestellvorschlag/i.test(search[0].sql), 'Anfrage nur als Parameter');
-  assert.ok(JSON.parse(search[0].params.terms).includes('feiertag'));
   // Reranker: genau die freigegebene Adresse, Google-Token, Projekt, Texte der Abschnitte
   assert.strictEqual(ranks.length, 1);
   assert.strictEqual(ranks[0].url, RANK_URL);
@@ -1009,55 +832,53 @@ test('Sperre: beim Reranker ist nur die Methode rank frei, sonst bleibt alles ge
   assert.throws(() => rt.requestJson('DELETE', RANK_URL, {}), rt.WriteDisabled);
 });
 
-test('Vertex fällt aus: die Suche läuft nur über Stichwörter weiter und sagt das', () => {
+test('Vertex fällt aus: die Suche rechnet die Ähnlichkeit ohne Netz weiter und sagt das', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   w.rt.abgleichEinrichten();
   const inner = w.rt.UrlFetchApp.fetch;
   w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) ? { getResponseCode: () => 503, getContentText: () => '', getHeaders: () => ({}) } : inner(url, req));
   w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
   w.rt.__cache.advance(99999);
-  w.calls.length = 0;
   const ctx = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx;
-  assert.deepStrictEqual([ctx.result.search.lexical, ctx.result.search.vector], [true, false]);
-  assert.ok(ctx.result.hits.some((h) => h.id === 'ADFCR-8' && h.by_keyword && !h.by_meaning), JSON.stringify(ctx.result.hits.map((h) => [h.id, h.level])));
-  assert.ok(!ctx.result.hits.some((h) => h.level === 'duplicate'), 'ohne Vektor keine Aussage „Duplikat“');
-  assert.ok(!/vecr AS/.test(w.calls.find((c) => c.op === 'hybrid-search').sql));
+  assert.deepStrictEqual([ctx.result.search.lexical, ctx.result.search.vector], [true, true]);
+  assert.ok(ctx.result.hits.some((h) => h.id === 'ADFCR-8' && h.by_keyword), JSON.stringify(ctx.result.hits.map((h) => [h.id, h.level])));
   assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)));
 });
 
 test('Neue Chunk-Einstellung: alles wird neu zerlegt; geänderter Text ersetzt seine alten Chunks; gelöschte Tickets verschwinden', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   w.rt.abgleichEinrichten();
-  const before = w.db.chunks.length;
+  const before = w.chunks('jira').length;
   w.board[0].fields.description = 'h3. 1. Ziel\n' + 'Feiertage je Land sind wichtig für die Bestellung. '.repeat(60);
   w.rt.abgleich();
-  const seven = w.db.chunks.filter((c) => c.doc_id === 'ADFCR-7');
-  assert.ok(seven.length >= 3 && seven.every((c) => c.embedding.length === 8), String(seven.length));
+  const seven = w.chunks('jira').filter((c) => c.doc_id === 'ADFCR-7');
+  assert.ok(seven.length >= 3 && seven.every((c) => c.vec), String(seven.length));
   assert.deepStrictEqual(seven.map((c) => c.chunk_no).sort((a, b) => a - b), seven.map((_, i) => i), 'alte Chunks ersetzt, keine doppelten');
-  assert.strictEqual(w.db.chunks.length, before - 1 + seven.length);
+  assert.strictEqual(w.chunks('jira').length, before - 1 + seven.length);
   // andere Größe → Kennung passt nicht mehr → der nächste Lauf zerlegt alles neu
-  const rt2 = createRuntime({ scriptProperties: Object.assign({}, BQ, { RERANKER: 'none', CHUNK_CHARS: '600', CHUNK_OVERLAP: '60' }), fetch: w.rt.UrlFetchApp.fetch.__raw || ((url, req) => { const r = w.rt.UrlFetchApp.fetch(url, req); return { code: r.getResponseCode(), text: r.getContentText() }; }), email: 'chris@firma.de', drive: { ordner1: [] } });
+  const drive2 = { ordner1: [], 'speicher-ordner-1': w.drive['speicher-ordner-1'] };
+  const rt2 = createRuntime({ scriptProperties: Object.assign({}, SYNC, { RERANKER: 'none', CHUNK_CHARS: '600', CHUNK_OVERLAP: '60' }), fetch: (url, req) => { const r = w.rt.UrlFetchApp.fetch(url, req); return { code: r.getResponseCode(), text: r.getContentText() }; }, email: 'chris@firma.de', drive: drive2 });
   rt2.abgleichVoll();
-  assert.ok(w.db.issues.every((i) => i.emb_model === 'text-multilingual-embedding-002|v1|600|60' && i.text_hash), JSON.stringify(w.db.issues.map((i) => i.emb_model)));
-  assert.ok(w.db.chunks.filter((c) => c.doc_id === 'ADFCR-7').length > seven.length, 'kleinere Chunks, also mehr');
-  assert.ok(!w.db.chunks.some((c) => c.source === 'confluence'), 'Seiten, die nicht mehr im Ordner sind, verlieren ihre Chunks');
+  const jira = w.meta().docs.jira;
+  assert.ok(Object.keys(jira).every((k) => /\|v1\|600\|60\|/.test(jira[k].m) && jira[k].h), JSON.stringify(Object.keys(jira).map((k) => jira[k].m)));
+  assert.ok(w.chunks('jira').filter((c) => c.doc_id === 'ADFCR-7').length > seven.length, 'kleinere Chunks, also mehr');
+  assert.strictEqual(w.chunks('confluence').length, 0, 'Seiten, die nicht mehr im Ordner sind, verlieren ihre Chunks');
   w.board.splice(2, 1);
   rt2.abgleichVoll();
-  assert.ok(!w.db.chunks.some((c) => c.doc_id === 'ADFCR-9') && !w.db.issues.some((i) => i.key === 'ADFCR-9'));
+  assert.ok(!w.chunks('jira').some((c) => c.doc_id === 'ADFCR-9') && !w.meta().docs.jira['ADFCR-9']);
 });
 
-test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, mit BigQuery und im Speicher', () => {
+test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, aus dem Drive-Speicher und ohne', () => {
   const w = ragWorld({ props: { RERANKER: 'none', USER_ROLES: '{"chris@firma.de": "Admin"}' } });
   for (let i = 0; i < 12; i++) w.board.push({ key: 'ADFCR-' + (100 + i), fields: { summary: i < 2 ? 'Doppelter Titel' : 'Ticket ' + i,
     description: i === 5 ? '' : 'h3. 1. Ziel\n' + 'Regel für die Filiale und den Bestand. '.repeat(20 + 6 * i) + '\nh3. 2. Mehrwert\nWeniger Aufwand.',
     status: { name: i % 2 ? 'DONE' : 'NEW REQUIREMENT' }, reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100',
     created: '2026-11-01T09:00:00.000+0100', resolutiondate: null, components: [{ name: 'Logistik' }], issuetype: { name: 'Story' } } });
   w.rt.abgleichEinrichten();
-  w.calls.length = 0;
   const ctx = call(w.rt, 'GET', '/daten').ctx;
   assert.strictEqual(ctx.error, null);
   const rep = ctx.report, jira = rep.sources.find((s) => s.source === 'jira');
-  assert.strictEqual(rep.mode, 'bigquery');
+  assert.strictEqual(rep.mode, 'drive');
   assert.deepStrictEqual([jira.docs, jira.empty, jira.dup_titles], [16, 1, 1]);
   assert.ok(jira.len.p50 > 500 && jira.len.max > jira.len.p50 && jira.structure.with_headings > 80 && jira.structure.sample === 16, JSON.stringify(jira));
   assert.ok(rep.advice.chars >= 600 && rep.advice.chars <= 1600 && rep.advice.chars % 100 === 0 && rep.advice.overlap > 0, JSON.stringify(rep.advice));
@@ -1066,14 +887,8 @@ test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, mit BigQue
   assert.ok(rep.groups.stream.some((g) => g.name === 'logistik' && g.n === 13) && rep.groups.status.length >= 2);
   assert.ok(rep.chunks.find((x) => x.source === 'jira').embedded >= 16);
   assert.ok(ctx.sync.some((s) => s.source === 'jira' && s.ok));
-  ['eda-issues', 'eda-pages', 'eda-sample-issues', 'eda-groups', 'eda-chunks'].forEach((op) => assert.ok(w.calls.some((c) => c.op === op), op));
-  w.calls.length = 0;
-  call(w.rt, 'GET', '/daten');
-  assert.ok(!w.calls.some((c) => /^eda-/.test(c.op)), 'zweiter Aufruf kommt aus dem Cache');
-  call(w.rt, 'GET', '/daten', { neu: ['1'] });
-  assert.ok(w.calls.some((c) => c.op === 'eda-issues'), '?neu=1 rechnet neu');
   assert.ok(/Empfehlung: CHUNK_CHARS = \d+, CHUNK_OVERLAP = \d+/.test(w.rt.datenanalyse()));
-  // im Speicher (Testdaten): dieselbe Auswertung ohne BigQuery
+  // im Speicher (Testdaten): dieselbe Auswertung ohne Drive-Speicher
   const mem = call(createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } }), 'GET', '/daten').ctx;
   assert.strictEqual(mem.report.mode, 'memory');
   assert.ok(mem.report.sources.find((s) => s.source === 'jira').docs > 20 && mem.report.advice.differs === false, 'kurze Tickets: Einstellung passt schon');
@@ -1095,7 +910,7 @@ test('Abgleich im Speicher (Testdaten): Duplikat erkannt, Stream aus den Nachbar
   assert.ok(Array.isArray(rt.sucheTesten()));
 });
 
-// ---------- Drive-Speicher (ohne BigQuery, Confluence über das API-Portal) ----------
+// ---------- Drive-Speicher (Confluence über das API-Portal) ----------
 
 const PORTAL = 'https://api.firma.de/confluence/v1/rest/api';
 const STORE = Object.assign({}, LIVE, { STORE_FOLDER_ID: 'speicher-ordner-1', USER_ROLES: '{"chris@firma.de": "Admin"}', CONFLUENCE_SPACES: 'ADINT', CONFLUENCE_API_BASE: PORTAL + '/',
@@ -1132,7 +947,8 @@ function storeWorld(extra) {
   };
   const pendingCount = () => drive['speicher-ordner-1'].filter((f) => /^reqalign-pending/.test(f.name))
     .reduce((n, f) => n + Object.values(JSON.parse(f.text).docs).reduce((m, d) => m + Object.keys(d).length, 0), 0);
-  return { rt, log, pages, drive, file, json, chunksOf, pendingCount };
+  const meta = () => storeMeta(drive['speicher-ordner-1']);
+  return { rt, log, pages, drive, file, json, meta, chunksOf, pendingCount };
 }
 
 test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit kurzen Vektoren in den eigenen Ordner', () => {
@@ -1140,7 +956,7 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const report = w.rt.abgleichEinrichten();
   assert.ok(report.ok, JSON.stringify(report));
   assert.deepStrictEqual(w.rt.__triggers.map((t) => [t.fn, t.minutes]), [['abgleich', 15]]);
-  const meta = w.json('reqalign-store.json');
+  const meta = w.meta();
   assert.deepStrictEqual(Object.keys(meta.docs.jira), ['ADF-1']);
   assert.deepStrictEqual(Object.keys(meta.docs.confluence).sort(), ['7', '8']);
   assert.ok(meta.docs.confluence['7'].h && /\|256$/.test(meta.docs.confluence['7'].m), JSON.stringify(meta.docs.confluence['7']));
@@ -1148,7 +964,7 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const conf = w.chunksOf('confluence');
   assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
   assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
-  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|(chunks|pending)-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
   const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
   assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
   assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
@@ -1236,7 +1052,7 @@ test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speiche
 test('Abgleich hält Duplikat-Links, Seitenpfad, Labels und genannte Tickets fest; Datenanalyse zeigt den Confluence-Aufbau', () => {
   const { evalWorld } = require('./eval');
   const w = evalWorld();
-  const meta = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-store.json').text);
+  const meta = storeMeta(w.drive['eval-ordner-0001']);
   assert.deepStrictEqual(meta.docs.jira['ADF-101'].dl, ['ADF-102']);
   assert.deepStrictEqual(meta.docs.jira['ADF-103'].rl, ['ADF-104']);
   assert.deepStrictEqual(meta.docs.confluence['9001'].pa, ['Knowledge base', 'Disposition']);
@@ -1334,7 +1150,7 @@ test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich en
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
   delete w.pages[8];
   w.rt.abgleichVoll();
-  assert.deepStrictEqual(Object.keys(w.json('reqalign-store.json').docs.confluence), ['7']);
+  assert.deepStrictEqual(Object.keys(w.meta().docs.confluence), ['7']);
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')), ['7']);
 });
 
@@ -1361,9 +1177,9 @@ test('Drive-Speicher: alte Warteliste in einer Datei wird übernommen und geleer
   const w = storeWorld();
   w.rt.abgleichEinrichten();
   w.drive['speicher-ordner-1'].push({ name: 'reqalign-pending.json', text: JSON.stringify({ v: 1, docs: { jira: {}, confluence: { 8: { k: '8', title: 'Leergut Rücknahme', body: 'Kisten werden gezählt.', h: 'x' } } } }) });
-  const meta = w.json('reqalign-store.json');
-  meta.docs.confluence['8'].h = null;
-  w.file('reqalign-store.json').text = JSON.stringify(meta);
+  const dir = w.json('reqalign-docs-confluence.json');
+  dir.docs['8'].h = null;
+  w.file('reqalign-docs-confluence.json').text = JSON.stringify(dir);
   w.rt.abgleich();
   assert.ok(/Kisten/.test(w.chunksOf('confluence')['8'][0][2]), 'alter Rest wurde eingebettet');
   assert.strictEqual(w.pendingCount(), 0);
@@ -1378,6 +1194,70 @@ test('Entwicklersicht: Seite „Daten“ nur für die Rolle Admin, Länder sehen
   assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Land'), false);
   assert.strictEqual(land.rt.mayViewData(land.rt.loadSettings(), 'Admin'), true);
   assert.strictEqual(land.rt.mayViewData({ dataSource: 'mock' }, 'Land'), true, 'mit Testdaten sieht jeder die Seite');
+});
+
+test('Drive-Speicher: großer Bestand baut sich über mehrere Läufe von selbst auf, keine Datei wird zu groß', () => {
+  const w = storeWorld();
+  const bytes = (f) => Buffer.byteLength(f.text, 'utf8');
+  assert.strictEqual(w.rt.utf8Len_('aäя€'), Buffer.byteLength('aäя€', 'utf8'), 'Größe in Bytes, nicht in Zeichen');
+  // 240 Seiten, ein Teil kyrillisch (2 Bytes je Buchstabe); die Dateigrenze ist für den Test klein gestellt
+  const de = 'Der Bestellvorschlag berücksichtigt Feiertage je Land und Filiale. ', bg = 'Предложението за поръчка отчита празниците по държава. ';
+  for (let i = 100; i < 340; i++) w.pages[i] = { title: 'Seite ' + i, html: '<h2>Ziel</h2><p>' + (i % 3 ? de : bg).repeat(40) + ' Nummer ' + i + '</p>' };
+  w.pages[339].html = '<p>Quastenflosser Zeppelin Orgelpfeife im Zentrallager.</p>';
+  w.rt.STORE_FILE_FILL_ = 40000;
+  w.rt.STORE_FILE_MAX_ = 60000;
+  w.rt.STORE_EMBED_PER_RUN_ = 150;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending && first.ok, JSON.stringify(first.notes));
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'abgleichWeiter');
+  assert.deepStrictEqual(weiter().map((t) => t.after), [60000], 'Folgelauf in einer Minute geplant');
+  const status = w.rt.storeSyncStatus_(w.rt.buildContainer().store).find((x) => x.source === 'confluence');
+  assert.ok(status.waiting > 0 && /Aufbau läuft: \d+ von 242 fertig/.test(status.note), status.note);
+  let runs = 1;
+  while (weiter().length && runs < 30) { w.rt.abgleichWeiter(); runs += 1; }
+  assert.ok(runs >= 3 && runs < 30, runs + ' Läufe');
+  assert.strictEqual(weiter().length, 0, 'fertig: kein Folgelauf mehr');
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => t.fn), ['abgleich'], 'nur der Auslöser alle 15 Minuten bleibt');
+  assert.strictEqual(w.pendingCount(), 0);
+  const files = w.drive['speicher-ordner-1'];
+  assert.ok(files.every((f) => bytes(f) <= 60000), 'größte Datei: ' + Math.max.apply(null, files.map(bytes)));
+  assert.ok(files.some((f) => /^reqalign-chunks-confluence-\d+-\d+\.json$/.test(f.name)), 'Abschnitte in Folgedateien');
+  assert.ok(files.some((f) => /^reqalign-docs-confluence-\d+\.json$/.test(f.name)), 'Verzeichnis in Folgedateien');
+  assert.strictEqual(Object.keys(w.chunksOf('confluence')).length, 242);
+  assert.ok(Object.values(w.meta().docs.confluence).every((d) => d.h), 'alles eingebettet');
+  const done = w.rt.storeSyncStatus_(w.rt.buildContainer().store).find((x) => x.source === 'confluence');
+  assert.ok(done.waiting === 0 && !/Aufbau läuft/.test(done.note), done.note);
+  // die Suche findet auch, was in einer Folgedatei liegt
+  const hits = call(w.rt, 'POST', '/abgleich', { text: ['Quastenflosser Zeppelin Orgelpfeife im Zentrallager gesucht'] }).ctx.result.hits;
+  assert.ok(hits.some((h) => h.id === '339'), JSON.stringify(hits.map((h) => h.id)));
+  // ein weiterer Lauf ohne Änderung schreibt keine Abschnitte neu; Löschen räumt auch Folgedateien auf
+  const writes = () => files.filter((f) => /^reqalign-chunks-/.test(f.name)).reduce((n, f) => n + (f.writes || 0), 0);
+  const before = writes();
+  w.rt.abgleich();
+  assert.strictEqual(writes(), before, 'nichts geändert, nichts geschrieben');
+  for (let i = 100; i < 340; i++) delete w.pages[i];
+  w.rt.abgleichVoll();
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+  assert.deepStrictEqual(Object.keys(w.meta().docs.confluence).sort(), ['7', '8']);
+});
+
+test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert; Vertex-Ausfall plant keinen Folgelauf', () => {
+  const w = storeWorld();
+  const inner = w.rt.storeSyncConfluence_;
+  w.rt.storeSyncConfluence_ = () => { throw new w.rt.ConfigError('Lauf abgebrochen'); };
+  assert.throws(() => w.rt.abgleichEinrichten(), /Lauf abgebrochen/);
+  assert.deepStrictEqual(Object.keys(w.meta().docs.jira), ['ADF-1'], 'Jira ist gesichert');
+  assert.ok(w.chunksOf('jira')['ADF-1'].length >= 1);
+  w.rt.storeSyncConfluence_ = inner;
+  const fetch = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) ? { getResponseCode: () => 503, getContentText: () => '', getHeaders: () => ({}) } : fetch(url, req));
+  w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
+  const report = w.rt.abgleich();
+  assert.ok(report.pending && report.notes.some((n) => /Vektoren fehlen/.test(n)), JSON.stringify(report.notes));
+  assert.ok(!w.rt.__triggers.some((t) => t.fn === 'abgleichWeiter'), 'ohne Vertex kein Folgelauf im Minutentakt');
+  w.rt.UrlFetchApp.fetch = fetch;
+  assert.ok(!w.rt.abgleich().pending);
+  assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
 });
 
 test('Drive-Speicher: Sperre lässt nur die eigenen Dateinamen zu', () => {

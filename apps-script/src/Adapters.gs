@@ -24,20 +24,16 @@
 /**
  * Nur-Lesen-Sperre, fest im Code (keine Skripteigenschaft kann sie lockern): Jira, Confluence, ServiceNow und jede
  * andere Adresse bekommen ausschließlich GET. Ausnahmen: Vertex AI (Gemini und Embeddings), das Anfragen technisch
- * per POST erwartet, der Reranker von Vertex (Ranking API, genau eine Adresse) und der Abfrage-Endpunkt von BigQuery
- * (nur für den eigenen Datensatz, siehe BigQuery.gs).
- * Jeder HTTP-Aufruf der App läuft hier durch (requestJson und das parallele Einbetten in Vertex.gs).
+ * per POST erwartet, und der Reranker von Vertex (Ranking API, genau eine Adresse).
+ * Jeder HTTP-Aufruf der App läuft hier durch (requestJson und das parallele Einbetten in Embedding.gs).
  */
 var READ_ONLY_POST_HOST_ = /^https:\/\/([a-z0-9-]+-)?aiplatform\.googleapis\.com\//;
-// BigQuery: nur der Abfrage-Endpunkt. Was dort laufen darf (nur der eigene Datensatz), prüft assertOwnDataset_ in BigQuery.gs.
-var BIGQUERY_QUERY_URL_ = /^https:\/\/bigquery\.googleapis\.com\/bigquery\/v2\/projects\/[a-z0-9.:-]+\/queries$/;
 // Reranker (Vertex AI Ranking API): nur die Methode „rank“. Sie bewertet Texte und ändert nichts.
 var RANKING_URL_ = /^https:\/\/discoveryengine\.googleapis\.com\/v1\/projects\/[a-z0-9.:-]+\/locations\/global\/rankingConfigs\/default_ranking_config:rank$/;
 function assertReadOnly_(method, url) {
   var m = String(method || '').toUpperCase();
   if (m === 'GET') return;
   if (m === 'POST' && READ_ONLY_POST_HOST_.test(String(url))) return;
-  if (m === 'POST' && BIGQUERY_QUERY_URL_.test(String(url))) return;
   if (m === 'POST' && RANKING_URL_.test(String(url))) return;
   throw new WriteDisabled('Nur-Lesen-Sperre: ' + m + ' an ' + String(url).split('?')[0].replace(/^(https?:\/\/[^/]+).*$/, '$1') + ' ist verboten.');
 }
@@ -211,7 +207,7 @@ function JiraRestReader(s) {
   this.s = s;
   this.fields = JIRA_FIELDS_ + ',' + SETTINGS.jira.epic_link_field;
   this.max = 500;
-  this.since = null; // Minuten: nur Tickets, die sich seitdem geändert haben (Teilabgleich nach BigQuery)
+  this.since = null; // Minuten: nur Tickets, die sich seitdem geändert haben (Teilabgleich)
 }
 JiraRestReader.prototype.base_ = function () { return requireUrl_(this.s.jiraUrl, 'JIRA_URL'); };
 JiraRestReader.prototype.paged_ = function (path, params) {
@@ -466,7 +462,7 @@ function testConfluence() {
   });
   lines.push(works ? 'ERGEBNIS: Es geht mit „' + works + '“.' + (/clientless-mode (\d)/.test(works)
     ? ' Skripteigenschaft CONFLUENCE_CLIENTLESS = ' + /clientless-mode (\d)/.exec(works)[1] + ' setzen.' : '')
-    : 'ERGEBNIS: Kein Weg kommt durch das Anmeldegateway. Confluence bitte über den Export im Drive-Ordner (BigQuery-Abgleich).');
+    : 'ERGEBNIS: Kein Weg kommt durch das Anmeldegateway. Confluence bitte über das API-Portal (CONFLUENCE_API_BASE) oder den Export im Drive-Ordner.');
   lines.forEach(function (l) { Logger.log(l); });
   return lines;
 }
@@ -634,15 +630,10 @@ EmptyDocuments.prototype.documents = function () { return []; };
 var CACHE_SECONDS_ = 1800; // Standard 30 Minuten; Skripteigenschaft CACHE_MINUTES (1 bis 360) ändert das
 function cacheSeconds_() {
   var m = 0;
-  var bq = false;
   try {
-    var props = PropertiesService.getScriptProperties();
-    m = parseInt(props.getProperty('CACHE_MINUTES') || '', 10);
-    bq = !!props.getProperty('BQ_DATASET');
+    m = parseInt(PropertiesService.getScriptProperties().getProperty('CACHE_MINUTES') || '', 10);
   } catch (e) { m = 0; }
-  if (m >= 1) return Math.min(m, 360) * 60;
-  // Mit BigQuery wirft jeder Abgleich den Cache ohnehin weg und füllt ihn neu: dann gilt er bis zu 6 Stunden.
-  return bq ? 21600 : CACHE_SECONDS_;
+  return m >= 1 ? Math.min(m, 360) * 60 : CACHE_SECONDS_;
 }
 
 /** Versions-Token je Datenquelle: ein Schreibvorgang setzt ein neues, alte Cache-Stände gelten dann nicht mehr. */

@@ -178,15 +178,12 @@ var PROPERTY_DEFAULTS = {
   SERVICENOW_TOKEN: 'PLATZHALTER-servicenow-token',
   DOCS_FOLDER_ID: '',                  // optional: Drive-Ordner mit Markdown-Dateien (Anleitungen, Change Log)
   USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"}
-  CACHE_MINUTES: '',                   // leer = 30 Minuten (mit BigQuery 6 Stunden); sonst 1 bis 360
-  BQ_DATASET: '',                      // optional: eigener BigQuery-Datensatz (z. B. reqalign); schaltet den Abgleich ein
-  BQ_PROJECT: '',                      // leer = VERTEX_PROJECT_ID
-  BQ_LOCATION: 'EU',
+  CACHE_MINUTES: '',                   // leer = 30 Minuten; sonst 1 bis 360
   CONFLUENCE_EXPORT_FOLDER_ID: '',     // optional: Drive-Ordner mit dem Confluence-Export (ZIP, HTML oder Word)
   CONFLUENCE_API_BASE: '',             // optional: Confluence über das API-Portal, komplette REST-Wurzel (z. B. https://api…/confluence/v1/rest/api)
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
-  STORE_FOLDER_ID: '',                 // optional: eigener Drive-Ordner als Vektorspeicher (ohne BigQuery); schaltet den Abgleich ein
+  STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
@@ -297,9 +294,6 @@ function loadSettings(props) {
     servicenowUrl: baseUrl_(prop_(props, 'SERVICENOW_URL')),
     servicenowToken: prop_(props, 'SERVICENOW_TOKEN'),
     docsFolderId: prop_(props, 'DOCS_FOLDER_ID'),
-    bqDataset: prop_(props, 'BQ_DATASET'),
-    bqProject: prop_(props, 'BQ_PROJECT') || project,
-    bqLocation: prop_(props, 'BQ_LOCATION') || 'EU',
     confluenceExportFolderId: prop_(props, 'CONFLUENCE_EXPORT_FOLDER_ID'),
     confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
@@ -507,34 +501,6 @@ function dot(a, b) {
   return s;
 }
 
-/** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
-function HashingEmbedder(dim, ngram, ngramWeight) {
-  this.name = 'hashing';
-  this.dim = dim || 2048;
-  this.ngram = ngram || 4;
-  this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
-}
-HashingEmbedder.prototype.embed = function (texts) {
-  var self = this;
-  return texts.map(function (text) {
-    var vec = new Array(self.dim);
-    for (var i = 0; i < self.dim; i++) vec[i] = 0;
-    tokens(text).forEach(function (tok) {
-      var feats = [['w:' + tok, 1.0]];
-      var padded = '_' + tok + '_';
-      for (var j = 0; j < Math.max(padded.length - self.ngram + 1, 0); j++) {
-        feats.push(['g:' + padded.slice(j, j + self.ngram), self.ngramWeight]);
-      }
-      feats.forEach(function (f) {
-        var h = crc32(f[0]);
-        var sign = (h >>> 31) & 1 ? 1.0 : -1.0;
-        vec[h % self.dim] += sign * f[1];
-      });
-    });
-    return l2_(vec);
-  });
-};
-
 // ---------- Datenschutz ----------
 
 var EMAIL_RX_ = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
@@ -607,20 +573,16 @@ function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMis
 /**
  * Nur-Lesen-Sperre, fest im Code (keine Skripteigenschaft kann sie lockern): Jira, Confluence, ServiceNow und jede
  * andere Adresse bekommen ausschließlich GET. Ausnahmen: Vertex AI (Gemini und Embeddings), das Anfragen technisch
- * per POST erwartet, der Reranker von Vertex (Ranking API, genau eine Adresse) und der Abfrage-Endpunkt von BigQuery
- * (nur für den eigenen Datensatz, siehe BigQuery.gs).
- * Jeder HTTP-Aufruf der App läuft hier durch (requestJson und das parallele Einbetten in Vertex.gs).
+ * per POST erwartet, und der Reranker von Vertex (Ranking API, genau eine Adresse).
+ * Jeder HTTP-Aufruf der App läuft hier durch (requestJson und das parallele Einbetten in Embedding.gs).
  */
 var READ_ONLY_POST_HOST_ = /^https:\/\/([a-z0-9-]+-)?aiplatform\.googleapis\.com\//;
-// BigQuery: nur der Abfrage-Endpunkt. Was dort laufen darf (nur der eigene Datensatz), prüft assertOwnDataset_ in BigQuery.gs.
-var BIGQUERY_QUERY_URL_ = /^https:\/\/bigquery\.googleapis\.com\/bigquery\/v2\/projects\/[a-z0-9.:-]+\/queries$/;
 // Reranker (Vertex AI Ranking API): nur die Methode „rank“. Sie bewertet Texte und ändert nichts.
 var RANKING_URL_ = /^https:\/\/discoveryengine\.googleapis\.com\/v1\/projects\/[a-z0-9.:-]+\/locations\/global\/rankingConfigs\/default_ranking_config:rank$/;
 function assertReadOnly_(method, url) {
   var m = String(method || '').toUpperCase();
   if (m === 'GET') return;
   if (m === 'POST' && READ_ONLY_POST_HOST_.test(String(url))) return;
-  if (m === 'POST' && BIGQUERY_QUERY_URL_.test(String(url))) return;
   if (m === 'POST' && RANKING_URL_.test(String(url))) return;
   throw new WriteDisabled('Nur-Lesen-Sperre: ' + m + ' an ' + String(url).split('?')[0].replace(/^(https?:\/\/[^/]+).*$/, '$1') + ' ist verboten.');
 }
@@ -794,7 +756,7 @@ function JiraRestReader(s) {
   this.s = s;
   this.fields = JIRA_FIELDS_ + ',' + SETTINGS.jira.epic_link_field;
   this.max = 500;
-  this.since = null; // Minuten: nur Tickets, die sich seitdem geändert haben (Teilabgleich nach BigQuery)
+  this.since = null; // Minuten: nur Tickets, die sich seitdem geändert haben (Teilabgleich)
 }
 JiraRestReader.prototype.base_ = function () { return requireUrl_(this.s.jiraUrl, 'JIRA_URL'); };
 JiraRestReader.prototype.paged_ = function (path, params) {
@@ -1049,7 +1011,7 @@ function testConfluence() {
   });
   lines.push(works ? 'ERGEBNIS: Es geht mit „' + works + '“.' + (/clientless-mode (\d)/.test(works)
     ? ' Skripteigenschaft CONFLUENCE_CLIENTLESS = ' + /clientless-mode (\d)/.exec(works)[1] + ' setzen.' : '')
-    : 'ERGEBNIS: Kein Weg kommt durch das Anmeldegateway. Confluence bitte über den Export im Drive-Ordner (BigQuery-Abgleich).');
+    : 'ERGEBNIS: Kein Weg kommt durch das Anmeldegateway. Confluence bitte über das API-Portal (CONFLUENCE_API_BASE) oder den Export im Drive-Ordner.');
   lines.forEach(function (l) { Logger.log(l); });
   return lines;
 }
@@ -1217,15 +1179,10 @@ EmptyDocuments.prototype.documents = function () { return []; };
 var CACHE_SECONDS_ = 1800; // Standard 30 Minuten; Skripteigenschaft CACHE_MINUTES (1 bis 360) ändert das
 function cacheSeconds_() {
   var m = 0;
-  var bq = false;
   try {
-    var props = PropertiesService.getScriptProperties();
-    m = parseInt(props.getProperty('CACHE_MINUTES') || '', 10);
-    bq = !!props.getProperty('BQ_DATASET');
+    m = parseInt(PropertiesService.getScriptProperties().getProperty('CACHE_MINUTES') || '', 10);
   } catch (e) { m = 0; }
-  if (m >= 1) return Math.min(m, 360) * 60;
-  // Mit BigQuery wirft jeder Abgleich den Cache ohnehin weg und füllt ihn neu: dann gilt er bis zu 6 Stunden.
-  return bq ? 21600 : CACHE_SECONDS_;
+  return m >= 1 ? Math.min(m, 360) * 60 : CACHE_SECONDS_;
 }
 
 /** Versions-Token je Datenquelle: ein Schreibvorgang setzt ein neues, alte Cache-Stände gelten dann nicht mehr. */
@@ -1316,10 +1273,124 @@ CachedJira.prototype.issuesByReporter = function (email) {
   return cachedList_('jira:reporter:' + String(email).toLowerCase(), function () { return inner.issuesByReporter(email); }, ISSUE_DATES_);
 };
 
-// ======================================================= Vertex.gs
+// ======================================================= ConfluenceExport.gs
 
 /**
- * Gemini über Vertex AI mit OAuth-Token und Quota-Projekt, ohne API-Key.
+ * Confluence aus einem Export im Drive-Ordner (Skripteigenschaft CONFLUENCE_EXPORT_FOLDER_ID). Ausweichweg, falls das
+ * API-Portal nicht zur Verfügung steht: der Export (HTML-ZIP, einzelne HTML-Dateien, Word oder die JSON-Datei des
+ * Confluence-Knopfs) liegt in einem Drive-Ordner und wird von dort nur gelesen.
+ */
+
+
+/**
+ * Liest den Confluence-Export aus dem Drive-Ordner CONFLUENCE_EXPORT_FOLDER_ID:
+ *   - ZIP aus „Bereich exportieren → HTML“ (Bereichs-Admin), die Seiten heißen Titel_12345.html
+ *   - einzelne .html-Dateien
+ *   - .doc aus „Seite exportieren → Word“ (MIME-HTML, auch ohne Admin-Rechte möglich)
+ * Liefert {pages, updated} (updated = jüngste Änderung im Ordner).
+ */
+function readConfluenceExport_(folderId, baseUrl) {
+  var it = DriveApp.getFolderById(folderId).getFiles();
+  var files = [];
+  while (it.hasNext()) files.push(it.next());
+  // Neueste Datei zuerst: steht eine Seite in mehreren Exporten, gilt der jüngste Stand.
+  files = sortBy(files.map(function (f) { return { f: f, at: f.getLastUpdated() }; }), function (x) { return -x.at.getTime(); });
+  var pages = [], seen = {}, updated = null;
+  var push = function (p) {
+    if (p && p.body && !seen[p.id]) { seen[p.id] = true; p.body = p.body.slice(0, RAG_PAGE_CHARS_); pages.push(p); }
+  };
+  var add = function (name, html) { push(parseConfluenceHtml_(name, html, baseUrl)); };
+  files.forEach(function (x) {
+    var f = x.f, name = f.getName();
+    if (!updated || x.at > updated) updated = x.at;
+    if (/\.zip$/i.test(name)) {
+      var blob = f.getBlob();
+      if (blob.setContentType) blob.setContentType('application/zip');
+      Utilities.unzip(blob).forEach(function (b) {
+        var n = b.getName();
+        if (/\.html?$/i.test(n) && !/(^|\/)index\.html?$/i.test(n)) add(n, b.getDataAsString('UTF-8'));
+      });
+    } else if (/\.json$/i.test(name)) {
+      confluenceJsonPages_(f.getBlob().getDataAsString('UTF-8'), name).forEach(push);
+    } else if (/\.html?$/i.test(name)) {
+      add(name, f.getBlob().getDataAsString('UTF-8'));
+    } else if (/\.doc$/i.test(name)) {
+      add(name, mimeHtml_(f.getBlob().getDataAsString('UTF-8')));
+    }
+  });
+  return { pages: pages, updated: updated };
+}
+
+/**
+ * Datei vom Confluence-Knopf (Confluence-Knopf.html): {format: 'confluence-pages', space, pages: [{id, title, body, url}]},
+ * body als Confluence-HTML. Der Knopf liest im Browser mit der eigenen Anmeldung, nur lesend.
+ */
+function confluenceJsonPages_(text, name) {
+  var data;
+  try { data = JSON.parse(text); } catch (e) { throw new SourceUnavailable('Confluence-Datei ' + name + ' ist kein gültiges JSON'); }
+  if (!data || data.format !== 'confluence-pages' || !Array.isArray(data.pages)) return [];
+  var safeUrl = function (u) { return /^https:\/\//i.test(String(u || '')) ? String(u) : ''; };
+  return data.pages.map(function (p) {
+    return { id: String(p.id || ''), title: String(p.title || ''), body: htmlToText_(p.body || ''),
+      space: String(p.space || data.space || ''), url: safeUrl(p.url) };
+  }).filter(function (p) { return p.id && p.title; });
+}
+
+/** Confluence aus dem Drive-Ordner (ohne Drive-Speicher: direkt bei jeder Suche gelesen). */
+function DriveConfluence(s) { this.s = s; }
+DriveConfluence.prototype.pages = function () {
+  try {
+    return readConfluenceExport_(this.s.confluenceExportFolderId, this.s.confluenceUrl).pages;
+  } catch (exc) {
+    if (exc instanceof SourceUnavailable) throw exc;
+    throw new SourceUnavailable('Confluence-Export im Drive-Ordner nicht lesbar: ' + safeFetchMessage_(exc));
+  }
+};
+
+/** HTML-Teil einer Word-Export-Datei (MIME, quoted-printable). */
+function mimeHtml_(text) {
+  var start = text.search(/<html[\s>]/i), end = text.search(/<\/html>/i);
+  var html = start >= 0 ? text.slice(start, end > start ? end + 7 : undefined) : text;
+  if (/quoted-printable/i.test(text)) {
+    html = html.replace(/=\r?\n/g, '');
+    try {
+      html = decodeURIComponent(html.replace(/%/g, '%25').replace(/=([0-9A-F]{2})/g, '%$1'));
+    } catch (e) {
+      html = html.replace(/=([0-9A-F]{2})/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); });
+    }
+  }
+  return html;
+}
+
+function parseConfluenceHtml_(fileName, html, baseUrl) {
+  var t = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  var full = t ? stripHtml(t[1]) : '';
+  var space = '', title = full;
+  var sep = full.indexOf(' : ');
+  if (sep > 0) { space = full.slice(0, sep).trim(); title = full.slice(sep + 3).trim(); }
+  var base = String(fileName).split('/').pop().replace(/\.(html?|doc)$/i, '');
+  var idm = /(?:^|_)(\d{3,})$/.exec(base);
+  var id = idm ? idm[1] : base;
+  var bodyHtml = html;
+  var main = html.search(/id="main-content"/i);
+  if (main >= 0) {
+    bodyHtml = html.slice(html.indexOf('>', main) + 1);
+    var stop = bodyHtml.search(/class="pageSection|id="footer"|<\/body>/i);
+    if (stop >= 0) bodyHtml = bodyHtml.slice(0, Math.max(0, bodyHtml.lastIndexOf('<', stop)));
+  } else {
+    var b = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+    if (b) bodyHtml = b[1];
+  }
+  var body = htmlToText_(bodyHtml);
+  if (!title) title = base.replace(/_\d+$/, '').replace(/[-_]+/g, ' ');
+  var url = idm && baseUrl ? baseUrl.replace(/\/+$/, '') + '/pages/viewpage.action?pageId=' + id : '';
+  return { id: id, title: title, body: body, space: space, url: url };
+}
+
+// ======================================================= Llm.gs
+
+/**
+ * LLM: Gemini über Vertex AI mit OAuth-Token und Quota-Projekt, ohne API-Key.
  *
  * Bewährter Weg (wie in der Schwester-App mit Apps Script): Bearer-Token aus ScriptApp.getOAuthToken() mit Scope cloud-platform
  * plus Header x-goog-user-project = Projekt-ID. Die Projekt-ID steht in der Script Property VERTEX_PROJECT_ID
@@ -1393,6 +1464,188 @@ function llmBudget_(limit) {
 /** Ohne Projekt-ID: keine KI, die Services nutzen ihre regelbasierte Offline-Logik. */
 function OfflineLlm() { this.available = false; }
 OfflineLlm.prototype.generate = function () { throw new LlmUnavailable('Keine KI konfiguriert (VERTEX_PROJECT_ID fehlt)'); };
+
+/** Zum Testen im Editor: prüft Token, Projekt und Modell mit einer kurzen Anfrage. */
+function testVertex() {
+  var s = loadSettings();
+  if (!s.vertexProjectId) throw new Error('VERTEX_PROJECT_ID ist nicht gesetzt (Script Properties).');
+  var llm = new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel);
+  Logger.log('Gemini: ' + llm.generate('Antworte nur mit: OK'));
+  var emb = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel);
+  Logger.log('Embedding-Länge: ' + emb.embed(['Verbindungstest'])[0].length);
+  try {
+    var scores = new VertexRanker(s.vertexProjectId, s.rankingModel).rank('Feiertage im Bestellvorschlag',
+      [{ id: 'a', title: 'Bestellvorschlag', content: 'Feiertage je Land berücksichtigen' }, { id: 'b', title: 'Leergut', content: 'Rücknahme von Pfandflaschen' }]);
+    Logger.log('Reranker: a = ' + scores.a + ', b = ' + scores.b);
+  } catch (exc) {
+    Logger.log('Reranker nicht erreichbar (' + exc.message + '). Die App nutzt dann Gemini bzw. die Reihenfolge ohne Reranker.');
+  }
+}
+
+// ======================================================= Chunking.gs
+
+/**
+ * Chunking: Texte in Abschnitte zerlegen.
+ *
+ * Texte werden an Überschriften getrennt (Jira: h1. bis h6., Confluence: # aus dem HTML), kleine Abschnitte
+ * zusammengelegt, große an Absätzen und Sätzen geteilt (mit Überlappung). Jeder Chunk trägt Titel und Überschrift
+ * im Text, damit er auch allein verständlich ist. Größe: CHUNK_CHARS / CHUNK_OVERLAP (Skripteigenschaften); welche
+ * Werte zu den eigenen Daten passen, sagt die Datenanalyse (Seite „Daten“, im Editor datenanalyse()).
+ */
+
+var CHUNK_VERSION_ = 'v1';       // ändert sich die Art zu trennen, wird alles neu zerlegt
+var CHUNK_MAX_PER_DOC_ = 80;     // Obergrenze je Ticket/Seite
+var RAG_TERMS_MAX_ = 400;        // so viele Wortstämme je Chunk für die Stichwortsuche
+var RAG_PAGE_CHARS_ = 40000;     // so viel Text je Confluence-Seite wird gespeichert
+
+// ---------- Text aus HTML, mit Struktur ----------
+
+function decodeEntities_(text) {
+  return String(text).replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(+n); }).replace(/&amp;/g, '&');
+}
+
+/**
+ * HTML zu Text, aber mit Struktur: Überschriften werden zu „# Titel“ (Ebene = Anzahl #), Absätze und Listenpunkte
+ * zu Zeilen. Text ohne HTML (z. B. schon vom Confluence-Knopf umgewandelt) behält seine Zeilen.
+ */
+function htmlToText_(value) {
+  var t = String(value === null || value === undefined ? '' : value);
+  if (/<[a-z\/!][^>]*>/i.test(t)) {
+    t = t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ');
+    t = t.replace(/<h([1-6])[^>]*>/gi, function (m, n) { return '\n\n' + '######'.slice(0, +n) + ' '; }).replace(/<\/h[1-6]>/gi, '\n\n');
+    t = t.replace(/<li[^>]*>/gi, '\n- ').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|blockquote|pre|table|ul|ol)>/gi, '\n\n')
+      .replace(/<\/(div|tr|section)>/gi, '\n').replace(/<\/t[dh]>/gi, ' | ');
+    t = t.replace(/<[^>]+>/g, ' ');
+  }
+  var lines = decodeEntities_(t).split(/\r?\n/).map(function (l) { return l.replace(/[ \t ]+/g, ' ').replace(/( \|)+\s*$/, '').trim(); })
+    .filter(function (l) { return !/^#{1,6}$/.test(l) && l !== '-'; });
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ---------- Chunking ----------
+
+function chunkConfig_(s) {
+  var chars = Math.min(4000, Math.max(300, parseInt(s.chunkChars, 10) || 1200));
+  var overlap = Math.min(Math.floor(chars / 3), Math.max(0, parseInt(s.chunkOverlap, 10) >= 0 ? parseInt(s.chunkOverlap, 10) : 150));
+  return { chars: chars, overlap: overlap };
+}
+
+/** Kennung des Standes: Modell + Art zu trennen. Passt sie nicht mehr, wird neu zerlegt und eingebettet. */
+function chunkMarker_(s) {
+  var cfg = chunkConfig_(s);
+  return (s.embeddings === 'vertex' ? s.vertexEmbeddingModel : 'ohne') + '|' + CHUNK_VERSION_ + '|' + cfg.chars + '|' + cfg.overlap;
+}
+
+var JIRA_HEADING_ = /^\s*h([1-6])\.\s+(.+?)\s*$/;
+var MD_HEADING_ = /^\s*(#{1,6})\s+(.+?)\s*$/;
+
+/**
+ * Text in Abschnitte nach Überschriften. Jira kennt nur „h1.“ bis „h6.“ („# “ ist dort eine nummerierte Liste),
+ * Confluence-Text trägt „#“ aus htmlToText_. Liefert [{path: 'A › B', name: 'B', text}].
+ */
+function sections_(text, source) {
+  var out = [], stack = [], cur = { path: '', name: '', lines: [] };
+  var push = function () {
+    var body = cur.lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (body || cur.name) out.push({ path: cur.path, name: cur.name, text: body });
+  };
+  String(text || '').split(/\r?\n/).forEach(function (line) {
+    var m = JIRA_HEADING_.exec(line), level = 0, name = '';
+    if (m) { level = +m[1]; name = m[2]; }
+    else if (source !== 'jira' && (m = MD_HEADING_.exec(line))) { level = m[1].length; name = m[2]; }
+    if (!level) { cur.lines.push(line); return; }
+    push();
+    name = name.replace(/[*_{}]+/g, '').trim();
+    stack = stack.filter(function (h) { return h.level < level; });
+    stack.push({ level: level, name: name });
+    cur = { path: stack.map(function (h) { return h.name; }).join(' › '), name: name, lines: [] };
+  });
+  push();
+  return out.filter(function (s) { return s.text || s.name; });
+}
+
+/** Zerlegt einen zu langen Text in Stücke bis max Zeichen: erst an Absätzen, dann an Sätzen, zur Not an Wörtern. */
+function splitLong_(text, max) {
+  var pieces = [];
+  var cut = function (t, seps) {
+    if (t.length <= max) { if (t.trim()) pieces.push(t.trim()); return; }
+    if (!seps.length) {
+      for (var i = 0; i < t.length;) {
+        var end = Math.min(t.length, i + max);
+        if (end < t.length) { var sp = t.lastIndexOf(' ', end); if (sp > i + max / 2) end = sp; }
+        if (t.slice(i, end).trim()) pieces.push(t.slice(i, end).trim());
+        i = end;
+      }
+      return;
+    }
+    var buf = '';
+    t.split(seps[0]).forEach(function (part) {
+      if (!part) return;
+      if (buf && (buf + part).length > max) { cut(buf, seps.slice(1)); buf = ''; }
+      buf += part;
+    });
+    if (buf) cut(buf, seps.slice(1));
+  };
+  cut(text, [/(\n{2,})/, /(\n)/, /((?<=[.!?])\s+)/]);
+  return pieces;
+}
+
+/**
+ * Chunks eines Tickets oder einer Seite: [{chunk_no, heading, text, embed_text}].
+ * embed_text = Titel › Überschrift + Text; das geht ins Embedding, in die Stichwortsuche und an den Reranker.
+ */
+function chunkDoc_(doc, cfg) {
+  var title = String(doc.title || '').trim();
+  var units = [];
+  sections_(doc.body, doc.source).forEach(function (sec) {
+    var head = sec.name ? sec.name + '\n' : '';
+    var room = Math.max(200, cfg.chars - head.length);
+    var parts = sec.text ? splitLong_(sec.text, room) : [''];
+    parts.forEach(function (p, n) { units.push({ path: sec.path, text: (n === 0 ? head : '') + p, cont: n > 0, name: n === 0 ? sec.name : '' }); });
+  });
+  var chunks = [], cur = null;
+  var close = function () { if (cur && cur.text.trim()) chunks.push(cur); cur = null; };
+  units.forEach(function (u) {
+    if (cur && (cur.text.length + 2 + u.text.length > cfg.chars)) {
+      var prev = cur.text;
+      close();
+      if (u.cont && cfg.overlap) {
+        // Fortsetzung desselben Abschnitts: das Ende des vorigen Stücks kommt noch einmal mit (Überlappung).
+        var tail = prev.slice(-cfg.overlap);
+        var sp = tail.indexOf(' ');
+        cur = { heading: u.path, text: '… ' + (sp >= 0 ? tail.slice(sp + 1) : tail), heads: [] };
+      }
+    }
+    if (!cur) cur = { heading: u.path, text: '', heads: [] };
+    cur.text += (cur.text ? '\n\n' : '') + u.text;
+    if (u.name) cur.heads.push(u.name); // Überschriften, die in diesem Stück als eigene Zeile stehen
+  });
+  close();
+  if (!chunks.length) chunks.push({ heading: '', text: '', heads: [] }); // nur Titel (leere Beschreibung)
+  return chunks.slice(0, CHUNK_MAX_PER_DOC_).map(function (ch, n) {
+    var prefix = title + (ch.heading ? ' › ' + ch.heading : '');
+    return { chunk_no: n, heading: ch.heading, heads: ch.heads, text: ch.text, embed_text: (prefix + '\n' + ch.text).trim() };
+  });
+}
+
+function termsOf_(text) { return tokens(text).slice(0, RAG_TERMS_MAX_); }
+
+function distinct_(list) {
+  var seen = {}, out = [];
+  list.forEach(function (x) { if (!seen[x]) { seen[x] = true; out.push(x); } });
+  return out;
+}
+
+// ======================================================= Embedding.gs
+
+/**
+ * Embedding: aus Text wird ein Vektor (eine Zahlenreihe für die Bedeutung).
+ *
+ * VertexEmbedder   Vertex AI (multilingual), für die Suche nach Bedeutung
+ * HashingEmbedder  ohne Netz (Wortstämme und Zeichen-4-Gramme), für Testdaten und als Rückfall
+ * FallbackEmbedder Vertex mit Rückfall auf den Offline-Embedder, wenn Vertex nicht erreichbar ist
+ */
 
 /**
  * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets). Damit nicht jede Seite alle Tickets neu
@@ -1515,899 +1768,83 @@ VertexEmbedder.prototype.embed = function (texts) {
   return vectors;
 };
 
-/**
- * Reranker: Vertex AI Ranking API (Discovery Engine API im selben Projekt). Bekommt die Anfrage und die gefundenen
- * Abschnitte und liefert je Abschnitt eine Relevanz von 0 bis 1. Nur diese eine Adresse ist dafür freigegeben
- * (siehe assertReadOnly_). Im Cloud-Projekt nötig: Discovery Engine API aktiviert, Rolle „Discovery Engine Viewer“.
- */
-function vertexRankUrl(project) {
-  return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
+/** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
+function HashingEmbedder(dim, ngram, ngramWeight) {
+  this.name = 'hashing';
+  this.dim = dim || 2048;
+  this.ngram = ngram || 4;
+  this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
 }
-function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
-/** records: [{id, title, content}] → {id: score}. */
-VertexRanker.prototype.rank = function (query, records) {
-  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
-    json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
-  if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
-  var scores = {};
-  data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
-  return scores;
-};
-
-/** Zum Testen im Editor: prüft Token, Projekt und Modell mit einer kurzen Anfrage. */
-function testVertex() {
-  var s = loadSettings();
-  if (!s.vertexProjectId) throw new Error('VERTEX_PROJECT_ID ist nicht gesetzt (Script Properties).');
-  var llm = new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel);
-  Logger.log('Gemini: ' + llm.generate('Antworte nur mit: OK'));
-  var emb = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel);
-  Logger.log('Embedding-Länge: ' + emb.embed(['Verbindungstest'])[0].length);
-  try {
-    var scores = new VertexRanker(s.vertexProjectId, s.rankingModel).rank('Feiertage im Bestellvorschlag',
-      [{ id: 'a', title: 'Bestellvorschlag', content: 'Feiertage je Land berücksichtigen' }, { id: 'b', title: 'Leergut', content: 'Rücknahme von Pfandflaschen' }]);
-    Logger.log('Reranker: a = ' + scores.a + ', b = ' + scores.b);
-  } catch (exc) {
-    Logger.log('Reranker nicht erreichbar (' + exc.message + '). Die App nutzt dann Gemini bzw. die Reihenfolge ohne Reranker.');
-  }
-}
-
-// ======================================================= BigQuery.gs
-
-/**
- * BigQuery als Datenspeicher (Skripteigenschaft BQ_DATASET schaltet es ein).
- *
- * Warum: Jira und Confluence live abzufragen dauert, und Confluence ist von Google aus nicht erreichbar. Ein
- * Abgleich (Zeitauslöser alle 15 Minuten) liest Jira (nur GET), liest den Confluence-Export aus einem Drive-Ordner,
- * zerlegt neue oder geänderte Texte in Chunks (Rag.gs), berechnet deren Vektoren mit Vertex und schreibt alles in
- * einen EIGENEN Datensatz. Die Seiten lesen dann nur noch aus BigQuery; die Suche (Stichwörter + Vektoren) rechnet
- * BigQuery über die Tabelle chunks, pro Suche wird nur noch die Anfrage selbst eingebettet.
- *
- * Sicherheit:
- *   - Jira und Confluence bleiben nur lesend (assertReadOnly_ in Adapters.gs). Einzige zusätzliche POST-Adresse
- *     ist der Abfrage-Endpunkt von BigQuery.
- *   - Jede SQL-Anweisung läuft durch assertOwnDataset_: nur SELECT, MERGE, DELETE, INSERT und CREATE ... IF NOT
- *     EXISTS, nur Tabellen im eigenen Datensatz, kein DROP/TRUNCATE/ALTER/GRANT, eine Anweisung je Aufruf.
- *   - Daten gehen nur als Parameter in die Abfrage, nie in den SQL-Text.
- *
- * Tabellen im Datensatz:
- *   issues      Jira-Tickets, in_search (Suche/Streams) und in_country (Country Report)
- *   pages       Confluence-Seiten aus dem Export
- *   chunks      Abschnitte der Tickets und Seiten (siehe Rag.gs) mit Wortstämmen und Vektor: darauf läuft die Suche
- *   sync_state  letzter Lauf je Quelle (Zeitpunkt, Ergebnis, Anzahl)
- */
-
-var BQ_HOST_ = 'https://bigquery.googleapis.com/bigquery/v2/projects/';
-var BQ_ROWS_PER_WRITE_ = 200;    // höchstens so viele Zeilen je Schreibanfrage
-var BQ_EMBED_PER_RUN_ = 2500;    // höchstens so viele neue Vektoren (Chunks) je Lauf (Laufzeitgrenze 6 Minuten)
-var BQ_RUN_SECONDS_ = 270;       // danach keine neuen Schreibpakete mehr, Rest im nächsten Lauf
-var BQ_EMBED_CHARS_ = 4500;      // so viel Text je Chunk geht höchstens ins Embedding (Modellgrenze 2.000 Token)
-var BQ_WRITE_CHARS_ = 3500000;   // Zeichen je Schreibanfrage (Grenze 10 MB, Umlaute zählen doppelt)
-var BQ_BACKFILL_DOCS_ = { issues: 400, pages: 120 }; // so viele Tickets/Seiten holt ein Lauf höchstens nach
-var BQ_FULL_EVERY_HOURS_ = 20;   // spätestens so oft ein Vollabgleich (entfernt gelöschte/verschobene Tickets)
-var BQ_OVERLAP_MINUTES_ = 10;    // Überlappung beim Teilabgleich, damit nichts durch die Lücke fällt
-
-// ---------- Sperre für SQL ----------
-
-var BQ_FORBIDDEN_ = /\b(DROP|TRUNCATE|ALTER|GRANT|REVOKE|EXPORT|LOAD|CALL|EXECUTE|BEGIN|COMMIT|ROLLBACK|DECLARE|SET\s+@@|REPLACE\s+TABLE|OR\s+REPLACE)\b/i;
-var BQ_ALLOWED_START_ = /^(SELECT|WITH|MERGE|DELETE\s+FROM|INSERT\s+INTO|CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS|CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS)\b/i;
-
-/** Wirft WriteDisabled, wenn die Anweisung etwas anderes als den eigenen Datensatz anfasst oder gefährlich ist. */
-function assertOwnDataset_(sql, project, dataset) {
-  var body = String(sql).replace(/^\s*--[^\n]*\n/gm, '').trim().replace(/;\s*$/, '');
-  var fail = function (why) { throw new WriteDisabled('BigQuery-Sperre: ' + why); };
-  if (!BQ_ALLOWED_START_.test(body)) fail('nur SELECT, MERGE, DELETE, INSERT und CREATE … IF NOT EXISTS erlaubt');
-  if (BQ_FORBIDDEN_.test(body)) fail('verbotenes Schlüsselwort');
-  if (body.replace(/'[^']*'/g, '').indexOf(';') >= 0) fail('nur eine Anweisung je Aufruf');
-  var own = project + '.' + dataset;
-  var refs = body.match(/`[^`]*`/g) || [];
-  refs.forEach(function (ref) {
-    var name = ref.slice(1, -1);
-    if (name !== own && name.indexOf(own + '.') !== 0) fail('Tabelle außerhalb des eigenen Datensatzes: ' + name);
-  });
-  if (!/^SELECT|^WITH/i.test(body) && !refs.length) fail('Schreibziel muss voll benannt sein (`projekt.datensatz.tabelle`)');
-}
-
-// ---------- Client (REST jobs.query, Google-Anmeldung des Skripts) ----------
-
-function BigQueryClient(s) {
-  if (!/^[A-Za-z0-9_]{1,1024}$/.test(String(s.bqDataset || ''))) throw new ConfigError('BQ_DATASET darf nur Buchstaben, Ziffern und _ enthalten');
-  if (!/^[a-z0-9][a-z0-9.:-]{4,}$/.test(String(s.bqProject || ''))) throw new ConfigError('BQ_PROJECT (oder VERTEX_PROJECT_ID) fehlt');
-  this.project = s.bqProject;
-  this.dataset = s.bqDataset;
-  this.location = s.bqLocation || 'EU';
-  if (!/^[A-Za-z0-9-]{2,40}$/.test(this.location)) throw new ConfigError('BQ_LOCATION ist ungültig (z. B. EU oder europe-west3)');
-}
-/** Voll benannte Tabelle in Backticks. */
-BigQueryClient.prototype.t = function (name) { return '`' + this.project + '.' + this.dataset + '.' + name + '`'; };
-
-/**
- * Führt eine Anweisung aus und liefert die Zeilen als Objekte (Zeitstempel als Date, BOOL/INT64/FLOAT64 als Zahl).
- * params: {name: Wert}; Strings, Zahlen, true/false und Arrays von Zahlen (Vektoren) sind erlaubt.
- */
-BigQueryClient.prototype.query = function (sql, params) {
-  assertOwnDataset_(sql, this.project, this.dataset);
-  var url = BQ_HOST_ + this.project + '/queries';
-  var body = { query: sql, useLegacySql: false, location: this.location, timeoutMs: 30000, maxResults: 20000,
-    parameterMode: 'NAMED', queryParameters: bqParams_(params || {}) };
-  var opts = { headers: bqHeaders_(this.project), json: body, error: SourceUnavailable };
-  var data = requestJson('POST', url, opts);
-  var rows = (data.rows || []).slice();
-  var job = data.jobReference || {};
-  var token = data.pageToken;
-  var schema = data.schema;
-  for (var n = 0; (!data.jobComplete || token) && n < 60; n++) {
-    var params2 = { location: this.location, timeoutMs: 30000, maxResults: 20000 };
-    if (token) params2.pageToken = token;
-    data = requestJson('GET', url + '/' + encodeURIComponent(job.jobId), { headers: bqHeaders_(this.project), params: params2, error: SourceUnavailable });
-    if (data.jobComplete) { schema = data.schema; rows = rows.concat(data.rows || []); token = data.pageToken; }
-  }
-  if (!data.jobComplete) throw new SourceUnavailable('BigQuery-Abfrage dauert zu lange');
-  return bqRows_(schema, rows);
-};
-
-function bqHeaders_(project) {
-  try {
-    return vertexHeaders(project);
-  } catch (e) {
-    throw new SourceUnavailable('Kein Google-Token für BigQuery. Bitte die Web-App einmal neu autorisieren.');
-  }
-}
-
-function bqParams_(params) {
-  return Object.keys(params).map(function (name) {
-    var v = params[name];
-    if (Array.isArray(v)) {
-      return { name: name, parameterType: { type: 'ARRAY', arrayType: { type: 'FLOAT64' } },
-        parameterValue: { arrayValues: v.map(function (x) { return { value: String(+x) }; }) } };
-    }
-    var type = typeof v === 'number' ? (Math.floor(v) === v ? 'INT64' : 'FLOAT64') : typeof v === 'boolean' ? 'BOOL' : 'STRING';
-    return { name: name, parameterType: { type: type }, parameterValue: v === null || v === undefined ? {} : { value: String(v) } };
-  });
-}
-
-function bqValue_(field, cell) {
-  var v = cell === null || cell === undefined ? null : cell.v;
-  if (field.mode === 'REPEATED') return (v || []).map(function (x) { return bqValue_({ type: field.type }, x); });
-  if (v === null || v === undefined) return null;
-  switch (field.type) {
-    case 'TIMESTAMP': return new Date(Math.round(parseFloat(v) * 1000));
-    case 'BOOL': case 'BOOLEAN': return v === true || v === 'true';
-    case 'INT64': case 'INTEGER': return parseInt(v, 10);
-    case 'FLOAT64': case 'FLOAT': return parseFloat(v);
-    default: return String(v);
-  }
-}
-
-function bqRows_(schema, rows) {
-  var fields = (schema && schema.fields) || [];
-  return rows.map(function (r) {
-    var o = {};
-    fields.forEach(function (f, i) { o[f.name] = bqValue_(f, r.f[i]); });
-    return o;
-  });
-}
-
-// ---------- Tabellen ----------
-
-BigQueryClient.prototype.ensureSchema = function () {
-  // DDL nimmt keine Parameter; der Ort ist oben auf Buchstaben, Ziffern und - geprüft.
-  this.query('-- op: schema\nCREATE SCHEMA IF NOT EXISTS `' + this.project + '.' + this.dataset + "` OPTIONS(location = '" + this.location + "')");
-  this.query('-- op: schema\nCREATE TABLE IF NOT EXISTS ' + this.t('issues') + ' (key STRING NOT NULL, summary STRING, description STRING, ' +
-    'status STRING, reporter STRING, updated TIMESTAMP, created TIMESTAMP, resolved TIMESTAMP, stream STRING, epic STRING, ' +
-    'issue_type STRING, url STRING, board_scope STRING, in_search BOOL, in_country BOOL, text_hash STRING, emb_model STRING, ' +
-    'embedding ARRAY<FLOAT64>, synced_at TIMESTAMP) CLUSTER BY key');
-  this.query('-- op: schema\nCREATE TABLE IF NOT EXISTS ' + this.t('chunks') + ' (chunk_id STRING NOT NULL, source STRING, doc_id STRING, ' +
-    'chunk_no INT64, heading STRING, text STRING, terms ARRAY<STRING>, n_terms INT64, emb_model STRING, embedding ARRAY<FLOAT64>, ' +
-    'synced_at TIMESTAMP) CLUSTER BY source, doc_id');
-  this.query('-- op: schema\nCREATE TABLE IF NOT EXISTS ' + this.t('pages') + ' (id STRING NOT NULL, title STRING, body STRING, ' +
-    'space STRING, url STRING, text_hash STRING, emb_model STRING, embedding ARRAY<FLOAT64>, synced_at TIMESTAMP)');
-  this.query('-- op: schema\nCREATE TABLE IF NOT EXISTS ' + this.t('sync_state') + ' (source STRING NOT NULL, mark TIMESTAMP, ' +
-    'last_run TIMESTAMP, last_full TIMESTAMP, ok BOOL, note STRING, row_count INT64)');
-};
-
-BigQueryClient.prototype.state = function () {
-  var out = {};
-  this.query('-- op: state-read\nSELECT source, mark, last_run, last_full, ok, note, row_count FROM ' + this.t('sync_state'))
-    .forEach(function (r) { out[r.source] = r; });
-  return out;
-};
-BigQueryClient.prototype.saveState = function (source, st) {
-  this.query('-- op: state-write\nMERGE ' + this.t('sync_state') + ' T USING (SELECT @source AS source) S ON T.source = S.source ' +
-    'WHEN MATCHED THEN UPDATE SET mark = TIMESTAMP(@mark), last_run = TIMESTAMP(@last_run), last_full = TIMESTAMP(@last_full), ' +
-    'ok = @ok, note = @note, row_count = @rows ' +
-    'WHEN NOT MATCHED THEN INSERT (source, mark, last_run, last_full, ok, note, row_count) ' +
-    'VALUES (@source, TIMESTAMP(@mark), TIMESTAMP(@last_run), TIMESTAMP(@last_full), @ok, @note, @rows)', {
-    source: source, mark: isoOrNull_(st.mark), last_run: isoOrNull_(st.last_run), last_full: isoOrNull_(st.last_full),
-    ok: !!st.ok, note: String(st.note || '').slice(0, 500), rows: st.row_count || 0
-  });
-};
-
-function isoOrNull_(d) { return d ? new Date(d).toISOString() : null; }
-
-/** Kurzer Fingerabdruck eines Textes: ändert er sich, wird neu eingebettet. */
-function textHash_(text) {
-  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8)).slice(0, 22);
-}
-
-function issueText_(i) { return i.summary + '. ' + i.description; }
-function pageText_(p) { return p.title + '. ' + p.body; }
-
-var BQ_ISSUE_COLS_ = [['key', 'S'], ['summary', 'S'], ['description', 'S'], ['status', 'S'], ['reporter', 'S'], ['updated', 'T'],
-  ['created', 'T'], ['resolved', 'T'], ['stream', 'S'], ['epic', 'S'], ['issue_type', 'S'], ['url', 'S'], ['board_scope', 'S'],
-  ['in_search', 'B'], ['in_country', 'B']];
-var BQ_PAGE_COLS_ = [['id', 'S'], ['title', 'S'], ['body', 'S'], ['space', 'S'], ['url', 'S']];
-
-function bqTable_(table) {
-  return table === 'issues'
-    ? { name: 'issues', source: 'jira', key: 'key', title: 'summary', body: 'description', cols: BQ_ISSUE_COLS_, textOf: issueText_ }
-    : { name: 'pages', source: 'confluence', key: 'id', title: 'title', body: 'body', cols: BQ_PAGE_COLS_, textOf: pageText_ };
-}
-
-/** Zeilen in Pakete teilen, die unter der Größengrenze einer Anfrage bleiben. */
-function bqBatches_(rows) {
-  var out = [], batch = [], size = 0;
-  rows.forEach(function (r) {
-    var n = JSON.stringify(r).length;
-    if (batch.length && (size + n > BQ_WRITE_CHARS_ || batch.length >= BQ_ROWS_PER_WRITE_)) { out.push(batch); batch = []; size = 0; }
-    batch.push(r); size += n;
-  });
-  if (batch.length) out.push(batch);
-  return out;
-}
-
-/**
- * Zerlegt Tickets/Seiten in Chunks (Rag.gs), bettet sie mit Vertex ein und schreibt sie in die Tabelle chunks.
- * docs: [{k, title, body}]. Höchstens report.embedBudget neue Vektoren je Lauf und nur bis report.deadline; was
- * nicht mehr drankommt, bleibt für den nächsten Lauf. Liefert {k: true} für alles, was fertig geschrieben ist.
- */
-function writeChunks_(bq, t, docs, s, embedder, runIso, report) {
-  var cfg = chunkConfig_(s), taken = [], texts = [];
-  for (var d = 0; d < docs.length; d++) {
-    var chunks = chunkDoc_({ source: t.source, title: docs[d].title, body: docs[d].body }, cfg);
-    if (embedder && chunks.length > report.embedBudget) break;
-    if (embedder) report.embedBudget -= chunks.length;
-    taken.push({ k: docs[d].k, chunks: chunks });
-    chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, BQ_EMBED_CHARS_)); });
-  }
-  var vecs = null;
-  if (embedder && texts.length) {
-    try {
-      vecs = embedder.embed(texts);
-      report.embedded += texts.length;
-    } catch (exc) {
-      if (!(exc instanceof LlmUnavailable)) throw exc;
-      report.notes.push('Vektoren fehlen (' + exc.message + '), nächster Lauf versucht es wieder');
-      return {};
-    }
-  }
-  var n = 0, done = {};
-  var groups = bqBatches_(taken.map(function (doc) {
-    return { k: doc.k, rows: doc.chunks.map(function (ch) {
-      var terms = termsOf_(ch.embed_text), vec = vecs ? vecs[n] : null;
-      n += 1;
-      return { chunk_id: t.source + ':' + doc.k + '#' + ch.chunk_no, source: t.source, doc_id: doc.k, chunk_no: ch.chunk_no, heading: ch.heading,
-        text: ch.text, terms: terms, n_terms: terms.length, emb_model: vec ? s.vertexEmbeddingModel : null,
-        embedding: vec ? vec.map(function (x) { return Math.round(x * 1e5) / 1e5; }) : [] };
-    }) };
-  }));
-  for (var g = 0; g < groups.length; g++) {
-    if (Date.now() > report.deadline) { report.notes.push('Zeit knapp, Rest im nächsten Lauf'); break; }
-    var rows = [];
-    groups[g].forEach(function (doc) { rows = rows.concat(doc.rows); });
-    // Erst die alten Chunks dieser Tickets/Seiten weg, dann die neuen hinein.
-    bq.query('-- op: chunks-delete\nDELETE FROM ' + bq.t('chunks') + ' WHERE source = @source AND doc_id IN UNNEST(JSON_VALUE_ARRAY(@ids))',
-      { source: t.source, ids: JSON.stringify(groups[g].map(function (doc) { return doc.k; })) });
-    bq.query('-- op: chunks-insert\nINSERT INTO ' + bq.t('chunks') + ' (chunk_id, source, doc_id, chunk_no, heading, text, terms, n_terms, emb_model, embedding, synced_at) ' +
-      "SELECT JSON_VALUE(r, '$.chunk_id'), JSON_VALUE(r, '$.source'), JSON_VALUE(r, '$.doc_id'), CAST(JSON_VALUE(r, '$.chunk_no') AS INT64), " +
-      "JSON_VALUE(r, '$.heading'), JSON_VALUE(r, '$.text'), JSON_VALUE_ARRAY(r, '$.terms'), CAST(JSON_VALUE(r, '$.n_terms') AS INT64), " +
-      "JSON_VALUE(r, '$.emb_model'), ARRAY(SELECT CAST(x AS FLOAT64) FROM UNNEST(JSON_VALUE_ARRAY(r, '$.embedding')) AS x WITH OFFSET o ORDER BY o), " +
-      'TIMESTAMP(@run) FROM UNNEST(JSON_QUERY_ARRAY(@rows)) AS r', { rows: JSON.stringify(rows), run: runIso });
-    groups[g].forEach(function (doc) { done[doc.k] = true; });
-  }
-  return done;
-}
-
-/**
- * Schreibt Zeilen per MERGE. Vorher: welche Texte sind neu oder geändert (Fingerabdruck), oder mit einer anderen
- * Chunk-Einstellung zerlegt (Kennung in emb_model)? Nur die werden neu zerlegt und eingebettet. Zeilen, die in diesem
- * Lauf nicht mehr drankommen, bekommen keinen Fingerabdruck; backfill_ holt sie in den nächsten Läufen nach.
- * onlyChanged: nur neue/geänderte Zeilen schreiben (Confluence); sonst alle (Jira, wegen Status & Co.).
- */
-function bqUpsert_(bq, table, rows, s, embedder, runIso, report, onlyChanged) {
-  if (!rows.length) return;
-  var t = bqTable_(table), marker = chunkMarker_(s);
-  var existing = {};
-  for (var g = 0; g < rows.length; g += 5000) {
-    var keys = rows.slice(g, g + 5000).map(function (r) { return r[t.key]; });
-    bq.query('-- op: existing-' + table + '\nSELECT ' + t.key + ' AS k, text_hash, emb_model FROM ' + bq.t(table) +
-      ' WHERE ' + t.key + ' IN UNNEST(JSON_VALUE_ARRAY(@keys))', { keys: JSON.stringify(keys) })
-      .forEach(function (r) { existing[r.k] = r; });
-  }
-  var hashes = {};
-  var changed = rows.filter(function (r) {
-    var h = hashes[r[t.key]] = textHash_(t.textOf(r));
-    var e = existing[r[t.key]];
-    return !e || e.text_hash !== h || e.emb_model !== marker;
-  });
-  var done = changed.length ? writeChunks_(bq, t, changed.map(function (r) { return { k: r[t.key], title: r[t.title], body: r[t.body] }; }),
-    s, embedder, runIso, report) : {};
-  if (Object.keys(done).length < changed.length) report.pending = true;
-  var write = (onlyChanged ? changed : rows).map(function (r) {
-    var o = {}, k = r[t.key], e = existing[k];
-    t.cols.forEach(function (c) { var v = r[c[0]]; o[c[0]] = v instanceof Date ? v.toISOString() : v === undefined ? null : v; });
-    // Fingerabdruck nur, wenn die Chunks zum Text passen.
-    o.text_hash = done[k] || (e && e.text_hash === hashes[k] && e.emb_model === marker) ? hashes[k] : null;
-    o.emb_model = done[k] ? marker : null;
-    return o;
-  });
-  var batches = bqBatches_(write);
-  for (var b = 0; b < batches.length; b++) {
-    if (Date.now() > report.deadline) { report.pending = true; report.notes.push('Zeit knapp, Rest im nächsten Lauf'); break; }
-    bq.query(bqMergeSql_(bq, table, t.key, t.cols), { rows: JSON.stringify(batches[b]), run: runIso });
-  }
-}
-
-/** Tickets/Seiten ohne passende Chunks (Rest aus früheren Läufen, neue Chunk-Einstellung) nachträglich zerlegen. */
-function backfill_(bq, s, embedder, runIso, report) {
-  var marker = chunkMarker_(s);
-  ['issues', 'pages'].forEach(function (table) {
-    if ((embedder && report.embedBudget <= 0) || Date.now() > report.deadline) return;
-    var t = bqTable_(table);
-    // Voller Text (wie beim Abgleich), damit der Fingerabdruck derselbe ist und nichts doppelt eingebettet wird.
-    var rows = bq.query('-- op: backfill-' + table + '\nSELECT ' + t.key + ' AS k, IFNULL(' + t.title + ", '') AS title, IFNULL(" + t.body + ", '') AS body FROM " +
-      bq.t(table) + ' WHERE text_hash IS NULL OR emb_model IS NULL OR emb_model != @marker LIMIT @n', { marker: marker, n: BQ_BACKFILL_DOCS_[table] });
-    if (!rows.length) return;
-    var done = writeChunks_(bq, t, rows, s, embedder, runIso, report);
-    var ok = rows.filter(function (r) { return done[r.k]; }).map(function (r) { return { k: r.k, text_hash: textHash_(r.title + '. ' + r.body) }; });
-    if (ok.length < rows.length || rows.length >= BQ_BACKFILL_DOCS_[table]) report.pending = true;
-    bqBatches_(ok).forEach(function (batch) {
-      bq.query('-- op: mark-' + table + '\nMERGE ' + bq.t(table) + " T USING (SELECT JSON_VALUE(r, '$.k') AS k, JSON_VALUE(r, '$.text_hash') AS text_hash " +
-        'FROM UNNEST(JSON_QUERY_ARRAY(@rows)) AS r) S ON T.' + t.key + ' = S.k ' +
-        'WHEN MATCHED THEN UPDATE SET text_hash = S.text_hash, emb_model = @marker', { rows: JSON.stringify(batch), marker: marker });
-    });
-  });
-}
-
-function bqMergeSql_(bq, table, keyCol, cols) {
-  var sel = cols.map(function (c) {
-    var j = "JSON_VALUE(r, '$." + c[0] + "')";
-    return (c[1] === 'T' ? 'TIMESTAMP(' + j + ')' : c[1] === 'B' ? 'CAST(' + j + ' AS BOOL)' : j) + ' AS ' + c[0];
-  });
-  sel.push("JSON_VALUE(r, '$.text_hash') AS text_hash", "JSON_VALUE(r, '$.emb_model') AS emb_model");
-  var set = cols.filter(function (c) { return c[0] !== keyCol; }).map(function (c) { return c[0] + ' = S.' + c[0]; });
-  set.push('text_hash = S.text_hash', 'emb_model = IFNULL(S.emb_model, T.emb_model)', 'synced_at = TIMESTAMP(@run)');
-  var names = cols.map(function (c) { return c[0]; }).concat(['text_hash', 'emb_model', 'synced_at']);
-  var vals = cols.map(function (c) { return 'S.' + c[0]; }).concat(['S.text_hash', 'S.emb_model', 'TIMESTAMP(@run)']);
-  return '-- op: merge-' + table + '\nMERGE ' + bq.t(table) + ' T USING (SELECT ' + sel.join(', ') +
-    ' FROM UNNEST(JSON_QUERY_ARRAY(@rows)) AS r) S ON T.' + keyCol + ' = S.' + keyCol +
-    ' WHEN MATCHED THEN UPDATE SET ' + set.join(', ') +
-    ' WHEN NOT MATCHED THEN INSERT (' + names.join(', ') + ') VALUES (' + vals.join(', ') + ')';
-}
-
-// ---------- Abgleich Jira ----------
-
-/** Jira-Tickets für den Abgleich: Suche/Streams und Country Report getrennt markiert, nach Key zusammengeführt. */
-function jiraSyncRows_(reader) {
-  var byKey = {}, order = [];
-  var put = function (i, flags) {
-    if (!byKey[i.key]) { byKey[i.key] = cloneIssue_(i, { in_search: false, in_country: false }); order.push(i.key); }
-    Object.keys(flags).forEach(function (k) { byKey[i.key][k] = flags[k]; });
-  };
-  reader.countryIssues().forEach(function (i) { put(i, { in_country: true }); });
-  reader.searchIssues().forEach(function (i) { put(i, { in_search: true, stream: i.stream, board_scope: i.board_scope }); });
-  return order.map(function (k) { return byKey[k]; });
-}
-
-function syncJira_(c, bq, st, full, runAt, report) {
-  var reader = new JiraRestReader(c.settings);
-  var prev = st.jira || {};
-  if (!full && prev.mark) {
-    reader.since = Math.ceil((runAt - prev.mark) / 60000) + BQ_OVERLAP_MINUTES_;
-  }
-  var rows = jiraSyncRows_(reader);
-  var runIso = runAt.toISOString();
-  bqUpsert_(bq, 'issues', rows, c.settings, syncEmbedder_(c), runIso, report);
-  if (full) {
-    // Was Jira nicht mehr liefert (gelöscht, verschoben), fliegt raus. Über die Keys, nicht über die Zeit: so bleibt
-    // auch bei einem abgebrochenen Lauf nichts Gültiges auf der Strecke.
-    bq.query('-- op: prune-issues\nDELETE FROM ' + bq.t('issues') + ' WHERE key NOT IN UNNEST(JSON_VALUE_ARRAY(@keys))',
-      { keys: JSON.stringify(rows.map(function (r) { return r.key; })) });
-    pruneChunks_(bq, 'jira', rows.map(function (r) { return r.key; }));
-  }
-  report.jira = rows.length;
-  return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
-    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets', row_count: rows.length };
-}
-
-function pruneChunks_(bq, source, keys) {
-  bq.query('-- op: chunks-prune\nDELETE FROM ' + bq.t('chunks') + ' WHERE source = @source AND doc_id NOT IN UNNEST(JSON_VALUE_ARRAY(@keys))',
-    { source: source, keys: JSON.stringify(keys) });
-}
-
-/** Für den Abgleich nur Vertex (die Vektoren müssen zur Suche passen); ohne Vertex wird ohne Vektoren gespeichert. */
-function syncEmbedder_(c) {
-  var s = c.settings;
-  if (s.embeddings !== 'vertex') return null;
-  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel);
-  e.batch = 12; // lange Tickets: so bleibt jedes Paket unter der Token-Grenze je Anfrage
-  return e;
-}
-
-// ---------- Abgleich Confluence (Export im Drive-Ordner) ----------
-
-/**
- * Liest den Confluence-Export aus dem Drive-Ordner CONFLUENCE_EXPORT_FOLDER_ID:
- *   - ZIP aus „Bereich exportieren → HTML“ (Bereichs-Admin), die Seiten heißen Titel_12345.html
- *   - einzelne .html-Dateien
- *   - .doc aus „Seite exportieren → Word“ (MIME-HTML, auch ohne Admin-Rechte möglich)
- * Liefert {pages, updated} (updated = jüngste Änderung im Ordner).
- */
-function readConfluenceExport_(folderId, baseUrl) {
-  var it = DriveApp.getFolderById(folderId).getFiles();
-  var files = [];
-  while (it.hasNext()) files.push(it.next());
-  // Neueste Datei zuerst: steht eine Seite in mehreren Exporten, gilt der jüngste Stand.
-  files = sortBy(files.map(function (f) { return { f: f, at: f.getLastUpdated() }; }), function (x) { return -x.at.getTime(); });
-  var pages = [], seen = {}, updated = null;
-  var push = function (p) {
-    if (p && p.body && !seen[p.id]) { seen[p.id] = true; p.body = p.body.slice(0, RAG_PAGE_CHARS_); pages.push(p); }
-  };
-  var add = function (name, html) { push(parseConfluenceHtml_(name, html, baseUrl)); };
-  files.forEach(function (x) {
-    var f = x.f, name = f.getName();
-    if (!updated || x.at > updated) updated = x.at;
-    if (/\.zip$/i.test(name)) {
-      var blob = f.getBlob();
-      if (blob.setContentType) blob.setContentType('application/zip');
-      Utilities.unzip(blob).forEach(function (b) {
-        var n = b.getName();
-        if (/\.html?$/i.test(n) && !/(^|\/)index\.html?$/i.test(n)) add(n, b.getDataAsString('UTF-8'));
+HashingEmbedder.prototype.embed = function (texts) {
+  var self = this;
+  return texts.map(function (text) {
+    var vec = new Array(self.dim);
+    for (var i = 0; i < self.dim; i++) vec[i] = 0;
+    tokens(text).forEach(function (tok) {
+      var feats = [['w:' + tok, 1.0]];
+      var padded = '_' + tok + '_';
+      for (var j = 0; j < Math.max(padded.length - self.ngram + 1, 0); j++) {
+        feats.push(['g:' + padded.slice(j, j + self.ngram), self.ngramWeight]);
+      }
+      feats.forEach(function (f) {
+        var h = crc32(f[0]);
+        var sign = (h >>> 31) & 1 ? 1.0 : -1.0;
+        vec[h % self.dim] += sign * f[1];
       });
-    } else if (/\.json$/i.test(name)) {
-      confluenceJsonPages_(f.getBlob().getDataAsString('UTF-8'), name).forEach(push);
-    } else if (/\.html?$/i.test(name)) {
-      add(name, f.getBlob().getDataAsString('UTF-8'));
-    } else if (/\.doc$/i.test(name)) {
-      add(name, mimeHtml_(f.getBlob().getDataAsString('UTF-8')));
-    }
-  });
-  return { pages: pages, updated: updated };
-}
-
-/**
- * Datei vom Confluence-Knopf (Confluence-Knopf.html): {format: 'confluence-pages', space, pages: [{id, title, body, url}]},
- * body als Confluence-HTML. Der Knopf liest im Browser mit der eigenen Anmeldung, nur lesend.
- */
-function confluenceJsonPages_(text, name) {
-  var data;
-  try { data = JSON.parse(text); } catch (e) { throw new SourceUnavailable('Confluence-Datei ' + name + ' ist kein gültiges JSON'); }
-  if (!data || data.format !== 'confluence-pages' || !Array.isArray(data.pages)) return [];
-  var safeUrl = function (u) { return /^https:\/\//i.test(String(u || '')) ? String(u) : ''; };
-  return data.pages.map(function (p) {
-    return { id: String(p.id || ''), title: String(p.title || ''), body: htmlToText_(p.body || ''),
-      space: String(p.space || data.space || ''), url: safeUrl(p.url) };
-  }).filter(function (p) { return p.id && p.title; });
-}
-
-/** Confluence aus dem Drive-Ordner, für den Betrieb ohne BigQuery. */
-function DriveConfluence(s) { this.s = s; }
-DriveConfluence.prototype.pages = function () {
-  try {
-    return readConfluenceExport_(this.s.confluenceExportFolderId, this.s.confluenceUrl).pages;
-  } catch (exc) {
-    if (exc instanceof SourceUnavailable) throw exc;
-    throw new SourceUnavailable('Confluence-Export im Drive-Ordner nicht lesbar: ' + safeFetchMessage_(exc));
-  }
-};
-
-/** HTML-Teil einer Word-Export-Datei (MIME, quoted-printable). */
-function mimeHtml_(text) {
-  var start = text.search(/<html[\s>]/i), end = text.search(/<\/html>/i);
-  var html = start >= 0 ? text.slice(start, end > start ? end + 7 : undefined) : text;
-  if (/quoted-printable/i.test(text)) {
-    html = html.replace(/=\r?\n/g, '');
-    try {
-      html = decodeURIComponent(html.replace(/%/g, '%25').replace(/=([0-9A-F]{2})/g, '%$1'));
-    } catch (e) {
-      html = html.replace(/=([0-9A-F]{2})/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); });
-    }
-  }
-  return html;
-}
-
-function parseConfluenceHtml_(fileName, html, baseUrl) {
-  var t = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  var full = t ? stripHtml(t[1]) : '';
-  var space = '', title = full;
-  var sep = full.indexOf(' : ');
-  if (sep > 0) { space = full.slice(0, sep).trim(); title = full.slice(sep + 3).trim(); }
-  var base = String(fileName).split('/').pop().replace(/\.(html?|doc)$/i, '');
-  var idm = /(?:^|_)(\d{3,})$/.exec(base);
-  var id = idm ? idm[1] : base;
-  var bodyHtml = html;
-  var main = html.search(/id="main-content"/i);
-  if (main >= 0) {
-    bodyHtml = html.slice(html.indexOf('>', main) + 1);
-    var stop = bodyHtml.search(/class="pageSection|id="footer"|<\/body>/i);
-    if (stop >= 0) bodyHtml = bodyHtml.slice(0, Math.max(0, bodyHtml.lastIndexOf('<', stop)));
-  } else {
-    var b = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(html);
-    if (b) bodyHtml = b[1];
-  }
-  var body = htmlToText_(bodyHtml);
-  if (!title) title = base.replace(/_\d+$/, '').replace(/[-_]+/g, ' ');
-  var url = idm && baseUrl ? baseUrl.replace(/\/+$/, '') + '/pages/viewpage.action?pageId=' + id : '';
-  return { id: id, title: title, body: body, space: space, url: url };
-}
-
-function syncConfluence_(c, bq, st, full, runAt, report) {
-  var s = c.settings;
-  var prev = st.confluence || {};
-  var exp;
-  if (s.confluenceExportFolderId) {
-    exp = readConfluenceExport_(s.confluenceExportFolderId, s.confluenceUrl);
-  } else {
-    // Ohne Export-Ordner direkt aus Confluence (nur wenn es erreichbar ist, siehe testConfluence), einmal am Tag.
-    if (!full && prev.ok && prev.last_full) { report.confluence = 'täglich'; return null; }
-    exp = { pages: new ConfluenceRest(s).pages(), updated: runAt };
-  }
-  if (!full && prev.mark && exp.updated && exp.updated <= prev.mark && prev.ok) {
-    report.confluence = 'unverändert';
-    return null; // nichts Neues im Ordner
-  }
-  var runIso = runAt.toISOString();
-  bqUpsert_(bq, 'pages', exp.pages, s, syncEmbedder_(c), runIso, report, true);
-  // Der Ordner ist immer der ganze Stand: Seiten, die nicht mehr drin sind, fliegen raus.
-  bq.query('-- op: prune-pages\nDELETE FROM ' + bq.t('pages') + ' WHERE id NOT IN UNNEST(JSON_VALUE_ARRAY(@keys))',
-    { keys: JSON.stringify(exp.pages.map(function (p) { return p.id; })) });
-  pruneChunks_(bq, 'confluence', exp.pages.map(function (p) { return p.id; }));
-  report.confluence = exp.pages.length;
-  // Nicht fertig geworden (Zeit): Ordner beim nächsten Lauf erneut lesen; schon Geschriebenes wird übersprungen.
-  return { mark: report.pending ? prev.mark : exp.updated || runAt, last_run: runAt, last_full: runAt, ok: true,
-    note: exp.pages.length + (s.confluenceExportFolderId ? ' Seiten aus dem Export' : ' Seiten direkt aus Confluence'), row_count: exp.pages.length };
-}
-
-// ---------- Abgleich: Einstieg für Zeitauslöser und Editor ----------
-
-/**
- * Einmal im Editor ausführen: legt Datensatz und Tabellen an, gleicht einmal komplett ab und richtet den
- * Zeitauslöser (alle 15 Minuten) ein. Braucht BQ_DATASET in den Skripteigenschaften.
- */
-function abgleichEinrichten() {
-  var c = buildContainer();
-  if (!c.bq && c.store) return storeEinrichten_(c);
-  if (!c.bq) throw new ConfigError('BQ_DATASET oder STORE_FOLDER_ID fehlt in den Skripteigenschaften.');
-  c.bq.ensureSchema();
-  ScriptApp.getProjectTriggers().forEach(function (tr) {
-    if (tr.getHandlerFunction() === 'abgleich') ScriptApp.deleteTrigger(tr);
-  });
-  ScriptApp.newTrigger('abgleich').timeBased().everyMinutes(15).create();
-  var report = runSync_(c, true);
-  Logger.log('Eingerichtet. Zeitauslöser alle 15 Minuten. ' + syncSummary_(report));
-  return report;
-}
-
-/** Zeitauslöser (alle 15 Minuten): Teilabgleich, einmal täglich Vollabgleich. */
-function abgleich() { return runSync_(buildContainer(), false); }
-
-/** Im Editor: sofort alles neu abgleichen (z. B. nach einem neuen Confluence-Export). */
-function abgleichVoll() { return runSync_(buildContainer(), true); }
-
-function runSync_(c, forceFull) {
-  if (!c.bq && c.store) return runStoreSync_(c, forceFull);
-  if (!c.bq) throw new ConfigError('BQ_DATASET oder STORE_FOLDER_ID fehlt in den Skripteigenschaften.');
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) { Logger.log('Abgleich läuft schon, dieser Lauf entfällt.'); return { skipped: true }; }
-  var report = { jira: 0, confluence: '-', embedded: 0, notes: [], ok: true, pending: false,
-    embedBudget: BQ_EMBED_PER_RUN_, deadline: Date.now() + BQ_RUN_SECONDS_ * 1000 };
-  try {
-    var bq = c.bq;
-    var st = bq.state();
-    var runAt = new Date();
-    var jiraPrev = st.jira || {};
-    var full = forceFull || !jiraPrev.last_full || (runAt - jiraPrev.last_full) > BQ_FULL_EVERY_HOURS_ * 3600000;
-    var sources = [['jira', function () { return syncJira_(c, bq, st, full, runAt, report); }]];
-    if (c.settings.confluenceExportFolderId || (c.settings.confluenceUrl && c.settings.confluencePat)) sources.push(['confluence', function () { return syncConfluence_(c, bq, st, full, runAt, report); }]);
-    sources.forEach(function (src) {
-      var res;
-      try {
-        res = src[1]();
-      } catch (exc) {
-        if (exc instanceof WriteDisabled || exc instanceof ConfigError) throw exc;
-        report.ok = false;
-        report.notes.push(src[0] + ': ' + safeFetchMessage_(exc));
-        var old = st[src[0]] || {};
-        res = { mark: old.mark, last_run: runAt, last_full: old.last_full, ok: false, note: safeFetchMessage_(exc), row_count: old.row_count };
-      }
-      if (res) {
-        if (report.notes.length && res.ok) res.note += ' · ' + report.notes.join(' · ');
-        bq.saveState(src[0], res);
-      }
     });
-    try {
-      backfill_(bq, c.settings, syncEmbedder_(c), runAt.toISOString(), report);
-    } catch (exc) {
-      if (exc instanceof WriteDisabled) throw exc;
-      report.notes.push('Nachbetten: ' + safeFetchMessage_(exc));
-    }
-    if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
-    // Hat sich etwas geändert: alte Listen im Cache verwerfen. Danach den Cache füllen (falls leer), damit die erste
-    // Person nach dem Abgleich nicht wartet.
-    if (full || report.jira) bumpCacheVersion_('jira');
-    if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
-    var fresh = buildContainer(c.settings);
-    try { fresh.jira.dashboardIssues(); fresh.jira.searchIssues(); } catch (e) { report.notes.push('Cache: ' + safeFetchMessage_(e)); }
-  } finally {
-    lock.releaseLock();
-  }
-  Logger.log(syncSummary_(report));
-  return report;
-}
-
-function syncSummary_(r) {
-  return 'Abgleich ' + (r.ok ? 'fertig' : 'mit Fehlern') + ': Jira ' + r.jira + ' Tickets, Confluence ' + r.confluence + ' Seiten' +
-    ', neu eingebettet ' + r.embedded + ' Abschnitte' + (r.notes.length ? '. Hinweise: ' + r.notes.join(' | ') : '');
-}
-
-// ---------- Lesen aus BigQuery (die Seiten der App) ----------
-
-var BQ_ISSUE_SELECT_ = 'key, summary, description, status, reporter, updated, url, stream, epic, issue_type, created, resolved, board_scope';
-
-function bqIssue_(r) {
-  var o = {};
-  BQ_ISSUE_SELECT_.split(', ').forEach(function (k) { o[k] = r[k] === undefined ? null : r[k]; });
-  o.summary = o.summary || ''; o.description = o.description || ''; o.status = o.status || ''; o.reporter = o.reporter || '';
-  o.issue_type = o.issue_type || 'Story';
-  return o;
-}
-
-/** Jira-Daten aus BigQuery. „Meine Tickets“ fragt weiter live in Jira (immer aktuell, kleine Abfrage). */
-function BigQueryJira(bq, live) { this.bq = bq; this.live = live; }
-BigQueryJira.prototype.searchIssues = function () {
-  return this.bq.query('-- op: search-issues\nSELECT ' + BQ_ISSUE_SELECT_ + ' FROM ' + this.bq.t('issues') +
-    ' WHERE in_search ORDER BY updated DESC').map(bqIssue_);
-};
-BigQueryJira.prototype.dashboardIssues = function () {
-  return this.bq.query('-- op: dashboard-issues\nSELECT ' + BQ_ISSUE_SELECT_.replace('stream, ', 'IF(in_country, NULL, stream) AS stream, ')
-    .replace('board_scope', "IF(in_country, 'adfcr', COALESCE(board_scope, stream)) AS board_scope") + ' FROM ' + this.bq.t('issues') +
-    ' WHERE in_country OR in_search ORDER BY in_country DESC, updated DESC').map(bqIssue_);
-};
-BigQueryJira.prototype.issuesByReporter = function (email) { return this.live.issuesByReporter(email); };
-
-function BigQueryConfluence(bq) { this.bq = bq; }
-BigQueryConfluence.prototype.pages = function () {
-  return this.bq.query('-- op: pages\nSELECT id, title, SUBSTR(body, 1, 6000) AS body, space, url FROM ' + this.bq.t('pages') + ' ORDER BY title').map(function (r) {
-    return { id: r.id, title: r.title || '', body: r.body || '', space: r.space || '', url: r.url || '' };
+    return l2_(vec);
   });
 };
 
 /**
- * Ähnlichkeitssuche für die älteren Seiten (Wissen, Ticketprüfung): nutzt dieselbe Suche über die Chunks (Rag.gs).
- * Nur die Anfrage wird eingebettet (ein Vertex-Aufruf), den Rest rechnet BigQuery. Dokumente aus dem Drive-Ordner (wenige) kommen aus dem Speicher dazu.
- * Ohne Vertex (oder wenn BigQuery ausfällt) läuft die bisherige Suche im Speicher.
+ * Vertex-Embeddings mit Rückfall: Ist Vertex nicht erreichbar (z. B. Rolle fehlt), rechnet der Offline-Embedder
+ * und oben auf der Seite steht ein Hinweis. Innerhalb eines Aufrufs bleibt es bei einem Embedder, damit
+ * die Vektoren zueinander passen.
  */
-function BigQueryIndex(c, fallback) { this.c = c; this.fallback = fallback; this.docs = null; }
-BigQueryIndex.prototype.search = function (text, k, minScore) {
-  k = k || 5; minScore = minScore || 0;
-  if (!String(text).trim()) return [];
-  var c = this.c, found;
+function FallbackEmbedder(primary, notices) {
+  this.primary = primary;
+  this.fallback = new HashingEmbedder();
+  this.notices = notices;
+  this.failed = false;
+  this.checked = false;
+  // Der Name entscheidet über die Schwellwerte; wer ihn liest, löst den Verbindungstest aus.
+  Object.defineProperty(this, 'name', { get: function () { this.check_(); return this.failed ? this.fallback.name : this.primary.name; } });
+}
+/** Verbindungstest erst beim ersten Einbetten, damit Seiten ohne Ähnlichkeitssuche keinen Vertex-Aufruf kosten. */
+FallbackEmbedder.prototype.check_ = function () {
+  if (this.checked) return;
+  this.checked = true;
   try {
-    found = c.retriever.search(text, {});
+    this.primary.embed(['Verbindungstest']);
   } catch (exc) {
-    if (!(exc instanceof SourceUnavailable)) throw exc;
-    c.notices.push('BigQuery ist gerade nicht erreichbar (' + exc.message + '). Gesucht wird direkt in Jira.');
-    return this.fallback().search(text, k, minScore);
+    if (!(exc instanceof LlmUnavailable)) throw exc;
+    this.useFallback_(exc);
   }
-  if (!found.vector) return this.fallback().search(text, k, minScore);
-  var byDoc = {}, hits = [];
-  found.rows.forEach(function (r) {
-    if (r.vec === null || r.vec === undefined) return;
-    var id = r.source + ':' + r.doc_id;
-    if (byDoc[id]) { if (r.vec > byDoc[id].score) { byDoc[id].score = r.vec; byDoc[id].snippet = r.text.slice(0, SNIPPET_LEN); } return; }
-    hits.push(byDoc[id] = { id: r.doc_id, score: r.vec, title: r.source === 'jira' ? r.doc_id + ': ' + r.title : r.title, url: r.url, source: r.source,
-      snippet: r.text.slice(0, SNIPPET_LEN), payload: r.source === 'jira' ? { status: r.status, stream: r.stream, epic: r.epic } : { space: r.space } });
-  });
-  hits.forEach(function (h) { h.score = pyRound(h.score, 4); });
-  hits = hits.concat(this.docIndex_().search(text, k, minScore));
-  return sortBy(hits.filter(function (h) { return h.score >= minScore; }), function (h) { return -h.score; }).slice(0, k);
 };
-BigQueryIndex.prototype.docIndex_ = function () {
-  if (this.docs) return this.docs;
-  var index = new VectorIndex(this.c.embedder);
-  var docs = [];
-  try { docs = this.c.documents.documents(); } catch (e) { docs = []; }
-  index.add(docs.map(function (d) {
-    return { id: d.id, text: d.title + '. ' + d.body, title: d.title, url: d.url, source: d.kind, payload: {} };
-  }));
-  this.docs = index;
-  return index;
+FallbackEmbedder.prototype.useFallback_ = function (exc) {
+  this.failed = true;
+  this.notices.push('Vertex Embeddings nicht erreichbar (' + exc.message + '). Ähnlichkeiten werden offline berechnet.');
+};
+FallbackEmbedder.prototype.embed = function (texts) {
+  this.check_();
+  return (this.failed ? this.fallback : this.primary).embed(texts);
 };
 
-/** Stand des Abgleichs für die Admin-Seite. */
-function syncStatus_(bq) {
-  var st = bq.state();
-  return ['jira', 'confluence'].filter(function (k) { return st[k]; }).map(function (k) {
-    var r = st[k];
-    return { source: k, ok: r.ok, last_run: r.last_run, note: r.note || '', rows: r.row_count || 0 };
-  });
-}
-
-/** Echter Zeitpunkt als „2026-11-03 14:05“ in der Zeitzone des Skripts. */
-function formatLocal_(date) {
-  var tz = (typeof Session !== 'undefined' && Session.getScriptTimeZone) ? Session.getScriptTimeZone() : 'Europe/Berlin';
-  return Utilities.formatDate(date, tz, "yyyy-MM-dd'T'HH:mm:ss").replace('T', ' ').slice(0, 16);
-}
-
-// ======================================================= Rag.gs
+// ======================================================= Retrieval.gs
 
 /**
- * Abgleich: Duplikat- und Ähnlichkeitssuche über Jira und Confluence (Hybrid-RAG mit Reranker).
+ * Retrieval: die Suche in den Abschnitten auf zwei Wegen, Stichwörter (BM25) und Bedeutung (Vektor), zusammengeführt
+ * mit Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
  *
- * Ablauf einer Anfrage:
- *   1. Suche in den Abschnitten (Chunks) auf zwei Wegen: Stichwörter (BM25) und Bedeutung (Vektor, Vertex).
- *   2. Beide Ranglisten werden zusammengeführt (Reciprocal Rank Fusion).
- *   3. Der Reranker (Vertex Ranking API, sonst Gemini, sonst ohne) ordnet die besten Abschnitte neu.
- *   4. Abschnitte werden je Ticket/Seite zusammengefasst und eingestuft: Duplikat, ähnlich, verwandt.
- *   5. Streams und Epics kommen aus den ähnlichsten vorhandenen Tickets (Abstimmung der Nachbarn).
- *   6. „Wunsch“: zusätzlich ein Ticket-Entwurf, formuliert nach dem Vorbild ähnlicher Tickets.
- *
- * Chunking: Texte werden an Überschriften getrennt (Jira: h1. bis h6., Confluence: # aus dem HTML), kleine Abschnitte
- * zusammengelegt, große an Absätzen und Sätzen geteilt (mit Überlappung). Jeder Chunk trägt Titel und Überschrift
- * im Text, damit er auch allein verständlich ist. Größe: CHUNK_CHARS / CHUNK_OVERLAP (Skripteigenschaften); welche
- * Werte zu den eigenen Daten passen, sagt die Datenanalyse (Seite „Daten“, im Editor datenanalyse()).
- *
- * Mit BigQuery (BQ_DATASET) rechnet BigQuery die Suche über die Tabelle chunks; ohne läuft dasselbe im Speicher.
+ * MemoryRetriever  Abschnitte direkt aus den Quellen (Testdaten, ohne Drive-Speicher)
+ * StoreRetriever   Abschnitte und Vektoren aus dem Drive-Speicher (Store.gs); pro Suche wird nur die Anfrage eingebettet
  */
 
-var CHUNK_VERSION_ = 'v1';       // ändert sich die Art zu trennen, wird alles neu zerlegt
-var CHUNK_MAX_PER_DOC_ = 80;     // Obergrenze je Ticket/Seite
-var RAG_TERMS_MAX_ = 400;        // so viele Wortstämme je Chunk für die Stichwortsuche
 var RAG_POOL_ = 60;              // Kandidaten je Suchweg
 var RAG_RERANK_ = 40;            // so viele Abschnitte gehen an den Reranker
-var RAG_DOCS_ = 12;              // so viele Tickets/Seiten zeigt das Ergebnis höchstens
 var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
-var RAG_PAGE_CHARS_ = 40000;     // so viel Text je Confluence-Seite wird gespeichert
-var RAG_SOURCES_ = ['jira', 'confluence'];
 
-// ---------- Text aus HTML, mit Struktur ----------
-
-function decodeEntities_(text) {
-  return String(text).replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'").replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(+n); }).replace(/&amp;/g, '&');
-}
-
-/**
- * HTML zu Text, aber mit Struktur: Überschriften werden zu „# Titel“ (Ebene = Anzahl #), Absätze und Listenpunkte
- * zu Zeilen. Text ohne HTML (z. B. schon vom Confluence-Knopf umgewandelt) behält seine Zeilen.
- */
-function htmlToText_(value) {
-  var t = String(value === null || value === undefined ? '' : value);
-  if (/<[a-z\/!][^>]*>/i.test(t)) {
-    t = t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ');
-    t = t.replace(/<h([1-6])[^>]*>/gi, function (m, n) { return '\n\n' + '######'.slice(0, +n) + ' '; }).replace(/<\/h[1-6]>/gi, '\n\n');
-    t = t.replace(/<li[^>]*>/gi, '\n- ').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|blockquote|pre|table|ul|ol)>/gi, '\n\n')
-      .replace(/<\/(div|tr|section)>/gi, '\n').replace(/<\/t[dh]>/gi, ' | ');
-    t = t.replace(/<[^>]+>/g, ' ');
-  }
-  var lines = decodeEntities_(t).split(/\r?\n/).map(function (l) { return l.replace(/[ \t ]+/g, ' ').replace(/( \|)+\s*$/, '').trim(); })
-    .filter(function (l) { return !/^#{1,6}$/.test(l) && l !== '-'; });
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-// ---------- Chunking ----------
-
-function chunkConfig_(s) {
-  var chars = Math.min(4000, Math.max(300, parseInt(s.chunkChars, 10) || 1200));
-  var overlap = Math.min(Math.floor(chars / 3), Math.max(0, parseInt(s.chunkOverlap, 10) >= 0 ? parseInt(s.chunkOverlap, 10) : 150));
-  return { chars: chars, overlap: overlap };
-}
-
-/** Kennung des Standes: Modell + Art zu trennen. Passt sie nicht mehr, wird neu zerlegt und eingebettet. */
-function chunkMarker_(s) {
-  var cfg = chunkConfig_(s);
-  return (s.embeddings === 'vertex' ? s.vertexEmbeddingModel : 'ohne') + '|' + CHUNK_VERSION_ + '|' + cfg.chars + '|' + cfg.overlap;
-}
-
-var JIRA_HEADING_ = /^\s*h([1-6])\.\s+(.+?)\s*$/;
-var MD_HEADING_ = /^\s*(#{1,6})\s+(.+?)\s*$/;
-
-/**
- * Text in Abschnitte nach Überschriften. Jira kennt nur „h1.“ bis „h6.“ („# “ ist dort eine nummerierte Liste),
- * Confluence-Text trägt „#“ aus htmlToText_. Liefert [{path: 'A › B', name: 'B', text}].
- */
-function sections_(text, source) {
-  var out = [], stack = [], cur = { path: '', name: '', lines: [] };
-  var push = function () {
-    var body = cur.lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    if (body || cur.name) out.push({ path: cur.path, name: cur.name, text: body });
-  };
-  String(text || '').split(/\r?\n/).forEach(function (line) {
-    var m = JIRA_HEADING_.exec(line), level = 0, name = '';
-    if (m) { level = +m[1]; name = m[2]; }
-    else if (source !== 'jira' && (m = MD_HEADING_.exec(line))) { level = m[1].length; name = m[2]; }
-    if (!level) { cur.lines.push(line); return; }
-    push();
-    name = name.replace(/[*_{}]+/g, '').trim();
-    stack = stack.filter(function (h) { return h.level < level; });
-    stack.push({ level: level, name: name });
-    cur = { path: stack.map(function (h) { return h.name; }).join(' › '), name: name, lines: [] };
-  });
-  push();
-  return out.filter(function (s) { return s.text || s.name; });
-}
-
-/** Zerlegt einen zu langen Text in Stücke bis max Zeichen: erst an Absätzen, dann an Sätzen, zur Not an Wörtern. */
-function splitLong_(text, max) {
-  var pieces = [];
-  var cut = function (t, seps) {
-    if (t.length <= max) { if (t.trim()) pieces.push(t.trim()); return; }
-    if (!seps.length) {
-      for (var i = 0; i < t.length;) {
-        var end = Math.min(t.length, i + max);
-        if (end < t.length) { var sp = t.lastIndexOf(' ', end); if (sp > i + max / 2) end = sp; }
-        if (t.slice(i, end).trim()) pieces.push(t.slice(i, end).trim());
-        i = end;
-      }
-      return;
-    }
-    var buf = '';
-    t.split(seps[0]).forEach(function (part) {
-      if (!part) return;
-      if (buf && (buf + part).length > max) { cut(buf, seps.slice(1)); buf = ''; }
-      buf += part;
-    });
-    if (buf) cut(buf, seps.slice(1));
-  };
-  cut(text, [/(\n{2,})/, /(\n)/, /((?<=[.!?])\s+)/]);
-  return pieces;
-}
-
-/**
- * Chunks eines Tickets oder einer Seite: [{chunk_no, heading, text, embed_text}].
- * embed_text = Titel › Überschrift + Text; das geht ins Embedding, in die Stichwortsuche und an den Reranker.
- */
-function chunkDoc_(doc, cfg) {
-  var title = String(doc.title || '').trim();
-  var units = [];
-  sections_(doc.body, doc.source).forEach(function (sec) {
-    var head = sec.name ? sec.name + '\n' : '';
-    var room = Math.max(200, cfg.chars - head.length);
-    var parts = sec.text ? splitLong_(sec.text, room) : [''];
-    parts.forEach(function (p, n) { units.push({ path: sec.path, text: (n === 0 ? head : '') + p, cont: n > 0 }); });
-  });
-  var chunks = [], cur = null;
-  var close = function () { if (cur && cur.text.trim()) chunks.push(cur); cur = null; };
-  units.forEach(function (u) {
-    if (cur && (cur.text.length + 2 + u.text.length > cfg.chars)) {
-      var prev = cur.text;
-      close();
-      if (u.cont && cfg.overlap) {
-        // Fortsetzung desselben Abschnitts: das Ende des vorigen Stücks kommt noch einmal mit (Überlappung).
-        var tail = prev.slice(-cfg.overlap);
-        var sp = tail.indexOf(' ');
-        cur = { heading: u.path, text: '… ' + (sp >= 0 ? tail.slice(sp + 1) : tail) };
-      }
-    }
-    if (!cur) cur = { heading: u.path, text: '' };
-    cur.text += (cur.text ? '\n\n' : '') + u.text;
-  });
-  close();
-  if (!chunks.length) chunks.push({ heading: '', text: '' }); // nur Titel (leere Beschreibung)
-  return chunks.slice(0, CHUNK_MAX_PER_DOC_).map(function (ch, n) {
-    var prefix = title + (ch.heading ? ' › ' + ch.heading : '');
-    return { chunk_no: n, heading: ch.heading, text: ch.text, embed_text: (prefix + '\n' + ch.text).trim() };
-  });
-}
-
-function termsOf_(text) { return tokens(text).slice(0, RAG_TERMS_MAX_); }
-
-function distinct_(list) {
-  var seen = {}, out = [];
-  list.forEach(function (x) { if (!seen[x]) { seen[x] = true; out.push(x); } });
-  return out;
-}
-
-// ---------- Suche im Speicher (ohne BigQuery, auch für Testdaten) ----------
+// ---------- Suche im Speicher ----------
 
 function MemoryRetriever(c) { this.c = c; this.built = null; }
 
@@ -2496,79 +1933,72 @@ MemoryRetriever.prototype.issueTexts = function (keys) {
     .map(function (d) { return { id: d.id, title: d.title, body: d.body || '' }; });
 };
 
-// ---------- Suche in BigQuery ----------
+// ---------- Suche ----------
 
-function BigQueryRetriever(c) { this.c = c; }
-
-/** Eine Abfrage: Stichwörter (BM25) und Vektor, zusammengeführt mit RRF, dazu die Angaben zum Ticket / zur Seite. */
-function ragSql_(bq, lexical, vector) {
-  var ch = bq.t('chunks');
-  var src = 'source IN UNNEST(JSON_VALUE_ARRAY(@sources))';
-  var parts = [];
-  if (lexical) {
-    parts.push('q AS (SELECT DISTINCT term FROM UNNEST(JSON_VALUE_ARRAY(@terms)) AS term)',
-      'stats AS (SELECT COUNT(*) AS n, IFNULL(AVG(n_terms), 1) AS avgdl FROM ' + ch + ' WHERE ' + src + ')',
-      'tf AS (SELECT c.chunk_id, t AS term, COUNT(*) AS tf, ANY_VALUE(c.n_terms) AS dl FROM ' + ch + ' AS c CROSS JOIN UNNEST(c.terms) AS t ' +
-        'WHERE c.' + src + ' AND t IN (SELECT term FROM q) GROUP BY c.chunk_id, t)',
-      'df AS (SELECT term, COUNT(*) AS df FROM tf GROUP BY term)',
-      'lex AS (SELECT tf.chunk_id, SUM(LN(1 + (stats.n - df.df + 0.5) / (df.df + 0.5)) * tf.tf * 2.2 / ' +
-        '(tf.tf + 1.2 * (0.25 + 0.75 * tf.dl / stats.avgdl))) AS score, COUNT(*) / @nq AS cov ' +
-        'FROM tf JOIN df USING (term) CROSS JOIN stats GROUP BY tf.chunk_id)',
-      'lexr AS (SELECT chunk_id, score, cov, ROW_NUMBER() OVER (ORDER BY score DESC, chunk_id) AS r FROM lex WHERE TRUE QUALIFY r <= @pool)');
-  }
-  if (vector) {
-    parts.push("vec AS (SELECT chunk_id, 1 - ML.DISTANCE(embedding, @q, 'COSINE') AS score FROM " + ch +
-        ' WHERE ' + src + ' AND emb_model = @model AND ARRAY_LENGTH(embedding) = @dim)',
-      'vecr AS (SELECT chunk_id, score, ROW_NUMBER() OVER (ORDER BY score DESC, chunk_id) AS r FROM vec WHERE TRUE QUALIFY r <= @pool)');
-  }
-  var fused;
-  if (lexical && vector) {
-    fused = 'SELECT chunk_id, IFNULL(1 / (@rrf + lexr.r), 0) + IFNULL(1 / (@rrf + vecr.r), 0) AS rrf, lexr.score AS lex, ' +
-      'IFNULL(lexr.cov, 0) AS cov, vecr.score AS vec FROM lexr FULL OUTER JOIN vecr USING (chunk_id)';
-  } else if (lexical) {
-    fused = 'SELECT chunk_id, 1 / (@rrf + r) AS rrf, score AS lex, cov, CAST(NULL AS FLOAT64) AS vec FROM lexr';
-  } else {
-    fused = 'SELECT chunk_id, 1 / (@rrf + r) AS rrf, CAST(NULL AS FLOAT64) AS lex, 0.0 AS cov, score AS vec FROM vecr';
-  }
-  parts.push('fused AS (' + fused + ')');
-  return '-- op: hybrid-search\nWITH ' + parts.join(',\n') + '\n' +
-    'SELECT c.chunk_id, c.source, c.doc_id, c.chunk_no, c.heading, c.text, f.rrf, f.lex, f.cov, f.vec, ' +
-    'IFNULL(i.summary, p.title) AS title, IFNULL(i.url, p.url) AS url, i.status, i.stream, i.epic, p.space, i.updated ' +
-    'FROM fused AS f JOIN ' + ch + ' AS c USING (chunk_id) ' +
-    "LEFT JOIN " + bq.t('issues') + " AS i ON c.source = 'jira' AND i.key = c.doc_id " +
-    "LEFT JOIN " + bq.t('pages') + " AS p ON c.source = 'confluence' AND p.id = c.doc_id " +
-    'ORDER BY f.rrf DESC, c.chunk_id LIMIT @k';
+/** Setzt vor die Überschriften-Zeilen eines Stücks wieder die Markierung der Quelle (Jira „h3. “, Confluence „## “). */
+function storeMarkHeadings_(text, heads, source) {
+  var lines = String(text).split('\n'), at = 0, mark = source === 'jira' ? 'h3. ' : '## ';
+  heads.forEach(function (name) {
+    for (var i = at; i < lines.length; i++) {
+      if (lines[i] === name) { lines[i] = mark + name; at = i + 1; break; }
+    }
+  });
+  return lines.join('\n');
 }
 
-BigQueryRetriever.prototype.search = function (text, opts) {
-  var c = this.c, s = c.settings;
-  var sources = (opts && opts.sources) || RAG_SOURCES_;
-  var qTerms = distinct_(tokens(text)).slice(0, 64);
-  var q = null;
-  if (s.embeddings === 'vertex') {
-    // Fällt Vertex aus, liefert der Embedder Offline-Vektoren: die passen nicht zu den gespeicherten, also nur Stichwörter.
-    var v = c.embedder.embed([text])[0];
-    if (c.embedder.name === 'vertex') q = v;
-  }
-  var out = { rows: [], vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: q ? 'vertex' : 'ohne' };
-  if (!q && !qTerms.length) return out;
-  var params = { sources: JSON.stringify(sources), pool: RAG_POOL_, rrf: RAG_RRF_K_, k: RAG_RERANK_ };
-  if (qTerms.length) { params.terms = JSON.stringify(qTerms); params.nq = qTerms.length; }
-  if (q) { params.q = q; params.model = s.vertexEmbeddingModel; params.dim = q.length; }
-  out.rows = c.bq.query(ragSql_(c.bq, qTerms.length > 0, !!q), params).map(function (r) {
-    r.title = r.title || r.doc_id; r.heading = r.heading || ''; r.text = r.text || ''; r.url = r.url || '';
-    r.cov = r.cov || 0;
-    return r;
+/** Wie MemoryRetriever, nur kommen Abschnitte und Vektoren aus dem Drive-Speicher statt live aus Jira/Confluence. */
+function StoreRetriever(c) { MemoryRetriever.call(this, c); }
+StoreRetriever.prototype = Object.create(MemoryRetriever.prototype);
+StoreRetriever.prototype.constructor = StoreRetriever;
+
+StoreRetriever.prototype.build_ = function () {
+  if (this.built) return this.built;
+  var store = this.c.store, meta = store.meta(), docs = [], chunks = [];
+  RAG_SOURCES_.forEach(function (src) {
+    for (var n = 0; n < STORE_SHARDS_[src]; n++) {
+      var sh = store.shard(src, n);
+      Object.keys(sh.docs).forEach(function (id) {
+        var m = meta.docs[src][id];
+        if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
+        var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
+          epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
+        var texts = [], lastHeading = '';
+        sh.docs[id].forEach(function (row) {
+          var heading = row[1] || '', text = row[2] || '';
+          var embedText = (d.title + (heading ? ' › ' + heading : '') + '\n' + text).trim();
+          // Text mit Überschrift wie im Original (für Datenanalyse, Vorbilder und Bewertung), Überschrift nur einmal je Abschnitt
+          if (row[4] && row[4].length) {
+            texts.push(storeMarkHeadings_(text, row[4], src));
+          } else {
+            var mark = heading && heading !== lastHeading ? (src === 'jira' ? 'h3. ' : '## ') + heading + '\n' : '';
+            texts.push(mark + text);
+          }
+          lastHeading = heading;
+          chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
+            embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
+        });
+        d.body = texts.join('\n\n');
+        docs.push(d);
+      });
+    }
   });
-  return out;
+  // Ohne Vertex (oder wenn Vertex gerade ausfällt) passen die gespeicherten Vektoren nicht zur Anfrage: dann rechnet
+  // der Offline-Embedder alle Vektoren neu (schnell, ohne Netz).
+  if (chunks.length && this.c.embedder.name !== 'vertex') {
+    var vecs = this.c.embedder.embed(chunks.map(function (ch) { return ch.embed_text; }));
+    chunks.forEach(function (ch, i) { ch.vec = vecs[i]; });
+  }
+  var total = chunks.reduce(function (a, ch) { return a + ch.terms.length; }, 0);
+  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1 };
+  return this.built;
 };
 
-BigQueryRetriever.prototype.issueTexts = function (keys) {
-  if (!keys.length) return [];
-  return this.c.bq.query('-- op: docs-by-id\nSELECT key AS id, summary AS title, SUBSTR(IFNULL(description, \'\'), 1, 6000) AS body FROM ' +
-    this.c.bq.t('issues') + ' WHERE key IN UNNEST(JSON_VALUE_ARRAY(@keys))', { keys: JSON.stringify(keys) })
-    .map(function (r) { return { id: r.id, title: r.title || '', body: r.body || '' }; });
-};
+// ======================================================= Reranker.gs
+
+/**
+ * Reranker: ordnet die besten Abschnitte der Suche neu. Erst die Vertex Ranking API, fällt sie aus Gemini,
+ * sonst bleibt die Reihenfolge der Suche.
+ */
 
 // ---------- Reranker ----------
 
@@ -2622,6 +2052,46 @@ function rerank_(c, query, rows) {
   }
   return out;
 }
+
+/**
+ * Reranker: Vertex AI Ranking API (Discovery Engine API im selben Projekt). Bekommt die Anfrage und die gefundenen
+ * Abschnitte und liefert je Abschnitt eine Relevanz von 0 bis 1. Nur diese eine Adresse ist dafür freigegeben
+ * (siehe assertReadOnly_). Im Cloud-Projekt nötig: Discovery Engine API aktiviert, Rolle „Discovery Engine Viewer“.
+ */
+function vertexRankUrl(project) {
+  return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
+}
+function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
+/** records: [{id, title, content}] → {id: score}. */
+VertexRanker.prototype.rank = function (query, records) {
+  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
+    json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
+  if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
+  var scores = {};
+  data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
+  return scores;
+};
+
+// ======================================================= Rag.gs
+
+/**
+ * Abgleich: Duplikat- und Ähnlichkeitssuche über Jira und Confluence (Hybrid-RAG mit Reranker).
+ *
+ * Ablauf einer Anfrage:
+ *   1. Suche in den Abschnitten (Chunks) auf zwei Wegen: Stichwörter (BM25) und Bedeutung (Vektor, Vertex).
+ *   2. Beide Ranglisten werden zusammengeführt (Reciprocal Rank Fusion).
+ *   3. Der Reranker (Vertex Ranking API, sonst Gemini, sonst ohne) ordnet die besten Abschnitte neu.
+ *   4. Abschnitte werden je Ticket/Seite zusammengefasst und eingestuft: Duplikat, ähnlich, verwandt.
+ *   5. Streams und Epics kommen aus den ähnlichsten vorhandenen Tickets (Abstimmung der Nachbarn).
+ *   6. „Wunsch“: zusätzlich ein Ticket-Entwurf, formuliert nach dem Vorbild ähnlicher Tickets.
+ *
+ * Die Bausteine liegen in eigenen Dateien: Chunking.gs (Texte zerlegen), Embedding.gs (Vektoren), Retrieval.gs
+ * (Suche), Reranker.gs (neu ordnen), Llm.gs (Gemini), Eda.gs (Datenanalyse), Store.gs und Sync.gs (Speicher und
+ * Abgleich), Eval.gs (Bewertung). Diese Datei setzt sie zur Anfrage zusammen.
+ */
+
+var RAG_DOCS_ = 12;              // so viele Tickets/Seiten zeigt das Ergebnis höchstens
+var RAG_SOURCES_ = ['jira', 'confluence'];
 
 // ---------- Ergebnis: je Ticket/Seite, Einstufung, Streams ----------
 
@@ -2938,6 +2408,25 @@ function scopeMarkup_(points) {
   }).join('\n');
 }
 
+/** Im Editor ausführen: eine Probesuche; zeigt, ob Stichwörter, Vektoren und Reranker arbeiten. */
+function sucheTesten() {
+  var c = buildContainer();
+  var r = ragAnalyse_(c, 'Bestellvorschlag soll Feiertage je Land berücksichtigen', 'pruefen', {});
+  var lines = ['Suche: Stichwörter ' + (r.search.lexical ? 'ja' : 'nein') + ', Vektoren ' + (r.search.vector ? 'ja' : 'nein') +
+    ', Reranker ' + r.search.reranker + (r.search.note ? ' (' + r.search.note + ')' : '') + ', ' + r.search.passages + ' Abschnitte, ' + r.search.ms + ' ms'];
+  r.hits.forEach(function (h) { lines.push(h.level + ' ' + h.score + ' %  ' + h.id + '  ' + h.title); });
+  c.notices.forEach(function (x) { lines.push('Hinweis: ' + x); });
+  Logger.log(lines.join('\n'));
+  return lines;
+}
+
+// ======================================================= Eda.gs
+
+/**
+ * Datenanalyse (EDA) für die Seite „Daten“: Was steckt in Jira und Confluence, wie sind die Texte aufgebaut,
+ * und welche Chunk-Größe passt dazu?
+ */
+
 // ---------- Datenanalyse (EDA): Was steckt in den Daten, wie sollte man trennen? ----------
 
 var EDA_PS_ = [10, 25, 50, 75, 90, 99];
@@ -2956,7 +2445,7 @@ function quantilesFromArray_(q) {
   return out;
 }
 
-/** Zählwerte über alle Dokumente (im Speicher). In BigQuery rechnet das die Abfrage eda-<tabelle>. */
+/** Zählwerte über alle Dokumente. */
 function edaCounts_(docs) {
   var titles = {}, dup = 0;
   docs.forEach(function (d) { var t = String(d.title || '').trim().toLowerCase(); if (titles[t]) dup += 1; titles[t] = true; });
@@ -3024,53 +2513,34 @@ function chunkAdvice_(sources, cfg, samples) {
     if (s.dup_titles) lines.push(s.dup_titles + ' ' + label + ' tragen einen Titel, den es schon gibt: Kandidaten für echte Duplikate.');
   });
   return { chars: rec.chars, overlap: rec.overlap, differs: differs, est_chunks: est,
-    est_runs: Math.max(1, Math.ceil(est / BQ_EMBED_PER_RUN_)), lines: lines };
+    est_runs: Math.max(1, Math.ceil(est / STORE_EMBED_PER_RUN_)), lines: lines };
 }
 
 var EDA_SAMPLE_ = { jira: 300, confluence: 60 };
 
-/** Messwerte je Quelle + Empfehlung. Mit BigQuery über alle Zeilen (Abfragen eda-*), sonst im Speicher. */
+/** Messwerte je Quelle + Empfehlung. */
 function edaReport_(c) {
   var cfg = chunkConfig_(c.settings);
   var sources = [], samples = {}, groups = [], chunkState = [];
-  if (c.bq) {
-    var bq = c.bq;
-    [['jira', 'issues', 'key', 'summary', 'description'], ['confluence', 'pages', 'id', 'title', 'body']].forEach(function (t) {
-      var body = 'IFNULL(' + t[4] + ", '')";
-      var r = bq.query('-- op: eda-' + t[1] + '\nSELECT COUNT(*) AS docs, COUNTIF(LENGTH(TRIM(' + body + ')) = 0) AS empty, ' +
-        'COUNT(*) - COUNT(DISTINCT LOWER(TRIM(IFNULL(' + t[3] + ", '')))) AS dup_titles, APPROX_QUANTILES(LENGTH(" + body + '), 100) AS q FROM ' + bq.t(t[1]))[0] ||
-        { docs: 0, empty: 0, dup_titles: 0, q: [] };
-      samples[t[0]] = r.docs ? bq.query('-- op: eda-sample-' + t[1] + '\nSELECT ' + t[3] + ' AS title, SUBSTR(' + body + ', 1, @cap) AS body FROM ' + bq.t(t[1]) +
-        ' ORDER BY FARM_FINGERPRINT(' + t[2] + ') LIMIT @n', { cap: RAG_PAGE_CHARS_, n: EDA_SAMPLE_[t[0]] }) : [];
-      sources.push({ source: t[0], docs: r.docs || 0, empty: r.empty || 0, dup_titles: Math.max(0, r.dup_titles || 0), len: quantilesFromArray_(r.q || []) });
-    });
-    groups = bq.query("-- op: eda-groups\nSELECT 'stream' AS kind, IFNULL(stream, '(ohne)') AS name, COUNT(*) AS n FROM " + bq.t('issues') + ' GROUP BY 2 ' +
-      "UNION ALL SELECT 'status' AS kind, IFNULL(status, '(ohne)') AS name, COUNT(*) AS n FROM " + bq.t('issues') + ' GROUP BY 2 ' +
-      "UNION ALL SELECT 'space' AS kind, IFNULL(space, '(ohne)') AS name, COUNT(*) AS n FROM " + bq.t('pages') + ' GROUP BY 2');
-    chunkState = bq.query('-- op: eda-chunks\nSELECT source, COUNT(*) AS chunks, COUNT(DISTINCT doc_id) AS docs, ' +
-      'COUNTIF(ARRAY_LENGTH(embedding) > 0) AS embedded, APPROX_QUANTILES(LENGTH(text), 4) AS q FROM ' + bq.t('chunks') + ' GROUP BY source')
-      .map(function (r) { return { source: r.source, chunks: r.chunks, docs: r.docs, embedded: r.embedded, len_p50: (r.q || [])[2] || 0 }; });
-  } else {
-    var built = c.retriever.build_();
-    RAG_SOURCES_.forEach(function (src) {
-      var docs = built.docs.filter(function (d) { return d.source === src; });
-      var counts = edaCounts_(docs);
-      counts.source = src;
-      sources.push(counts);
-      samples[src] = docs.slice(0, EDA_SAMPLE_[src] * 4);
-      var mine = built.chunks.filter(function (ch) { return ch.doc.source === src; });
-      if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.length,
-        len_p50: quantiles_(mine.map(function (ch) { return ch.text.length; })).p50 });
-    });
-    var tally = function (kind, list, key) {
-      var m = {};
-      list.forEach(function (d) { var k = d[key] || '(ohne)'; m[k] = (m[k] || 0) + 1; });
-      Object.keys(m).forEach(function (k) { groups.push({ kind: kind, name: k, n: m[k] }); });
-    };
-    tally('stream', built.docs.filter(function (d) { return d.source === 'jira'; }), 'stream');
-    tally('status', built.docs.filter(function (d) { return d.source === 'jira'; }), 'status');
-    tally('space', built.docs.filter(function (d) { return d.source === 'confluence'; }), 'space');
-  }
+  var built = c.retriever.build_();
+  RAG_SOURCES_.forEach(function (src) {
+    var docs = built.docs.filter(function (d) { return d.source === src; });
+    var counts = edaCounts_(docs);
+    counts.source = src;
+    sources.push(counts);
+    samples[src] = docs.slice(0, EDA_SAMPLE_[src] * 4);
+    var mine = built.chunks.filter(function (ch) { return ch.doc.source === src; });
+    if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.length,
+      len_p50: quantiles_(mine.map(function (ch) { return ch.text.length; })).p50 });
+  });
+  var tally = function (kind, list, key) {
+    var m = {};
+    list.forEach(function (d) { var k = d[key] || '(ohne)'; m[k] = (m[k] || 0) + 1; });
+    Object.keys(m).forEach(function (k) { groups.push({ kind: kind, name: k, n: m[k] }); });
+  };
+  tally('stream', built.docs.filter(function (d) { return d.source === 'jira'; }), 'stream');
+  tally('status', built.docs.filter(function (d) { return d.source === 'jira'; }), 'status');
+  tally('space', built.docs.filter(function (d) { return d.source === 'confluence'; }), 'space');
   sources.forEach(function (s) { s.structure = edaStructure_(samples[s.source] || [], s.source); });
   var conf = c.store ? edaConfluenceLinks_(c.store.meta()) : null;
   if (conf) groups = groups.concat(conf.groups);
@@ -3079,7 +2549,7 @@ function edaReport_(c) {
     return sortBy(groups.filter(function (g) { return g.kind === kind; }), function (g) { return [-g.n, g.name]; }).slice(0, 12)
       .map(function (g) { return { name: g.name, n: g.n }; });
   };
-  return { mode: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory', config: cfg, sources: sources, advice: advice, chunks: chunkState,
+  return { mode: c.store ? 'drive' : 'memory', config: cfg, sources: sources, advice: advice, chunks: chunkState,
     groups: { stream: by('stream'), status: by('status'), space: by('space'), path: by('path'), label: by('label') }, links: conf ? conf.links : null,
     embeddings: c.settings.embeddings, reranker: c.settings.reranker || 'auto' };
 }
@@ -3108,7 +2578,7 @@ function edaConfluenceLinks_(meta) {
 }
 
 function edaText_(r) {
-  var lines = ['Datenanalyse (' + (r.mode === 'bigquery' ? 'BigQuery' : 'Speicher') + ')'];
+  var lines = ['Datenanalyse (' + (r.mode === 'drive' ? 'Drive-Speicher' : 'ohne Speicher, live') + ')'];
   r.sources.forEach(function (s) {
     lines.push((s.source === 'jira' ? 'Jira' : 'Confluence') + ': ' + s.docs + ' Einträge, ' + s.empty + ' ohne Text, ' + s.dup_titles + ' doppelte Titel. ' +
       'Länge in Zeichen: Median ' + s.len.p50 + ', 90 % bis ' + s.len.p90 + ', längster ' + s.len.max + '. ' +
@@ -3134,37 +2604,27 @@ function datenanalyse() {
   return text;
 }
 
-/** Im Editor ausführen: eine Probesuche; zeigt, ob Stichwörter, Vektoren und Reranker arbeiten. */
-function sucheTesten() {
-  var c = buildContainer();
-  var r = ragAnalyse_(c, 'Bestellvorschlag soll Feiertage je Land berücksichtigen', 'pruefen', {});
-  var lines = ['Suche: Stichwörter ' + (r.search.lexical ? 'ja' : 'nein') + ', Vektoren ' + (r.search.vector ? 'ja' : 'nein') +
-    ', Reranker ' + r.search.reranker + (r.search.note ? ' (' + r.search.note + ')' : '') + ', ' + r.search.passages + ' Abschnitte, ' + r.search.ms + ' ms'];
-  r.hits.forEach(function (h) { lines.push(h.level + ' ' + h.score + ' %  ' + h.id + '  ' + h.title); });
-  c.notices.forEach(function (x) { lines.push('Hinweis: ' + x); });
-  Logger.log(lines.join('\n'));
-  return lines;
-}
-
 // ======================================================= Store.gs
 
 /**
- * Speicher im Google Drive (Skripteigenschaft STORE_FOLDER_ID): der Vektorspeicher, wenn kein BigQuery da ist.
+ * Speicher im Google Drive (Skripteigenschaft STORE_FOLDER_ID): der eigene Vektorspeicher der App.
  *
  * Warum: Pro Suche alles live aus Jira und Confluence zu holen und einzubetten dauert zu lange, und Confluence ist
  * von Google aus nur über das API-Portal erreichbar. Ein Abgleich (Zeitauslöser alle 15 Minuten) holt nur Neues und
- * Geändertes, zerlegt es in Abschnitte (Rag.gs), bettet sie mit Vertex ein und legt alles als JSON-Dateien in einen
+ * Geändertes, zerlegt es in Abschnitte (Chunking.gs), bettet sie mit Vertex ein (Embedding.gs) und legt alles als JSON-Dateien in einen
  * EIGENEN Drive-Ordner. Die Suche lädt diese Dateien und rechnet Stichwörter (BM25) und Vektoren im Speicher, genau
- * wie MemoryRetriever; pro Suche wird nur die Anfrage eingebettet.
+ * (StoreRetriever in Retrieval.gs); pro Suche wird nur die Anfrage eingebettet.
  *
  * Dateien im Ordner (nur diese Namen darf die App schreiben, siehe assertStoreFile_):
- *   reqalign-store.json                 Verzeichnis: je Ticket/Seite Titel, Link, Status, Fingerabdruck; Stand des Abgleichs
+ *   reqalign-store.json                 Stand des Abgleichs und Zähler der Portal-Anfragen
+ *   reqalign-docs-<quelle>.json         Verzeichnis: je Ticket/Seite Titel, Link, Status, Fingerabdruck
  *   reqalign-chunks-<quelle>-<n>.json   Abschnitte mit Vektor (8 Bit, Base64), nach Ticket/Seite auf Teile verteilt
  *   reqalign-pending-<quelle>-<n>.json  Texte, die noch eingebettet werden müssen (nächster Lauf), auf Teile verteilt
  *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
+ * Wird ein Teil zu groß für eine Datei, kommen Folgedateien dazu (…-1.json, …-2.json), siehe flushBucket_.
  *
  * Größe: Vektoren mit 256 statt 768 Werten (Vertex outputDimensionality) und 8 Bit je Wert. 10.000 Abschnitte
- * brauchen so rund 15 MB, verteilt auf 12 Dateien. Geschrieben werden je Lauf nur die Teile, die sich ändern.
+ * brauchen so rund 15 MB. Geschrieben werden je Lauf nur die Teile, die sich ändern.
  *
  * Sicherheit: Jira und Confluence bleiben nur lesend (assertReadOnly_). Geschrieben wird nur in die eigenen Dateien
  * im Ordner STORE_FOLDER_ID, nie in andere Dateien oder Ordner.
@@ -3176,9 +2636,10 @@ var STORE_EMBED_PER_RUN_ = 2500;                 // höchstens so viele neue Vek
 var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anfangen, Rest im nächsten Lauf
 var STORE_FULL_EVERY_HOURS_ = 20;                // spätestens so oft ein Vollabgleich (entfernt Gelöschtes)
 var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabgleich von Jira
-var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei
+var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
+var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|(chunks|pending)-(jira|confluence)-\d{1,2})\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?)\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -3187,14 +2648,28 @@ function assertStoreFile_(name) {
   if (!STORE_FILE_.test(String(name))) throw new WriteDisabled('Speicher-Sperre: ' + name + ' gehört nicht zum Speicher der App');
 }
 
-function storeShardName_(source, n) { return 'reqalign-chunks-' + source + '-' + n + '.json'; }
+function storeShardStem_(source, n) { return 'reqalign-chunks-' + source + '-' + n; }
+function storePendingStem_(source, n) { return 'reqalign-pending-' + source + '-' + n; }
+function storeDocsStem_(source) { return 'reqalign-docs-' + source; }
+/** Ein Teil liegt in <stamm>.json und, wenn er zu groß wird, zusätzlich in <stamm>-1.json, <stamm>-2.json … */
+function storeBucketFile_(stem, i) { return stem + (i ? '-' + i : '') + '.json'; }
 
-/** Fester Teil je Ticket/Seite: dieselbe Kennung landet immer in derselben Datei. */
+/** Fester Teil je Ticket/Seite: dieselbe Kennung landet immer im selben Teil. */
 function storeShardOf_(source, id) { return storeHash_(id) % STORE_SHARDS_[source]; }
 function storeHash_(id) {
   var h = 0, s = String(id);
   for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000003;
   return h;
+}
+
+/** Größe eines Textes in Bytes (UTF-8). Umlaute zählen 2, kyrillische und griechische Buchstaben 2, vieles andere 3. */
+function utf8Len_(text) {
+  var n = text.length;
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i);
+    if (c > 0x7f) n += c > 0x7ff ? 2 : 1;
+  }
+  return n;
 }
 
 // ---------- Dateien ----------
@@ -3205,6 +2680,7 @@ function DriveStore(folderId) {
   this.files = {};
   this.data = {};
   this.dirty = {};
+  this.buckets = {};
 }
 DriveStore.prototype.folder_ = function () {
   if (!this.folder) {
@@ -3214,12 +2690,21 @@ DriveStore.prototype.folder_ = function () {
   }
   return this.folder;
 };
+/** Die Datei mit diesem Namen oder null. Der Ordner wird dafür ein einziges Mal aufgelistet (nur eigene Dateinamen zählen). */
 DriveStore.prototype.file_ = function (name) {
-  if (!(name in this.files)) {
-    var it = this.folder_().getFilesByName(name);
-    this.files[name] = it.hasNext() ? it.next() : null;
+  if (!this.listed) {
+    var it;
+    try { it = this.folder_().getFiles(); } catch (exc) {
+      if (exc instanceof SourceUnavailable) throw exc;
+      throw new SourceUnavailable('Speicher-Ordner nicht lesbar: ' + safeFetchMessage_(exc));
+    }
+    while (it.hasNext()) {
+      var f = it.next(), n = f.getName();
+      if (STORE_FILE_.test(n) && !(n in this.files)) this.files[n] = f;
+    }
+    this.listed = true;
   }
-  return this.files[name];
+  return this.files[name] || null;
 };
 DriveStore.prototype.read_ = function (name) {
   assertStoreFile_(name);
@@ -3239,15 +2724,31 @@ DriveStore.prototype.write_ = function (name, value) {
   this.data[name] = value;
   this.dirty[name] = true;
 };
-/** Schreibt alle geänderten Dateien. Erst die Abschnitte, zuletzt das Verzeichnis: bricht etwas ab, fehlt höchstens ein Fingerabdruck. */
+/**
+ * Schreibt alle geänderten Dateien. Erst Abschnitte und Warteliste, dann das Verzeichnis, zuletzt den Stand:
+ * bricht etwas ab, fehlt höchstens ein Fingerabdruck und der nächste Lauf holt es nach.
+ */
 DriveStore.prototype.save = function () {
   var self = this;
   this.flushPending_();
-  var names = Object.keys(this.dirty).sort(function (a, b) { return (a === STORE_META_) - (b === STORE_META_); });
+  Object.keys(this.buckets).forEach(function (stem) { if (self.buckets[stem].dirty) self.flushBucket_(self.buckets[stem]); });
+  if (this.metaDirty) {
+    var view = this.meta(), head = {};
+    RAG_SOURCES_.forEach(function (src) {
+      var b = self.bucket_(storeDocsStem_(src));
+      b.docs = view.docs[src];
+      self.flushBucket_(b);
+    });
+    Object.keys(view).forEach(function (k) { if (k !== 'docs') head[k] = view[k]; });
+    this.write_(STORE_META_, head);
+    this.metaDirty = false;
+  }
+  var rank = function (name) { return name === STORE_META_ ? 2 : /^reqalign-docs-/.test(name) ? 1 : 0; };
+  var names = Object.keys(this.dirty).sort(function (a, b) { return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0); });
   names.forEach(function (name) {
     assertStoreFile_(name);
-    var text = JSON.stringify(self.data[name]);
-    if (text.length > STORE_FILE_MAX_) throw new SourceUnavailable('Speicherdatei ' + name + ' wird zu groß (' + Math.round(text.length / 1e6) + ' MB)');
+    var text = JSON.stringify(self.data[name]), bytes = utf8Len_(text);
+    if (bytes > STORE_FILE_MAX_) throw new SourceUnavailable('Speicherdatei ' + name + ' wird zu groß (' + Math.round(bytes / 1e6) + ' MB)');
     var f = self.file_(name);
     if (f) f.setContent(text);
     else self.files[name] = self.folder_().createFile(name, text, 'application/json');
@@ -3255,18 +2756,80 @@ DriveStore.prototype.save = function () {
   });
 };
 
-DriveStore.prototype.meta = function () {
-  var m = this.read_(STORE_META_);
-  if (!m || !m.docs) {
-    m = { v: 1, state: {}, docs: { jira: {}, confluence: {} } };
-    this.data[STORE_META_] = m;
+/**
+ * Ein Teil des Speichers als eine Sicht {docs: {kennung: inhalt}}, egal auf wie viele Dateien er verteilt ist.
+ * snapshot: Stand beim Laden merken, damit später nur geänderte Dateien geschrieben werden (Warteliste).
+ */
+DriveStore.prototype.bucket_ = function (stem, snapshot) {
+  var b = this.buckets[stem];
+  if (b) return b;
+  b = { stem: stem, docs: {}, at: {}, files: 1, dirty: false, snap: snapshot ? {} : null };
+  for (var i = 0; i < 1000; i++) {
+    var name = storeBucketFile_(stem, i);
+    if (i > 0 && !this.file_(name)) break;
+    var part = this.read_(name);
+    if (b.snap) b.snap[name] = part ? JSON.stringify(part) : null;
+    if (part && part.docs) {
+      for (var k in part.docs) {
+        if (Object.prototype.hasOwnProperty.call(part.docs, k) && !(k in b.docs)) { b.docs[k] = part.docs[k]; b.at[k] = i; }
+      }
+    }
+    b.files = i + 1;
   }
-  RAG_SOURCES_.forEach(function (src) { if (!m.docs[src]) m.docs[src] = {}; });
-  return m;
+  this.buckets[stem] = b;
+  return b;
 };
-DriveStore.prototype.touchMeta = function () { this.write_(STORE_META_, this.meta()); };
+/**
+ * Verteilt einen Teil auf seine Dateien. Jeder Eintrag bleibt in seiner Datei, solange sie unter STORE_FILE_FILL_
+ * bleibt; was nicht mehr passt oder neu ist, kommt in die erste Datei mit Platz, sonst in eine neue Folgedatei.
+ * So wird keine Datei je größer als die 10 MB von Drive, egal wie groß der Bestand wird.
+ */
+DriveStore.prototype.flushBucket_ = function (b) {
+  var self = this, parts = [], sizes = [], loose = [], at = {};
+  for (var i = 0; i < b.files; i++) { parts.push({}); sizes.push(64); }
+  Object.keys(b.docs).forEach(function (k) {
+    var size = utf8Len_(JSON.stringify(k)) + utf8Len_(JSON.stringify(b.docs[k])) + 2, n = b.at[k];
+    if (n === undefined || sizes[n] + size > STORE_FILE_FILL_) { loose.push([k, size]); return; }
+    parts[n][k] = b.docs[k]; sizes[n] += size; at[k] = n;
+  });
+  loose.forEach(function (x) {
+    var n = 0;
+    while (n < parts.length && sizes[n] + x[1] > STORE_FILE_FILL_) n++;
+    if (n === parts.length) { parts.push({}); sizes.push(64); }
+    parts[n][x[0]] = b.docs[x[0]]; sizes[n] += x[1]; at[x[0]] = n;
+  });
+  b.at = at;
+  b.files = parts.length;
+  parts.forEach(function (docs, n) {
+    var name = storeBucketFile_(b.stem, n), part = { v: 2, docs: docs };
+    if (b.snap) {
+      var text = JSON.stringify(part), had = b.snap[name];
+      if (text === had || (!Object.keys(docs).length && !had)) return;
+      b.snap[name] = text;
+    }
+    self.write_(name, part);
+  });
+  b.dirty = false;
+};
 
-function storePendingName_(source, n) { return 'reqalign-pending-' + source + '-' + n + '.json'; }
+/**
+ * Stand des Abgleichs und Verzeichnis {state, usage, docs: {jira: {k: eintrag}, confluence: {…}}} als eine Sicht.
+ * Das Verzeichnis liegt in eigenen Dateien (reqalign-docs-<quelle>…), weil es mit dem Bestand wächst; eine ältere
+ * Fassung, die es noch in reqalign-store.json hält, wird übernommen.
+ */
+DriveStore.prototype.meta = function () {
+  if (this.metaView) return this.metaView;
+  var self = this, m = this.read_(STORE_META_) || {}, view = { v: 2, state: {}, docs: {} };
+  Object.keys(m).forEach(function (k) { if (k !== 'docs' && k !== 'v') view[k] = m[k]; });
+  RAG_SOURCES_.forEach(function (src) {
+    var b = self.bucket_(storeDocsStem_(src)), old = (m.docs && m.docs[src]) || {};
+    Object.keys(old).forEach(function (k) { if (!(k in b.docs)) b.docs[k] = old[k]; });
+    view.docs[src] = b.docs;
+  });
+  this.metaView = view;
+  return view;
+};
+DriveStore.prototype.touchMeta = function () { this.meta(); this.metaDirty = true; };
 
 /**
  * Warteliste als eine Sicht {docs: {jira: {k: doc}, confluence: {…}}}. Liegt auf mehrere Dateien verteilt, weil beim
@@ -3275,13 +2838,11 @@ function storePendingName_(source, n) { return 'reqalign-pending-' + source + '-
 DriveStore.prototype.pending = function () {
   if (this.pendView) return this.pendView;
   var self = this, view = { v: 2, docs: {} };
-  this.pendText = {};
   RAG_SOURCES_.forEach(function (src) {
     view.docs[src] = {};
     for (var n = 0; n < STORE_PENDING_SHARDS_[src]; n++) {
-      var name = storePendingName_(src, n), part = self.read_(name);
-      self.pendText[name] = part ? JSON.stringify(part) : null;
-      if (part && part.docs) Object.keys(part.docs).forEach(function (k) { view.docs[src][k] = part.docs[k]; });
+      var docs = self.bucket_(storePendingStem_(src, n), true).docs;
+      Object.keys(docs).forEach(function (k) { view.docs[src][k] = docs[k]; });
     }
   });
   var legacy = this.read_(STORE_PENDING_);
@@ -3301,89 +2862,38 @@ DriveStore.prototype.flushPending_ = function () {
   var self = this, view = this.pending();
   RAG_SOURCES_.forEach(function (src) {
     var parts = [];
-    for (var n = 0; n < STORE_PENDING_SHARDS_[src]; n++) parts.push({ v: 2, docs: {} });
+    for (var n = 0; n < STORE_PENDING_SHARDS_[src]; n++) parts.push({});
     Object.keys(view.docs[src]).forEach(function (k) {
-      parts[storeHash_(k) % STORE_PENDING_SHARDS_[src]].docs[k] = view.docs[src][k];
+      parts[storeHash_(k) % STORE_PENDING_SHARDS_[src]][k] = view.docs[src][k];
     });
-    parts.forEach(function (part, n) {
-      var name = storePendingName_(src, n), text = JSON.stringify(part), had = self.pendText[name];
-      var empty = !Object.keys(part.docs).length;
-      if (text === had || (empty && had === null)) return;
-      self.write_(name, part);
-      self.pendText[name] = text;
+    parts.forEach(function (docs, n) {
+      var b = self.bucket_(storePendingStem_(src, n), true);
+      b.docs = docs;
+      self.flushBucket_(b);
     });
   });
   if (this.legacyPending) { this.write_(STORE_PENDING_, { v: 1, docs: { jira: {}, confluence: {} } }); this.legacyPending = false; }
   this.pendDirty = false;
 };
 
-DriveStore.prototype.shard = function (source, n) {
-  var name = storeShardName_(source, n);
-  var s = this.read_(name);
-  if (!s || !s.docs) { s = { v: 1, docs: {} }; this.data[name] = s; }
-  return s;
-};
-/** Abschnitte eines Tickets/einer Seite ersetzen. rows: [[chunk_no, heading, text, vektor]] */
+/** Ein Teil der Abschnitte: {docs: {kennung: [[chunk_no, überschrift, text, vektor, überschriften im text]]}}. */
+DriveStore.prototype.shard = function (source, n) { return this.bucket_(storeShardStem_(source, n)); };
+/** Abschnitte eines Tickets/einer Seite ersetzen. */
 DriveStore.prototype.putChunks = function (source, id, rows) {
-  var n = storeShardOf_(source, id);
-  this.shard(source, n).docs[id] = rows;
-  this.write_(storeShardName_(source, n), this.shard(source, n));
+  var sh = this.shard(source, storeShardOf_(source, id));
+  sh.docs[id] = rows;
+  sh.dirty = true;
 };
 /** Tickets/Seiten ganz entfernen (gelöscht oder verschoben). */
 DriveStore.prototype.drop = function (source, ids) {
   var self = this, meta = this.meta(), pend = this.pending();
   ids.forEach(function (id) {
-    var n = storeShardOf_(source, id), sh = self.shard(source, n);
-    if (sh.docs[id]) { delete sh.docs[id]; self.write_(storeShardName_(source, n), sh); }
+    var sh = self.shard(source, storeShardOf_(source, id));
+    if (sh.docs[id]) { delete sh.docs[id]; sh.dirty = true; }
     delete meta.docs[source][id];
     if (pend.docs[source][id]) { delete pend.docs[source][id]; self.touchPending(); }
   });
   if (ids.length) this.touchMeta();
-};
-
-// ---------- Suche ----------
-
-/** Wie MemoryRetriever, nur kommen Abschnitte und Vektoren aus dem Drive-Speicher statt live aus Jira/Confluence. */
-function StoreRetriever(c) { MemoryRetriever.call(this, c); }
-StoreRetriever.prototype = Object.create(MemoryRetriever.prototype);
-StoreRetriever.prototype.constructor = StoreRetriever;
-
-StoreRetriever.prototype.build_ = function () {
-  if (this.built) return this.built;
-  var store = this.c.store, meta = store.meta(), docs = [], chunks = [];
-  RAG_SOURCES_.forEach(function (src) {
-    for (var n = 0; n < STORE_SHARDS_[src]; n++) {
-      var sh = store.shard(src, n);
-      Object.keys(sh.docs).forEach(function (id) {
-        var m = meta.docs[src][id];
-        if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
-        var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
-          epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
-        var texts = [], lastHeading = '';
-        sh.docs[id].forEach(function (row) {
-          var heading = row[1] || '', text = row[2] || '';
-          var embedText = (d.title + (heading ? ' › ' + heading : '') + '\n' + text).trim();
-          // Text mit Überschrift wie im Original (für Datenanalyse, Vorbilder und Bewertung), Überschrift nur einmal je Abschnitt
-          var mark = heading && heading !== lastHeading ? (src === 'jira' ? 'h2. ' : '# ') + heading + '\n' : '';
-          lastHeading = heading;
-          texts.push(mark + text);
-          chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
-            embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
-        });
-        d.body = texts.join('\n\n');
-        docs.push(d);
-      });
-    }
-  });
-  // Ohne Vertex (oder wenn Vertex gerade ausfällt) passen die gespeicherten Vektoren nicht zur Anfrage: dann rechnet
-  // der Offline-Embedder alle Vektoren neu (schnell, ohne Netz).
-  if (chunks.length && this.c.embedder.name !== 'vertex') {
-    var vecs = this.c.embedder.embed(chunks.map(function (ch) { return ch.embed_text; }));
-    chunks.forEach(function (ch, i) { ch.vec = vecs[i]; });
-  }
-  var total = chunks.reduce(function (a, ch) { return a + ch.terms.length; }, 0);
-  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1 };
-  return this.built;
 };
 
 /** Confluence-Seiten aus dem Speicher (für Seiten, die ganze Texte brauchen, z. B. die Datenanalyse). */
@@ -3400,6 +2910,71 @@ StoreConfluence.prototype.pages = function () {
   }
   return sortBy(out, function (p) { return p.title; });
 };
+
+/** Legt einen neuen Ordner im Drive der ausführenden Person an (für den Speicher) und liefert seine ID. */
+function storeCreateFolder_(name) { return DriveApp.createFolder(String(name)).getId(); }
+
+// ======================================================= Sync.gs
+
+/**
+ * Abgleich: holt Neues und Geändertes aus Jira und Confluence (nur lesend), zerlegt es (Chunking.gs), bettet es ein
+ * (Embedding.gs) und legt es im Drive-Speicher ab (Store.gs). Läuft per Zeitauslöser alle 15 Minuten; einmal am Tag
+ * ein Vollabgleich, der Gelöschtes entfernt.
+ *
+ * Im Editor:
+ *   einrichten          erster Lauf: Ordner, feste Werte, Admin; zweiter Lauf: Abgleich starten
+ *   abgleichEinrichten  Zeitauslöser anlegen und einmal komplett abgleichen
+ *   abgleich            ein Teilabgleich (das ruft auch der Zeitauslöser)
+ *   abgleichVoll        sofort alles neu abgleichen
+ */
+
+var EMBED_CHARS_ = 4500;      // so viel Text je Chunk geht höchstens ins Embedding (Modellgrenze 2.000 Token)
+
+function syncContainer_() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('STORE_FOLDER_ID fehlt in den Skripteigenschaften. Im Editor einrichten ausführen.');
+  return c;
+}
+
+/** Einmal im Editor ausführen: richtet den Zeitauslöser (alle 15 Minuten) ein und gleicht einmal komplett ab. */
+function abgleichEinrichten() { return storeEinrichten_(syncContainer_()); }
+
+/** Zeitauslöser (alle 15 Minuten): Teilabgleich, einmal täglich Vollabgleich. */
+function abgleich() { return runStoreSync_(syncContainer_(), false); }
+
+/** Folgelauf beim Aufbau (einmaliger Zeitauslöser, siehe storeFollowUp_). */
+function abgleichWeiter() { return abgleich(); }
+
+/** Im Editor: sofort alles neu abgleichen. */
+function abgleichVoll() { return runStoreSync_(syncContainer_(), true); }
+
+/** Tickets für den Abgleich: Country Report und Stream-Boards/JQL, nach Schlüssel entdoppelt. */
+function jiraSyncRows_(reader) {
+  var byKey = {}, order = [];
+  var put = function (i, flags) {
+    if (!byKey[i.key]) { byKey[i.key] = cloneIssue_(i, { in_search: false, in_country: false }); order.push(i.key); }
+    Object.keys(flags).forEach(function (k) { byKey[i.key][k] = flags[k]; });
+  };
+  reader.countryIssues().forEach(function (i) { put(i, { in_country: true }); });
+  reader.searchIssues().forEach(function (i) { put(i, { in_search: true, stream: i.stream, board_scope: i.board_scope }); });
+  return order.map(function (k) { return byKey[k]; });
+}
+
+/** Kurzer Fingerabdruck eines Textes: ändert er sich, wird neu eingebettet. */
+function textHash_(text) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8)).slice(0, 22);
+}
+
+function syncSummary_(r) {
+  return 'Abgleich ' + (r.ok ? 'fertig' : 'mit Fehlern') + ': Jira ' + r.jira + ' Tickets, Confluence ' + r.confluence + ' Seiten' +
+    ', neu eingebettet ' + r.embedded + ' Abschnitte' + (r.notes.length ? '. Hinweise: ' + r.notes.join(' | ') : '');
+}
+
+/** Echter Zeitpunkt als „2026-11-03 14:05“ in der Zeitzone des Skripts. */
+function formatLocal_(date) {
+  var tz = (typeof Session !== 'undefined' && Session.getScriptTimeZone) ? Session.getScriptTimeZone() : 'Europe/Berlin';
+  return Utilities.formatDate(date, tz, "yyyy-MM-dd'T'HH:mm:ss").replace('T', ' ').slice(0, 16);
+}
 
 // ---------- Abgleich ----------
 
@@ -3460,7 +3035,7 @@ function storeChunks_(store, source, list, s, embedder, report) {
     if (embedder && chunks.length > report.embedBudget) break;
     if (embedder) report.embedBudget -= chunks.length;
     taken.push({ d: list[i], chunks: chunks });
-    chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, BQ_EMBED_CHARS_)); });
+    chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, EMBED_CHARS_)); });
   }
   var vecs = null;
   if (embedder && texts.length) {
@@ -3470,6 +3045,7 @@ function storeChunks_(store, source, list, s, embedder, report) {
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable)) throw exc;
       report.notes.push('Vektoren fehlen (' + exc.message + '), nächster Lauf versucht es wieder');
+      report.embedFailed = true;
       return {};
     }
   }
@@ -3478,7 +3054,7 @@ function storeChunks_(store, source, list, s, embedder, report) {
     store.putChunks(source, t.d.k, t.chunks.map(function (ch) {
       var v = vecs ? packVector_(vecs[n]) : '';
       n += 1;
-      return [ch.chunk_no, ch.heading || '', ch.text, v];
+      return ch.heads && ch.heads.length ? [ch.chunk_no, ch.heading || '', ch.text, v, ch.heads] : [ch.chunk_no, ch.heading || '', ch.text, v];
     }));
     if (meta.docs[source][t.d.k]) { meta.docs[source][t.d.k].h = t.d.h; meta.docs[source][t.d.k].m = marker; }
     done[t.d.k] = true;
@@ -3560,7 +3136,7 @@ function storeUsage_(store, now) {
   return { today: u[day] || 0, month: sum, limit: STORE_MONTH_LIMIT_ };
 }
 
-/** Ein Abgleich in den Drive-Speicher. Gleicher Bericht wie runSync_ (BigQuery.gs). */
+/** Ein Abgleich in den Drive-Speicher. */
 function runStoreSync_(c, forceFull) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) { Logger.log('Abgleich läuft schon, dieser Lauf entfällt.'); return { skipped: true }; }
@@ -3590,10 +3166,15 @@ function runStoreSync_(c, forceFull) {
         ['mark', 'last_run', 'last_full'].forEach(function (k) { res[k] = res[k] ? new Date(res[k]).toISOString() : null; });
         st[src[0]] = res;
       }
+      // Zwischenstand sichern: scheitert die nächste Quelle oder läuft die Zeit ab, ist diese Arbeit nicht verloren.
+      store.touchMeta();
+      store.save();
     });
+    st.chain = report.pending && !report.embedFailed ? (st.chain || 0) + 1 : 0;
     store.touchMeta();
     store.save();
     if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
+    storeFollowUp_(report.pending && !report.embedFailed && st.chain <= STORE_CHAIN_MAX_, report);
     if (full || report.jira) bumpCacheVersion_('jira');
     if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
   } finally {
@@ -3603,7 +3184,24 @@ function runStoreSync_(c, forceFull) {
   return report;
 }
 
-/** Von abgleichEinrichten (BigQuery.gs) aufgerufen: Zeitauslöser alle 15 Minuten und ein erster Vollabgleich. */
+/**
+ * Aufbau in Etappen: Wartet nach einem Lauf noch Text aufs Einbetten, startet eine Minute später der nächste Lauf
+ * (einmaliger Zeitauslöser abgleichWeiter), statt bis zu 15 Minuten zu warten. Höchstens STORE_CHAIN_MAX_ Läufe
+ * hintereinander; fällt Vertex aus, wird nicht nachgelegt (der normale Auslöser versucht es wieder).
+ */
+var STORE_CHAIN_MAX_ = 40;
+function storeFollowUp_(again, report) {
+  try {
+    ScriptApp.getProjectTriggers().forEach(function (tr) {
+      if (tr.getHandlerFunction() === 'abgleichWeiter') ScriptApp.deleteTrigger(tr);
+    });
+    if (again) ScriptApp.newTrigger('abgleichWeiter').timeBased().after(60 * 1000).create();
+  } catch (exc) {
+    if (report) report.notes.push('Folgelauf nicht geplant (' + safeFetchMessage_(exc) + '), der Auslöser alle 15 Minuten macht weiter');
+  }
+}
+
+/** Zeitauslöser alle 15 Minuten und ein erster Vollabgleich. */
 function storeEinrichten_(c) {
   ScriptApp.getProjectTriggers().forEach(function (tr) {
     if (tr.getHandlerFunction() === 'abgleich') ScriptApp.deleteTrigger(tr);
@@ -3619,7 +3217,11 @@ function storeSyncStatus_(store) {
   var st = store.meta().state || {};
   return ['jira', 'confluence'].filter(function (k) { return st[k]; }).map(function (k) {
     var r = st[k];
-    return { source: k, ok: r.ok, last_run: r.last_run ? new Date(r.last_run) : null, note: r.note || '', rows: r.row_count || 0 };
+    var docs = store.meta().docs[k] || {}, total = 0, waiting = 0;
+    Object.keys(docs).forEach(function (id) { total += 1; if (!docs[id].h) waiting += 1; });
+    var note = r.note || '';
+    if (waiting) note += (note ? ' · ' : '') + 'Aufbau läuft: ' + (total - waiting) + ' von ' + total + ' fertig, der Rest folgt in den nächsten Läufen';
+    return { source: k, ok: r.ok, last_run: r.last_run ? new Date(r.last_run) : null, note: note, rows: r.row_count || 0, waiting: waiting };
   });
 }
 
@@ -3651,12 +3253,13 @@ function einrichten() {
     var me = Session.getActiveUser().getEmail();
     if (me) { var roles = {}; roles[me] = 'Admin'; props.setProperty('USER_ROLES', JSON.stringify(roles)); done.push('USER_ROLES (du als Admin)'); }
   }
+  // Reste früherer Fassungen: beides würde dem Drive-Speicher bzw. dem API-Portal vorgehen.
   ['BQ_DATASET', 'CONFLUENCE_EXPORT_FOLDER_ID'].forEach(function (k) {
     if (String(cur[k] || '').trim()) { props.deleteProperty(k); done.push(k + ' entfernt'); }
   });
   if (leer('STORE_FOLDER_ID')) {
     var name = (props.getProperty('APP_NAME') || PROPERTY_DEFAULTS.APP_NAME) + ' Speicher';
-    props.setProperty('STORE_FOLDER_ID', DriveApp.createFolder(name).getId());
+    props.setProperty('STORE_FOLDER_ID', storeCreateFolder_(name));
     done.push('STORE_FOLDER_ID (Ordner „' + name + '“ in deinem Drive)');
   }
   var offen = EINRICHTEN_SELBST_.filter(function (k) {
@@ -4488,15 +4091,7 @@ function buildContainer(settings) {
   var s = settings || loadSettings();
   var c = { settings: s, notices: [] };
 
-  if (s.dataSource === 'live' && s.bqDataset) {
-    // BigQuery-Modus: die Seiten lesen den Stand des letzten Abgleichs (BigQuery.gs), nicht Jira/Confluence direkt.
-    c.bq = new BigQueryClient(s);
-    c.jira = new CachedJira(new BigQueryJira(c.bq, new JiraRestReader(s)));
-    c.jiraWriter = new ReadOnlyJiraWriter();
-    c.confluence = new CachedConfluence(new BigQueryConfluence(c.bq));
-    c.servicenow = new CachedServiceNow(new ServiceNowRest(s));
-    c.documents = s.docsFolderId ? new CachedDocuments(new DriveDocuments(s.docsFolderId)) : new EmptyDocuments();
-  } else if (s.dataSource === 'live' && s.storeFolderId) {
+  if (s.dataSource === 'live' && s.storeFolderId) {
     // Drive-Speicher (Store.gs): die Suche liest den Stand des letzten Abgleichs, die übrigen Seiten Jira live.
     c.store = new DriveStore(s.storeFolderId);
     c.jira = new CachedJira(new JiraRestReader(s));
@@ -4507,7 +4102,7 @@ function buildContainer(settings) {
   } else if (s.dataSource === 'live') {
     c.jira = new CachedJira(new JiraRestReader(s));
     c.jiraWriter = new ReadOnlyJiraWriter();
-    // Ist Confluence von Google aus gesperrt, kommt es aus dem Export im Drive-Ordner (auch ohne BigQuery).
+    // Ohne Drive-Speicher: Confluence direkt bei jeder Suche, aus dem Export im Drive-Ordner oder per REST.
     c.confluence = new CachedConfluence(s.confluenceExportFolderId ? new DriveConfluence(s) : new ConfluenceRest(s));
     c.servicenow = new CachedServiceNow(new ServiceNowRest(s));
     c.documents = s.docsFolderId ? new CachedDocuments(new DriveDocuments(s.docsFolderId)) : new EmptyDocuments();
@@ -4534,8 +4129,8 @@ function buildContainer(settings) {
     if (!memo.memoryIndex) memo.memoryIndex = buildKnowledgeIndex(c.jira, c.confluence, c.embedder, c.documents, c.notices);
     return memo.memoryIndex;
   };
-  lazy('index', function () { return c.bq && s.embeddings === 'vertex' ? new BigQueryIndex(c, memoryIndex) : memoryIndex(); });
-  lazy('retriever', function () { return c.bq ? new BigQueryRetriever(c) : c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
+  lazy('index', memoryIndex);
+  lazy('retriever', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
   lazy('ticketWriter', function () { return new TicketWriter(c.llm); });
   lazy('priorityAdvisor', function () { return new PriorityAdvisor(); });
   lazy('classifier', function () { return new StreamClassifier(c.embedder, c.thresholds); });
@@ -4545,40 +4140,6 @@ function buildContainer(settings) {
   lazy('rca', function () { return new RootCauseAnalyzer(c.changes, c.embedder); });
   return c;
 }
-
-/**
- * Vertex-Embeddings mit Rückfall: Ist Vertex nicht erreichbar (z. B. Rolle fehlt), rechnet der Offline-Embedder
- * und oben auf der Seite steht ein Hinweis. Innerhalb eines Aufrufs bleibt es bei einem Embedder, damit
- * die Vektoren zueinander passen.
- */
-function FallbackEmbedder(primary, notices) {
-  this.primary = primary;
-  this.fallback = new HashingEmbedder();
-  this.notices = notices;
-  this.failed = false;
-  this.checked = false;
-  // Der Name entscheidet über die Schwellwerte; wer ihn liest, löst den Verbindungstest aus.
-  Object.defineProperty(this, 'name', { get: function () { this.check_(); return this.failed ? this.fallback.name : this.primary.name; } });
-}
-/** Verbindungstest erst beim ersten Einbetten, damit Seiten ohne Ähnlichkeitssuche keinen Vertex-Aufruf kosten. */
-FallbackEmbedder.prototype.check_ = function () {
-  if (this.checked) return;
-  this.checked = true;
-  try {
-    this.primary.embed(['Verbindungstest']);
-  } catch (exc) {
-    if (!(exc instanceof LlmUnavailable)) throw exc;
-    this.useFallback_(exc);
-  }
-};
-FallbackEmbedder.prototype.useFallback_ = function (exc) {
-  this.failed = true;
-  this.notices.push('Vertex Embeddings nicht erreichbar (' + exc.message + '). Ähnlichkeiten werden offline berechnet.');
-};
-FallbackEmbedder.prototype.embed = function (texts) {
-  this.check_();
-  return (this.failed ? this.fallback : this.primary).embed(texts);
-};
 
 // ======================================================= TicketFlow.gs
 
@@ -5121,14 +4682,14 @@ function allowedStreams_() { return activeStreams().map(function (s) { return s.
 
 // ---------- Seiten ----------
 
-// Schlanke Fassung: Abgleich (Duplikate, ähnliche Tickets, Stream, Ticket-Entwurf) und Datenanalyse. Logik in Rag.gs.
+// Schlanke Fassung: Abgleich (Duplikate, ähnliche Tickets, Stream, Ticket-Entwurf) und Datenanalyse. Logik in Rag.gs und Eda.gs.
 
 var MATCH_MIN_CHARS_ = 12;
 
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
+    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
@@ -5173,7 +4734,7 @@ function matchRun_(req) {
 function dataPage_(req) {
   var c = req.c;
   var cache = CacheService.getScriptCache();
-  var key = 'eda:' + (c.bq ? 'bq' : c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
+  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
   var report = null, error = null;
   if (last_(req.params, 'neu') !== '1') {
     try { report = JSON.parse(cache.get(key) || 'null'); } catch (e) { report = null; }
@@ -5184,14 +4745,14 @@ function dataPage_(req) {
     if (report) { report.at = nowLocal(); try { cache.put(key, JSON.stringify(report), 1800); } catch (e) { /* zu groß: ohne Cache */ } }
   }
   var sync = [];
-  if (c.bq || c.store) {
-    var st = block_(function () { return c.bq ? syncStatus_(c.bq) : storeSyncStatus_(c.store); });
+  if (c.store) {
+    var st = block_(function () { return storeSyncStatus_(c.store); });
     sync = (st[0] || []).map(function (x) { return { source: x.source, ok: x.ok, at: x.last_run ? formatLocal_(x.last_run) : '', note: x.note, rows: x.rows }; });
     if (st[1] && !error) error = st[1];
   }
   var usage = c.store ? block_(function () { return storeUsage_(c.store); })[0] : null;
   var evaluation = c.store ? block_(function () { return evalSummary_(c.store); })[0] : null;
-  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, evaluation: evaluation, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
+  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, evaluation: evaluation, store: c.store ? 'drive' : 'memory' });
 }
 
 function dashboardPage_(req) {
@@ -5357,13 +4918,13 @@ function adminPage_(req) {
   }), function (i) { return i.updated; });
   var mock = c.settings.dataSource === 'mock';
   var checks = [
-    ['Datenquelle', !mock, !mock ? (c.bq ? 'Live über BigQuery (Datensatz ' + c.settings.bqDataset + ')' : 'Live-Modus') : 'Lokaler Modus'],
+    ['Datenquelle', !mock, !mock ? (c.store ? 'Live mit Drive-Speicher' : 'Live-Modus') : 'Lokaler Modus'],
     ['Jira lesen', error === null, error || 'Erreichbar'],
     ['KI', c.llm.available, c.llm.available ? 'Aktiv' : 'Offline, Antworten direkt aus den Quellen'],
     ['Jira schreiben', false, 'Gesperrt, nur Lesen']
   ];
-  if (c.bq) {
-    var sync = block_(function () { return syncStatus_(c.bq); });
+  if (c.store) {
+    var sync = block_(function () { return storeSyncStatus_(c.store); });
     if (sync[1]) checks.push(['Abgleich', false, sync[1]]);
     else if (!sync[0].length) checks.push(['Abgleich', false, 'Noch nie gelaufen. Im Editor abgleichEinrichten ausführen.']);
     (sync[0] || []).forEach(function (r) {

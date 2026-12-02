@@ -1,78 +1,10 @@
 /**
- * Gemini über Vertex AI mit OAuth-Token und Quota-Projekt, ohne API-Key.
+ * Embedding: aus Text wird ein Vektor (eine Zahlenreihe für die Bedeutung).
  *
- * Bewährter Weg (wie in der Schwester-App mit Apps Script): Bearer-Token aus ScriptApp.getOAuthToken() mit Scope cloud-platform
- * plus Header x-goog-user-project = Projekt-ID. Die Projekt-ID steht in der Script Property VERTEX_PROJECT_ID
- * (die ID mit Bindestrichen, nicht die Projektnummer).
+ * VertexEmbedder   Vertex AI (multilingual), für die Suche nach Bedeutung
+ * HashingEmbedder  ohne Netz (Wortstämme und Zeichen-4-Gramme), für Testdaten und als Rückfall
+ * FallbackEmbedder Vertex mit Rückfall auf den Offline-Embedder, wenn Vertex nicht erreichbar ist
  */
-
-function vertexModelUrl(project, location, model, method) {
-  var host = location === 'global' ? 'aiplatform.googleapis.com' : location + '-aiplatform.googleapis.com';
-  return 'https://' + host + '/v1/projects/' + project + '/locations/' + location + '/publishers/google/models/' + model + ':' + method;
-}
-
-function vertexHeaders(project) {
-  var token;
-  try {
-    token = ScriptApp.getOAuthToken();
-  } catch (e) {
-    throw new LlmUnavailable('Kein Google-Token. Bitte die Web-App einmal neu autorisieren.');
-  }
-  return { Authorization: 'Bearer ' + token, 'x-goog-user-project': project, Accept: 'application/json' };
-}
-
-function generateBody(prompt, jsonMode) {
-  var config = { temperature: 0.2 };
-  if (jsonMode) config.responseMimeType = 'application/json';
-  return { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: config };
-}
-
-function parseGeminiText(data) {
-  try {
-    return data.candidates[0].content.parts[0].text;
-  } catch (e) {
-    throw new LlmUnavailable('Gemini-Antwort ohne Text');
-  }
-}
-
-function VertexLlm(project, location, model, dailyLimit) {
-  this.available = true;
-  this.project = project;
-  this.location = location;
-  this.model = model;
-  this.dailyLimit = dailyLimit === undefined ? 200 : dailyLimit;
-}
-VertexLlm.prototype.generate = function (prompt, jsonMode) {
-  llmBudget_(this.dailyLimit);
-  var data = requestJson('POST', vertexModelUrl(this.project, this.location, this.model, 'generateContent'), {
-    headers: vertexHeaders(this.project), json: generateBody(prompt, !!jsonMode), error: LlmUnavailable
-  });
-  return parseGeminiText(data);
-};
-
-/**
- * Tageslimit je Person (Script Property LLM_DAILY_LIMIT, Standard 200, 0 = aus). Alle Nutzer teilen sich die
- * Kontingente des Projekts; damit eine Person sie nicht allein aufbraucht, zählt der Script-Cache die Aufrufe je
- * Tag und Person (ein Eintrag; der Schlüssel enthält das Datum, jeder Aufruf hält ihn 6 h, die Cache-Höchstdauer).
- * Ist das Limit erreicht, rechnen die Services mit ihrer Regel-Logik weiter und zeigen einen Hinweis.
- */
-function llmBudget_(limit) {
-  if (!limit) return;
-  var who = '';
-  try { who = String(Session.getActiveUser().getEmail() || ''); } catch (e) { who = ''; }
-  if (!who) { try { who = Session.getTemporaryActiveUserKey(); } catch (e) { who = 'anon'; } }
-  var day = Utilities.formatDate(new Date(), 'Etc/UTC', "yyyy-MM-dd'T'HH:mm:ss").slice(0, 10);
-  var hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, who)).slice(0, 16);
-  var key = 'llmday:' + day + ':' + hash;
-  var cache = CacheService.getScriptCache();
-  var used = parseInt(cache.get(key) || '0', 10) || 0;
-  if (used >= limit) throw new LlmUnavailable('Tageslimit für KI-Aufrufe erreicht (' + limit + ' je Person). Ab morgen wieder mit KI.');
-  cache.put(key, String(used + 1), 21600);
-}
-
-/** Ohne Projekt-ID: keine KI, die Services nutzen ihre regelbasierte Offline-Logik. */
-function OfflineLlm() { this.available = false; }
-OfflineLlm.prototype.generate = function () { throw new LlmUnavailable('Keine KI konfiguriert (VERTEX_PROJECT_ID fehlt)'); };
 
 /**
  * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets). Damit nicht jede Seite alle Tickets neu
@@ -195,38 +127,64 @@ VertexEmbedder.prototype.embed = function (texts) {
   return vectors;
 };
 
-/**
- * Reranker: Vertex AI Ranking API (Discovery Engine API im selben Projekt). Bekommt die Anfrage und die gefundenen
- * Abschnitte und liefert je Abschnitt eine Relevanz von 0 bis 1. Nur diese eine Adresse ist dafür freigegeben
- * (siehe assertReadOnly_). Im Cloud-Projekt nötig: Discovery Engine API aktiviert, Rolle „Discovery Engine Viewer“.
- */
-function vertexRankUrl(project) {
-  return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
+/** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
+function HashingEmbedder(dim, ngram, ngramWeight) {
+  this.name = 'hashing';
+  this.dim = dim || 2048;
+  this.ngram = ngram || 4;
+  this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
 }
-function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
-/** records: [{id, title, content}] → {id: score}. */
-VertexRanker.prototype.rank = function (query, records) {
-  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
-    json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
-  if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
-  var scores = {};
-  data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
-  return scores;
+HashingEmbedder.prototype.embed = function (texts) {
+  var self = this;
+  return texts.map(function (text) {
+    var vec = new Array(self.dim);
+    for (var i = 0; i < self.dim; i++) vec[i] = 0;
+    tokens(text).forEach(function (tok) {
+      var feats = [['w:' + tok, 1.0]];
+      var padded = '_' + tok + '_';
+      for (var j = 0; j < Math.max(padded.length - self.ngram + 1, 0); j++) {
+        feats.push(['g:' + padded.slice(j, j + self.ngram), self.ngramWeight]);
+      }
+      feats.forEach(function (f) {
+        var h = crc32(f[0]);
+        var sign = (h >>> 31) & 1 ? 1.0 : -1.0;
+        vec[h % self.dim] += sign * f[1];
+      });
+    });
+    return l2_(vec);
+  });
 };
 
-/** Zum Testen im Editor: prüft Token, Projekt und Modell mit einer kurzen Anfrage. */
-function testVertex() {
-  var s = loadSettings();
-  if (!s.vertexProjectId) throw new Error('VERTEX_PROJECT_ID ist nicht gesetzt (Script Properties).');
-  var llm = new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel);
-  Logger.log('Gemini: ' + llm.generate('Antworte nur mit: OK'));
-  var emb = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel);
-  Logger.log('Embedding-Länge: ' + emb.embed(['Verbindungstest'])[0].length);
-  try {
-    var scores = new VertexRanker(s.vertexProjectId, s.rankingModel).rank('Feiertage im Bestellvorschlag',
-      [{ id: 'a', title: 'Bestellvorschlag', content: 'Feiertage je Land berücksichtigen' }, { id: 'b', title: 'Leergut', content: 'Rücknahme von Pfandflaschen' }]);
-    Logger.log('Reranker: a = ' + scores.a + ', b = ' + scores.b);
-  } catch (exc) {
-    Logger.log('Reranker nicht erreichbar (' + exc.message + '). Die App nutzt dann Gemini bzw. die Reihenfolge ohne Reranker.');
-  }
+/**
+ * Vertex-Embeddings mit Rückfall: Ist Vertex nicht erreichbar (z. B. Rolle fehlt), rechnet der Offline-Embedder
+ * und oben auf der Seite steht ein Hinweis. Innerhalb eines Aufrufs bleibt es bei einem Embedder, damit
+ * die Vektoren zueinander passen.
+ */
+function FallbackEmbedder(primary, notices) {
+  this.primary = primary;
+  this.fallback = new HashingEmbedder();
+  this.notices = notices;
+  this.failed = false;
+  this.checked = false;
+  // Der Name entscheidet über die Schwellwerte; wer ihn liest, löst den Verbindungstest aus.
+  Object.defineProperty(this, 'name', { get: function () { this.check_(); return this.failed ? this.fallback.name : this.primary.name; } });
 }
+/** Verbindungstest erst beim ersten Einbetten, damit Seiten ohne Ähnlichkeitssuche keinen Vertex-Aufruf kosten. */
+FallbackEmbedder.prototype.check_ = function () {
+  if (this.checked) return;
+  this.checked = true;
+  try {
+    this.primary.embed(['Verbindungstest']);
+  } catch (exc) {
+    if (!(exc instanceof LlmUnavailable)) throw exc;
+    this.useFallback_(exc);
+  }
+};
+FallbackEmbedder.prototype.useFallback_ = function (exc) {
+  this.failed = true;
+  this.notices.push('Vertex Embeddings nicht erreichbar (' + exc.message + '). Ähnlichkeiten werden offline berechnet.');
+};
+FallbackEmbedder.prototype.embed = function (texts) {
+  this.check_();
+  return (this.failed ? this.fallback : this.primary).embed(texts);
+};

@@ -181,14 +181,14 @@ function allowedStreams_() { return activeStreams().map(function (s) { return s.
 
 // ---------- Seiten ----------
 
-// Schlanke Fassung: Abgleich (Duplikate, ähnliche Tickets, Stream, Ticket-Entwurf) und Datenanalyse. Logik in Rag.gs.
+// Schlanke Fassung: Abgleich (Duplikate, ähnliche Tickets, Stream, Ticket-Entwurf) und Datenanalyse. Logik in Rag.gs und Eda.gs.
 
 var MATCH_MIN_CHARS_ = 12;
 
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.bq ? 'bigquery' : req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
+    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', 'abgleich', ctx);
 }
@@ -233,7 +233,7 @@ function matchRun_(req) {
 function dataPage_(req) {
   var c = req.c;
   var cache = CacheService.getScriptCache();
-  var key = 'eda:' + (c.bq ? 'bq' : c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
+  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
   var report = null, error = null;
   if (last_(req.params, 'neu') !== '1') {
     try { report = JSON.parse(cache.get(key) || 'null'); } catch (e) { report = null; }
@@ -244,14 +244,14 @@ function dataPage_(req) {
     if (report) { report.at = nowLocal(); try { cache.put(key, JSON.stringify(report), 1800); } catch (e) { /* zu groß: ohne Cache */ } }
   }
   var sync = [];
-  if (c.bq || c.store) {
-    var st = block_(function () { return c.bq ? syncStatus_(c.bq) : storeSyncStatus_(c.store); });
+  if (c.store) {
+    var st = block_(function () { return storeSyncStatus_(c.store); });
     sync = (st[0] || []).map(function (x) { return { source: x.source, ok: x.ok, at: x.last_run ? formatLocal_(x.last_run) : '', note: x.note, rows: x.rows }; });
     if (st[1] && !error) error = st[1];
   }
   var usage = c.store ? block_(function () { return storeUsage_(c.store); })[0] : null;
   var evaluation = c.store ? block_(function () { return evalSummary_(c.store); })[0] : null;
-  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, evaluation: evaluation, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
+  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, evaluation: evaluation, store: c.store ? 'drive' : 'memory' });
 }
 
 function dashboardPage_(req) {
@@ -417,13 +417,13 @@ function adminPage_(req) {
   }), function (i) { return i.updated; });
   var mock = c.settings.dataSource === 'mock';
   var checks = [
-    ['Datenquelle', !mock, !mock ? (c.bq ? 'Live über BigQuery (Datensatz ' + c.settings.bqDataset + ')' : 'Live-Modus') : 'Lokaler Modus'],
+    ['Datenquelle', !mock, !mock ? (c.store ? 'Live mit Drive-Speicher' : 'Live-Modus') : 'Lokaler Modus'],
     ['Jira lesen', error === null, error || 'Erreichbar'],
     ['KI', c.llm.available, c.llm.available ? 'Aktiv' : 'Offline, Antworten direkt aus den Quellen'],
     ['Jira schreiben', false, 'Gesperrt, nur Lesen']
   ];
-  if (c.bq) {
-    var sync = block_(function () { return syncStatus_(c.bq); });
+  if (c.store) {
+    var sync = block_(function () { return storeSyncStatus_(c.store); });
     if (sync[1]) checks.push(['Abgleich', false, sync[1]]);
     else if (!sync[0].length) checks.push(['Abgleich', false, 'Noch nie gelaufen. Im Editor abgleichEinrichten ausführen.']);
     (sync[0] || []).forEach(function (r) {

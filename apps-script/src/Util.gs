@@ -162,34 +162,6 @@ function dot(a, b) {
   return s;
 }
 
-/** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
-function HashingEmbedder(dim, ngram, ngramWeight) {
-  this.name = 'hashing';
-  this.dim = dim || 2048;
-  this.ngram = ngram || 4;
-  this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
-}
-HashingEmbedder.prototype.embed = function (texts) {
-  var self = this;
-  return texts.map(function (text) {
-    var vec = new Array(self.dim);
-    for (var i = 0; i < self.dim; i++) vec[i] = 0;
-    tokens(text).forEach(function (tok) {
-      var feats = [['w:' + tok, 1.0]];
-      var padded = '_' + tok + '_';
-      for (var j = 0; j < Math.max(padded.length - self.ngram + 1, 0); j++) {
-        feats.push(['g:' + padded.slice(j, j + self.ngram), self.ngramWeight]);
-      }
-      feats.forEach(function (f) {
-        var h = crc32(f[0]);
-        var sign = (h >>> 31) & 1 ? 1.0 : -1.0;
-        vec[h % self.dim] += sign * f[1];
-      });
-    });
-    return l2_(vec);
-  });
-};
-
 // ---------- Datenschutz ----------
 
 var EMAIL_RX_ = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
