@@ -28,7 +28,7 @@ var STORE_FULL_EVERY_HOURS_ = 20;                // spätestens so oft ein Volla
 var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabgleich von Jira
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|(chunks|pending)-(jira|confluence)-\d{1,2})\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|(chunks|pending)-(jira|confluence)-\d{1,2})\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -209,11 +209,14 @@ StoreRetriever.prototype.build_ = function () {
         if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
         var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
           epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
-        var texts = [];
+        var texts = [], lastHeading = '';
         sh.docs[id].forEach(function (row) {
           var heading = row[1] || '', text = row[2] || '';
           var embedText = (d.title + (heading ? ' › ' + heading : '') + '\n' + text).trim();
-          texts.push(text);
+          // Text mit Überschrift wie im Original (für Datenanalyse, Vorbilder und Bewertung), Überschrift nur einmal je Abschnitt
+          var mark = heading && heading !== lastHeading ? (src === 'jira' ? 'h2. ' : '# ') + heading + '\n' : '';
+          lastHeading = heading;
+          texts.push(mark + text);
           chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
             embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
         });
@@ -274,6 +277,10 @@ function storeUpsert_(store, source, docs, s, embedder, report) {
     var fresh = e.h === h && e.m === marker;
     known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, sr: d.stream || null, ep: d.epic || null,
       sp: d.space || null, up: d.updated ? new Date(d.updated).toISOString() : null, h: fresh ? h : null, m: fresh ? marker : null };
+    // Zusatzangaben nur, wenn vorhanden (Verzeichnis klein halten): Duplikat-/andere Links, Seitenpfad, Labels, genannte Tickets
+    [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys]].forEach(function (x) {
+      if (x[1] && x[1].length) known[d.k][x[0]] = x[1];
+    });
     if (!fresh) { todo.push({ k: d.k, title: d.title || '', body: d.body || '', h: h }); seen[d.k] = true; }
     else if (pend.docs[source][d.k]) { delete pend.docs[source][d.k]; store.touchPending(); }
   });
@@ -348,7 +355,8 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
   var rows = jiraSyncRows_(reader);
   storeUpsert_(store, 'jira', rows.map(function (i) {
     return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status,
-      stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated };
+      stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
+      dups: i.dups, rel: i.rel };
   }), c.settings, storeSyncEmbedder_(c), report);
   var gone = full ? storePrune_(store, 'jira', rows.map(function (r) { return r.key; })) : 0;
   report.jira = rows.length;
@@ -372,7 +380,8 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
     if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   }
   storeUpsert_(store, 'confluence', pages.map(function (p) {
-    return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null };
+    return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
+      path: p.path, labels: p.labels, jira_keys: p.jira_keys };
   }), s, storeSyncEmbedder_(c), report);
   var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
   report.confluence = pages.length;

@@ -52,7 +52,7 @@
       length: 'Textlänge in Zeichen', median: 'Median', p90: '90 % bis', longest: 'Längster Text', chunk_mark: 'Chunk {n}',
       strip_alt: 'Die Hälfte der Texte hat höchstens {m} Zeichen, 90 % höchstens {p}. Ein Chunk fasst {c} Zeichen.',
       empty: 'Ohne Text', dup_titles: 'Doppelte Titel', with_headings: 'Mit Überschriften', sec_per: 'Überschriften je Eintrag', sec_len: 'Abschnittslänge (50 / 75 / 90 %)', one_chunk: 'Passen in einen Chunk', sample: 'Stichprobe {n}',
-      g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence-Bereiche', sync: 'Letzter Abgleich', usage: 'Anfragen an das API-Portal: heute {d}, diesen Monat {m} von {l}.', sync_ok: 'In Ordnung', sync_bad: 'Fehlgeschlagen', sync_none: 'Noch kein Abgleich gelaufen. Im Editor abgleichEinrichten ausführen.',
+      g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence-Bereiche', g_path: 'Confluence-Seitenbaum', g_label: 'Confluence-Labels', sync: 'Letzter Abgleich', usage: 'Anfragen an das API-Portal: heute {d}, diesen Monat {m} von {l}.', ev_title: 'Suchgüte', ev_metric: 'Kennzahl', ev_base: 'Baseline', ev_now: 'Jetzt', ev_delta: 'Änderung', ev_cases: '{n} Fälle aus Jira ({d} mit Duplikat-Link, {s} mit Stream), Lauf vom {at}.', ev_none: 'Noch keine Bewertung. Im Editor bewerten ausführen.', ev_ms: 'Laufzeit je Anfrage (p50)', sync_ok: 'In Ordnung', sync_bad: 'Fehlgeschlagen', sync_none: 'Noch kein Abgleich gelaufen. Im Editor abgleichEinrichten ausführen.',
       no_data: 'Noch keine Daten', no_data_hint: 'Sobald der Abgleich gelaufen ist, steht hier die Auswertung.',
       failed: 'Das hat nicht geklappt', retry: 'Erneut versuchen', loading: 'Wird geladen'
     },
@@ -102,7 +102,7 @@
       length: 'Text length in characters', median: 'Median', p90: '90% up to', longest: 'Longest text', chunk_mark: 'Chunk {n}',
       strip_alt: 'Half of the texts have at most {m} characters, 90% at most {p}. One chunk holds {c} characters.',
       empty: 'Without text', dup_titles: 'Duplicate titles', with_headings: 'With headings', sec_per: 'Headings per entry', sec_len: 'Section length (50 / 75 / 90%)', one_chunk: 'Fit into one chunk', sample: 'Sample of {n}',
-      g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence spaces', sync: 'Last sync', usage: 'Requests to the API portal: today {d}, this month {m} of {l}.', sync_ok: 'OK', sync_bad: 'Failed', sync_none: 'No sync has run yet. Run abgleichEinrichten in the editor.',
+      g_stream: 'Streams', g_status: 'Status', g_space: 'Confluence spaces', g_path: 'Confluence page tree', g_label: 'Confluence labels', sync: 'Last sync', usage: 'Requests to the API portal: today {d}, this month {m} of {l}.', ev_title: 'Search quality', ev_metric: 'Metric', ev_base: 'Baseline', ev_now: 'Now', ev_delta: 'Change', ev_cases: '{n} cases from Jira ({d} with duplicate link, {s} with stream), run of {at}.', ev_none: 'No evaluation yet. Run bewerten in the editor.', ev_ms: 'Time per query (p50)', sync_ok: 'OK', sync_bad: 'Failed', sync_none: 'No sync has run yet. Run abgleichEinrichten in the editor.',
       no_data: 'No data yet', no_data_hint: 'The analysis appears here once the sync has run.',
       failed: 'That did not work', retry: 'Try again', loading: 'Loading'
     }
@@ -499,6 +499,24 @@
       row(t('empty'), num(s.empty)) + row(t('dup_titles'), num(s.dup_titles)) + '</dl></section>';
   }
 
+  /** Suchgüte: Baseline und letzter Bewertungslauf (Eval.gs). Höher ist besser, außer bei der Laufzeit. */
+  function evalCard(ev) {
+    if (!ev) return '<section class="card"><h3>' + t('ev_title') + '</h3><p class="fine">' + t('ev_none') + '</p></section>';
+    var names = { recall5: 'Recall@5', recall10: 'Recall@10', mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
+    var b = ev.baseline || ev.last, l = ev.last, same = b === l || b.at === l.at;
+    var fmt = function (v) { return v === null || v === undefined ? '–' : Number(v).toLocaleString(S.lang === 'en' ? 'en-GB' : 'de-DE', { minimumFractionDigits: 3, maximumFractionDigits: 3 }); };
+    var rows = Object.keys(names).filter(function (k) { return l.metrics[k] !== null && l.metrics[k] !== undefined; }).map(function (k) {
+      var d = same || b.metrics[k] === null || b.metrics[k] === undefined ? null : l.metrics[k] - b.metrics[k];
+      var cls = d === null || Math.abs(d) < 0.0005 ? '' : d > 0 ? ' up' : ' down';
+      return '<tr><th scope="row">' + names[k] + '</th><td class="num">' + (same ? '–' : fmt(b.metrics[k])) + '</td><td class="num">' + fmt(l.metrics[k]) + '</td>' +
+        '<td class="num delta' + cls + '">' + (d === null ? '–' : (d >= 0 ? '+' : '−') + fmt(Math.abs(d))) + '</td></tr>';
+    }).join('');
+    return '<section class="card eval" aria-labelledby="h-eval"><h3 id="h-eval">' + t('ev_title') + '</h3>' +
+      '<table><thead><tr><th scope="col">' + t('ev_metric') + '</th><th scope="col">' + t('ev_base') + '</th><th scope="col">' + t('ev_now') + '</th><th scope="col">' + t('ev_delta') + '</th></tr></thead>' +
+      '<tbody>' + rows + '<tr><th scope="row">' + t('ev_ms') + '</th><td class="num">' + (same ? '–' : num(b.metrics.ms_p50) + ' ms') + '</td><td class="num">' + num(l.metrics.ms_p50) + ' ms</td><td></td></tr></tbody></table>' +
+      '<p class="fine">' + t('ev_cases', { n: num(l.cases), d: num(l.dup_cases || 0), s: num(l.stream_cases || 0), at: esc(String(l.at).slice(0, 16).replace('T', ' ')) }) + '</p></section>';
+  }
+
   function groupCard(title, rows) {
     if (!rows || !rows.length) return '';
     var max = rows.reduce(function (a, r) { return Math.max(a, r.n); }, 1);
@@ -526,7 +544,8 @@
         '<ul>' + (a.lines || []).map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>' +
         '<p class="fine">' + (a.differs ? t('advice_how', { c: a.chars, o: a.overlap }) + ' ' : '') + t('est', { n: num(a.est_chunks), r: num(a.est_runs) }) + '</p></div></section>' +
         '<div class="src-grid">' + rep.sources.filter(function (s) { return s.docs > 0; }).map(function (s) { return sourceCard(s, rep); }).join('') + '</div>' +
-        '<div class="groups">' + groupCard(t('g_stream'), rep.groups.stream) + groupCard(t('g_status'), rep.groups.status) + groupCard(t('g_space'), rep.groups.space) +
+        ((ctx.store === 'drive') ? '<div class="groups">' + evalCard(ctx.evaluation) + '</div>' : '') +
+        '<div class="groups">' + groupCard(t('g_stream'), rep.groups.stream) + groupCard(t('g_status'), rep.groups.status) + groupCard(t('g_space'), rep.groups.space) + groupCard(t('g_path'), rep.groups.path) + groupCard(t('g_label'), rep.groups.label) +
         ((ctx.store === 'bigquery' || ctx.store === 'drive') ? '<section class="card"><h3>' + t('sync') + '</h3>' + (ctx.sync && ctx.sync.length ? '<ul class="sync">' + ctx.sync.map(function (x) {
           return '<li><span class="dot ' + (x.ok ? 'ok' : 'bad') + '" aria-hidden="true"></span><div><span class="sr-only">' + t(x.ok ? 'sync_ok' : 'sync_bad') + ': </span><b>' + srcName(x.source) + '</b> <span class="fine">' + esc(x.at) + '</span><p class="fine">' + esc(x.note) + '</p></div></li>';
         }).join('') + '</ul>' : '<p class="fine">' + t('sync_none') + '</p>') +

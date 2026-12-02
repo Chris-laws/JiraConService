@@ -1189,6 +1189,63 @@ test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet n
   assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
 });
 
+test('Bewertung: Kennzahlen rechnen richtig (Recall, MRR, nDCG, Stream)', () => {
+  const rt = createRuntime({});
+  const gold = { 'jira:B': 2, 'jira:C': 1 };
+  const perfect = rt.evalRanking_(['jira:B', 'jira:C', 'jira:X'], gold);
+  assert.deepStrictEqual([perfect.recall5, perfect.mrr10, perfect.ndcg10], [1, 1, 1]);
+  const late = rt.evalRanking_(['jira:X', 'jira:Y', 'jira:B'], gold);
+  assert.strictEqual(late.recall5, 0.5);
+  assert.ok(Math.abs(late.mrr10 - 1 / 3) < 1e-9);
+  assert.ok(late.ndcg10 > 0 && late.ndcg10 < 1);
+  const none = rt.evalRanking_(['jira:X'], gold);
+  assert.deepStrictEqual([none.recall10, none.mrr10, none.ndcg10], [0, 0, 0]);
+  assert.strictEqual(rt.evalRanking_(['jira:X'], {}), null);
+  assert.deepStrictEqual({ ...rt.evalStream_([{ id: 'logistik' }, { id: 'disposition' }], 'disposition') }, { stream1: 0, stream3: 1 });
+});
+
+test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-baseline.json)', () => {
+  const { runEval, readBaseline, KEYS } = require('./eval');
+  const { run } = runEval();
+  const base = readBaseline();
+  assert.ok(base, 'dev/eval-baseline.json fehlt');
+  assert.ok(run.dup_cases >= 10 && run.stream_cases >= 20, JSON.stringify(run));
+  KEYS.forEach((k) => assert.ok(run.metrics[k] >= base.metrics[k] - 1e-9, k + ': ' + run.metrics[k] + ' < Baseline ' + base.metrics[k]));
+});
+
+test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speichern, Seite „Daten“ zeigt ihn, keine Portal-Anfrage', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const c = w.rt.buildContainer();
+  const found = c.retriever.search('Bestellvorschlag Feiertage', { exclude: ['jira:ADF-101'] });
+  assert.ok(!found.rows.some((r) => r.source === 'jira' && r.doc_id === 'ADF-101'));
+  w.log.length = 0;
+  const first = w.rt.bewerten();
+  assert.ok(!w.log.some((l) => /content|search/.test(l.url)), 'Bewertung fragt weder Jira noch Confluence');
+  w.rt.bewerten();
+  const hist = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-eval.json').text);
+  assert.strictEqual(hist.runs.length, 2);
+  const ctx = call(w.rt, 'GET', '/daten').ctx;
+  assert.strictEqual(ctx.evaluation.baseline.at, first.at);
+  assert.strictEqual(ctx.evaluation.runs, 2);
+  assert.ok(/Recall@5: \d/.test(w.rt.__logs.join('\n')));
+  const nb = w.rt.bewertenNeueBaseline();
+  assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
+});
+
+test('Abgleich hält Duplikat-Links, Seitenpfad, Labels und genannte Tickets fest; Datenanalyse zeigt den Confluence-Aufbau', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const meta = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-store.json').text);
+  assert.deepStrictEqual(meta.docs.jira['ADF-101'].dl, ['ADF-102']);
+  assert.deepStrictEqual(meta.docs.jira['ADF-103'].rl, ['ADF-104']);
+  assert.deepStrictEqual(meta.docs.confluence['9001'].pa, ['Knowledge base', 'Disposition']);
+  assert.deepStrictEqual(meta.docs.confluence['9001'].jk, ['ADF-101']);
+  const text = w.rt.datenanalyse();
+  assert.ok(/3 nennen Jira-Tickets/.test(text) && /Logistics \(3\)/.test(text), text);
+  assert.ok(/67 % der Confluence-Seiten haben Überschriften/.test(text), 'Überschriften aus dem Speicher erkannt');
+});
+
 test('Stichwörter: englische Füllwörter zählen nicht mit', () => {
   const rt = createRuntime({});
   assert.deepStrictEqual([...rt.tokens('The order proposal of the store is wrong')], [...rt.tokens('order proposal store wrong')]);

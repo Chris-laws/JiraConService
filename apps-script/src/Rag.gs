@@ -212,7 +212,9 @@ MemoryRetriever.prototype.build_ = function () {
 MemoryRetriever.prototype.search = function (text, opts) {
   var b = this.build_();
   var sources = (opts && opts.sources) || RAG_SOURCES_;
-  var pool = b.chunks.filter(function (ch) { return sources.indexOf(ch.doc.source) >= 0; });
+  var skip = {};
+  ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
+  var pool = b.chunks.filter(function (ch) { return sources.indexOf(ch.doc.source) >= 0 && !skip[ch.doc.source + ':' + ch.doc.id]; });
   var qTerms = distinct_(tokens(text)).slice(0, 64);
   var q = pool.length ? this.c.embedder.embed([text])[0] : null;
   var tfs = pool.map(function (ch) {
@@ -828,14 +830,39 @@ function edaReport_(c) {
     tally('space', built.docs.filter(function (d) { return d.source === 'confluence'; }), 'space');
   }
   sources.forEach(function (s) { s.structure = edaStructure_(samples[s.source] || [], s.source); });
+  var conf = c.store ? edaConfluenceLinks_(c.store.meta()) : null;
+  if (conf) groups = groups.concat(conf.groups);
   var advice = chunkAdvice_(sources, cfg, samples);
   var by = function (kind) {
     return sortBy(groups.filter(function (g) { return g.kind === kind; }), function (g) { return [-g.n, g.name]; }).slice(0, 12)
       .map(function (g) { return { name: g.name, n: g.n }; });
   };
   return { mode: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory', config: cfg, sources: sources, advice: advice, chunks: chunkState,
-    groups: { stream: by('stream'), status: by('status'), space: by('space') },
+    groups: { stream: by('stream'), status: by('status'), space: by('space'), path: by('path'), label: by('label') }, links: conf ? conf.links : null,
     embeddings: c.settings.embeddings, reranker: c.settings.reranker || 'auto' };
+}
+
+/**
+ * Wie hängt Confluence mit Jira zusammen? Seitenbaum (Ebene unter der Startseite), Labels und genannte Tickets.
+ * Daraus entscheiden wir, woher eine Confluence-Seite ihren Stream bekommen kann (Seitenbaum, Label oder Tickets).
+ */
+function edaConfluenceLinks_(meta) {
+  var pages = meta.docs.confluence || {}, jira = meta.docs.jira || {}, groups = [], tally = {};
+  var links = { pages: 0, with_path: 0, with_labels: 0, with_keys: 0, with_stream: 0, dup_tickets: 0 };
+  var count = function (kind, name) { var k = kind + '\u0000' + name; tally[k] = (tally[k] || 0) + 1; };
+  Object.keys(pages).forEach(function (id) {
+    var p = pages[id];
+    links.pages += 1;
+    if (p.pa && p.pa.length) { links.with_path += 1; count('path', p.pa[Math.min(1, p.pa.length - 1)]); }
+    if (p.lb && p.lb.length) { links.with_labels += 1; p.lb.forEach(function (l) { count('label', l); }); }
+    if (p.jk && p.jk.length) {
+      links.with_keys += 1;
+      if (p.jk.some(function (k) { return jira[k] && jira[k].sr; })) links.with_stream += 1;
+    }
+  });
+  Object.keys(jira).forEach(function (k) { if (jira[k].dl && jira[k].dl.length) links.dup_tickets += 1; });
+  Object.keys(tally).forEach(function (k) { var x = k.split('\u0000'); groups.push({ kind: x[0], name: x[1], n: tally[k] }); });
+  return { links: links, groups: groups };
 }
 
 function edaText_(r) {
@@ -848,6 +875,13 @@ function edaText_(r) {
   });
   lines.push('Empfehlung: CHUNK_CHARS = ' + r.advice.chars + ', CHUNK_OVERLAP = ' + r.advice.overlap + ' (aktuell ' + r.config.chars + ' / ' + r.config.overlap + '). ' +
     'Erwartet rund ' + r.advice.est_chunks + ' Chunks, etwa ' + r.advice.est_runs + ' Abgleich-Läufe zum Einbetten.');
+  if (r.links) {
+    lines.push('Confluence-Aufbau: ' + r.links.pages + ' Seiten, ' + r.links.with_path + ' mit Elternseite, ' + r.links.with_labels + ' mit Labels, ' +
+      r.links.with_keys + ' nennen Jira-Tickets (' + r.links.with_stream + ' davon Tickets mit bekanntem Stream). Jira: ' + r.links.dup_tickets +
+      ' Tickets mit Duplikat-Link (Prüfmaßstab der Bewertung).');
+    if (r.groups.path.length) lines.push('Größte Bereiche im Seitenbaum: ' + r.groups.path.slice(0, 6).map(function (g) { return g.name + ' (' + g.n + ')'; }).join(', ') + '.');
+    if (r.groups.label.length) lines.push('Häufigste Labels: ' + r.groups.label.slice(0, 6).map(function (g) { return g.name + ' (' + g.n + ')'; }).join(', ') + '.');
+  }
   return lines.concat(r.advice.lines).join('\n');
 }
 

@@ -442,6 +442,15 @@ a.feed-row:hover { background: var(--sunken); }
 .groups .bars { gap: 8px; }
 .groups .bar-name { font-weight: 400; font-size: 14px; }
 .groups .bar-val { font-weight: 500; font-size: 14px; }
+.eval { grid-column: 1 / -1; }
+.eval table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.eval th, .eval td { padding: 8px 12px 8px 0; text-align: left; box-shadow: inset 0 -1px 0 var(--line); }
+.eval thead th { font-weight: 500; color: var(--ink-2); }
+.eval tbody th { font-weight: 400; }
+.eval td.num { font-variant-numeric: tabular-nums; }
+.eval .delta.up { color: var(--accent-ink); }
+.eval .delta.down { color: var(--dup); }
+.eval .fine { margin-top: 8px; }
 .groups .bar { height: 4px; }
 .groups .bar span, .groups .bar-row:nth-child(n+2) .bar span { background: var(--accent-ink); }
 .sync { display: flex; flex-direction: column; gap: 12px; }

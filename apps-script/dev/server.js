@@ -12,7 +12,13 @@ const BUNDLE = process.env.BUNDLE === '1';
 const BUNDLE_DIR = process.env.BUNDLE_DIR || path.join(__dirname, '..', 'bundle');
 
 const port = Number(process.argv[2] || process.env.PORT || 8790);
-const runtime = createRuntime({
+// EVAL=1: Vorschau mit Drive-Speicher aus dem Prüfdatensatz und zwei Bewertungsläufen (Karte „Suchgüte“ auf „Daten“).
+const runtime = process.env.EVAL === '1' ? (() => {
+  const w = require('./eval').evalWorld();
+  w.rt.bewerten();
+  w.rt.bewerten();
+  return w.rt;
+})() : createRuntime({
   scriptProperties: { DATA_SOURCE: 'mock' },
   now: process.env.FAKE_NOW,
   codeFiles: BUNDLE ? [path.join(BUNDLE_DIR, 'Code.gs')] : undefined,

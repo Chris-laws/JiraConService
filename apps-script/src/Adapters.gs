@@ -205,7 +205,7 @@ function cloneIssue_(issue, changes) {
 
 // ---------- Jira (Server/Data Center, PAT als Bearer). Lesen aktiv, Schreiben per Schalter ----------
 
-var JIRA_FIELDS_ = 'summary,description,status,reporter,updated,created,resolutiondate,components,issuetype';
+var JIRA_FIELDS_ = 'summary,description,status,reporter,updated,created,resolutiondate,components,issuetype,issuelinks';
 
 function JiraRestReader(s) {
   this.s = s;
@@ -266,9 +266,26 @@ JiraRestReader.prototype.toIssue_ = function (raw, base) {
     issue_type: (f.issuetype || {}).name || 'Story',
     created: parseTime(f.created),
     resolved: parseTime(f.resolutiondate),
-    board_scope: null
+    board_scope: null,
+    dups: jiraLinks_(f.issuelinks, true),
+    rel: jiraLinks_(f.issuelinks, false)
   };
 };
+
+/**
+ * Verknüpfte Tickets: als Duplikat verlinkte (dup = true) oder alle übrigen. Daraus baut die Bewertung (Eval.gs)
+ * ihren Prüfmaßstab: wer ein Ticket als Duplikat markiert hat, sagt uns, was die Suche finden muss.
+ */
+function jiraLinks_(links, dup) {
+  var out = [];
+  (Array.isArray(links) ? links : []).forEach(function (l) {
+    var other = l && (l.outwardIssue || l.inwardIssue), t = (l && l.type) || {};
+    if (!other || !other.key) return;
+    var isDup = /duplic/i.test([t.name, t.inward, t.outward].join(' '));
+    if (isDup === dup && out.indexOf(other.key) < 0) out.push(String(other.key));
+  });
+  return out.slice(0, 10);
+}
 JiraRestReader.prototype.searchIssues = function () {
   var boards = this.s.jiraBoardIds;
   if (Object.keys(boards).length) {
@@ -341,13 +358,22 @@ ConfluenceRest.prototype.rest_ = function () {
 ConfluenceRest.prototype.page_ = function (r, space) {
   var ui = this.s.confluenceUrl || '';
   return { id: String(r.id), title: r.title, body: htmlToText_(r.body.storage.value).slice(0, RAG_PAGE_CHARS_), space: space,
-    url: ui && r._links && r._links.webui ? ui + r._links.webui : '', updated: r.version && r.version.when ? parseTime(r.version.when) : null };
+    url: ui && r._links && r._links.webui ? ui + r._links.webui : '', updated: r.version && r.version.when ? parseTime(r.version.when) : null,
+    path: (r.ancestors || []).map(function (a) { return String(a.title || ''); }).filter(String).slice(-4),
+    labels: ((((r.metadata || {}).labels || {}).results) || []).map(function (l) { return String(l.name || ''); }).filter(String).slice(0, 10),
+    jira_keys: jiraKeysIn_(r.body.storage.value) };
 };
 /** Blättert durch eine Liste (nur GET). Weiter nur, solange Confluence eine nächste Seite anbietet (_links.next). */
+/** Jira-Schlüssel, die eine Confluence-Seite nennt oder verlinkt (z. B. ABC-123), höchstens 20. */
+function jiraKeysIn_(html) {
+  var seen = {}, out = [];
+  (String(html || '').match(/\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g) || []).forEach(function (k) { if (!seen[k] && out.length < 20) { seen[k] = true; out.push(k); } });
+  return out;
+}
 ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
   var self = this, auth = confluenceAuth_(this.s);
   for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
-    var q = { start: start, limit: self.limit, expand: 'body.storage,version' };
+    var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
     var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });

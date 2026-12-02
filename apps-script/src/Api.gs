@@ -250,7 +250,8 @@ function dataPage_(req) {
     if (st[1] && !error) error = st[1];
   }
   var usage = c.store ? block_(function () { return storeUsage_(c.store); })[0] : null;
-  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
+  var evaluation = c.store ? block_(function () { return evalSummary_(c.store); })[0] : null;
+  return render_(req, 'daten', 'daten', { report: report, error: error, sync: sync, usage: usage, evaluation: evaluation, store: c.bq ? 'bigquery' : c.store ? 'drive' : 'memory' });
 }
 
 function dashboardPage_(req) {
