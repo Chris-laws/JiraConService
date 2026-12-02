@@ -160,7 +160,7 @@ der Vorgabemaske, formuliert nach dem Vorbild ähnlicher Tickets. **Daten** wert
 die Chunk-Größe.
 
 So läuft die Suche (`Rag.gs` setzt die Bausteine zusammen: `Chunking.gs`, `Embedding.gs`, `Retrieval.gs`,
-`Reranker.gs`, `Llm.gs`; Datenanalyse in `Eda.gs`, Bewertung in `Eval.gs`):
+`Reranker.gs`, `Llm.gs`; Wissensfrage in `Answer.gs`, Datenanalyse in `Eda.gs`, Bewertung in `Eval.gs`):
 
 1. **Chunking:** Texte werden an Überschriften getrennt (Jira `h1.` bis `h6.`, Confluence-Überschriften), kleine
    Abschnitte zusammengelegt, lange an Absätzen und Sätzen geteilt, mit Überlappung. Jeder Chunk trägt Titel und
@@ -176,6 +176,10 @@ So läuft die Suche (`Rag.gs` setzt die Bausteine zusammen: `Chunking.gs`, `Embe
 Im Editor: `datenanalyse()` schreibt die Auswertung ins Protokoll, `sucheTesten()` macht eine Probesuche und zeigt,
 ob Stichwörter, Vektoren und Reranker arbeiten. Nach einer neuen Chunk-Größe `abgleichVoll()` ausführen; große
 Bestände verteilen sich auf mehrere Läufe (2.500 Chunks je Lauf).
+
+**Wissensfrage** (`Answer.gs`): `answerQuestion_` beantwortet eine freie Frage nur aus den besten Fundstellen der
+Suche und nennt zu jeder Aussage die Quelle; ohne Beleg gibt es keine Antwort. Im Editor: `frageTesten()` (Frage in
+der Script Property `TEST_FRAGE`). Noch ohne Oberfläche.
 
 **Bewertung** (`Eval.gs`): `bewerten()` misst die Suche am eigenen Bestand und vergleicht mit der Baseline
 (`bewertenNeueBaseline()` setzt sie neu), `bewertenDiagnose()` zeigt je Duplikat-Fall, auf welchem Suchweg das

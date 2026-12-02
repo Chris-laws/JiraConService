@@ -502,7 +502,7 @@ test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihe
   const path = require('path');
   const src = path.join(__dirname, '..', 'src');
   const names = fs.readdirSync(src).filter((f) => f.endsWith('.gs')).sort();
-  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
+  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
   assert.ok(!names.includes('BigQuery.gs') && !names.includes('Vertex.gs'));
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: names.slice().reverse().map((f) => path.join(src, f)) });
   const a = call(rt, 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
@@ -1165,6 +1165,59 @@ test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speiche
   assert.ok(/Recall@5: \d/.test(w.rt.__logs.join('\n')));
   const nb = w.rt.bewertenNeueBaseline();
   assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
+});
+
+test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfundene Nummern fallen weg; ohne Beleg keine Antwort', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const inner = w.rt.buildContainer, prompts = [];
+  let reply = null;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    c.llm = { available: true, generate: (prompt, json, opts) => { prompts.push({ prompt, json, opts }); return reply(prompt); } };
+    return c;
+  };
+  const numOf = (prompt, title) => Number((new RegExp('\\[(\\d+)\\] Seite „' + title).exec(prompt) || [])[1]);
+  w.log.length = 0;
+  reply = (prompt) => {
+    const n = numOf(prompt, 'Holiday handling in replenishment');
+    assert.ok(n >= 1, 'die passende Seite steht unter den Fundstellen:\n' + prompt.slice(0, 1500));
+    return JSON.stringify({ found: true, answer: 'Public holidays shift delivery days, the proposal adds the missing days [' + n + '] . Bridge days count too [99].' });
+  };
+  const a = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled in the order proposal?', {});
+  assert.ok(a.found && a.method === 'gemini', JSON.stringify(a));
+  assert.ok(!/\[99\]/.test(a.answer) && !/ \./.test(a.answer), a.answer);
+  assert.strictEqual(a.sources.length, 1);
+  assert.strictEqual(a.sources[0].title, 'Holiday handling in replenishment');
+  assert.strictEqual(a.sources[0].source, 'confluence');
+  assert.ok(a.passages.length >= 2 && a.passages.length <= 8);
+  const p = prompts[0];
+  assert.ok(p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt) && /Ticket ADF-\d+ \(NEW REQUIREMENT\)/.test(p.prompt), p.prompt.slice(0, 600));
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  // Gemini findet nichts
+  reply = () => JSON.stringify({ found: false, answer: '' });
+  const b = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!b.found && !b.answer && /steht nichts/.test(b.note) && b.passages.length, JSON.stringify(b));
+  // Antwort ohne jede gültige Quelle zählt nicht
+  reply = () => JSON.stringify({ found: true, answer: 'Das ist allgemein bekannt [42].' });
+  assert.ok(!w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {}).found);
+  // Kaputte Antwort: Hinweis, Fundstellen bleiben
+  reply = () => 'kein JSON';
+  const d = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!d.found && /nicht möglich/.test(d.note) && d.passages.length);
+  // Nur eine Quelle gewählt
+  reply = () => JSON.stringify({ found: false });
+  const e = w.rt.answerQuestion_(w.rt.buildContainer(), 'Leergut und Pfand im Lager', { sources: ['confluence', 'unsinn'] });
+  assert.ok(e.passages.length && e.passages.every((x) => x.source === 'confluence'));
+  // Editor-Funktion schreibt Antwort und Quellen ins Protokoll
+  reply = (prompt) => JSON.stringify({ found: true, answer: 'Holidays shift delivery days [' + numOf(prompt, 'Holiday handling in replenishment') + '].' });
+  w.rt.frageTesten();
+  assert.ok(/Antwort: Holidays shift delivery days \[\d\]\./.test(w.rt.__logs.join('\n')) && /\[\d\] Seite Holiday handling in replenishment/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  // Ohne KI: nur Fundstellen
+  w.rt.buildContainer = inner;
+  const f = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!f.found && f.method === 'none' && /Ohne KI/.test(f.note) && f.passages.length);
 });
 
 test('Prüffälle erzeugen: Gemini schreibt Wünsche zu einer festen Stichprobe, nur die eigene Datei wird geschrieben, Jira und Confluence bleiben unberührt', () => {
