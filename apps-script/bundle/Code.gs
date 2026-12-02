@@ -1023,6 +1023,49 @@ function testConfluence() {
   return lines;
 }
 
+/**
+ * Im Editor ausführen, bevor der Abgleich läuft: genau ein Lesezugriff (GET, eine Seite) an das API-Portal mit
+ * Schlüssel und PAT. Schreibt nichts, auch nicht in Drive. Fehlt am Ende der Adresse „/rest/api“, wird das mit einem
+ * zweiten Lesezugriff erkannt. Im Protokoll stehen nur Status, Seitentitel und Namen, nie Schlüssel oder PAT.
+ */
+function portalTesten() {
+  var s = loadSettings(), lines = [];
+  if (!s.confluenceApiBase) throw new ConfigError('CONFLUENCE_API_BASE fehlt oder beginnt nicht mit https://');
+  if (!s.confluenceApiKey || !s.confluenceApiKeyHeader) throw new ConfigError('CONFLUENCE_API_KEY oder CONFLUENCE_API_KEY_HEADER fehlt');
+  var space = s.confluenceSpaces[0] || 'ADINT', auth = confluenceAuth_(s);
+  var bases = [s.confluenceApiBase];
+  if (!/\/rest\/api$/.test(s.confluenceApiBase)) bases.push(s.confluenceApiBase + '/rest/api');
+  var ok = null;
+  for (var i = 0; i < bases.length && !ok; i++) {
+    var q = { spaceKey: space, type: 'page', limit: 1 };
+    Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
+    var url = bases[i] + '/content?' + Object.keys(q).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(q[k]); }).join('&');
+    assertReadOnly_('GET', url);
+    var line = 'Lesezugriff ' + (i + 1) + ' an ' + bases[i] + '/content: ';
+    try {
+      PERF_.fetches++;
+      var r = UrlFetchApp.fetch(url, { method: 'get', headers: auth.headers, muteHttpExceptions: true, followRedirects: false });
+      var code = r.getResponseCode(), data = null;
+      try { data = JSON.parse(String(r.getContentText() || '')); } catch (e) { data = null; }
+      line += 'HTTP ' + code;
+      if (code === 200 && data && data.results) {
+        ok = bases[i];
+        line += ', ' + (data.results.length ? 'erste Seite in ' + space + ': „' + String(data.results[0].title).slice(0, 80) + '“' : 'Bereich ' + space + ' ist leer');
+      } else if (code === 401) line += ' (Schlüssel oder PAT werden nicht angenommen)';
+      else if (code === 403) line += ' (keine Berechtigung: Abo noch nicht freigegeben oder kein Zugriff auf ' + space + ')';
+      else if (code === 404) line += ' (Adresse nicht gefunden)';
+    } catch (exc) {
+      line += 'Fehler ' + safeFetchMessage_(exc);
+    }
+    lines.push(safeFetchMessage_({ message: line }));
+    if (!ok && !/HTTP 404/.test(line)) break;
+  }
+  lines.push(ok ? 'ERGEBNIS: Der Zugang geht.' + (ok !== s.confluenceApiBase ? ' Bitte CONFLUENCE_API_BASE auf ' + ok + ' ändern.' : '') +
+    ' Als Nächstes einrichten ausführen.' : 'ERGEBNIS: Der Zugang geht noch nicht. Es wurde nichts verändert.');
+  lines.forEach(function (l) { Logger.log(l); });
+  return { ok: !!ok, base: ok, lines: lines };
+}
+
 // ---------- ServiceNow (Table API): Bugs (Incidents) und Changes (Patches/Deployments) ----------
 
 function snDisplay_(value) {

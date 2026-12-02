@@ -1187,6 +1187,36 @@ test('Drive-Speicher: Teilabgleich holt nur geänderte Seiten (CQL) und bettet n
   assert.ok(/Teilabgleich/.test(w.json('reqalign-store.json').state.confluence.note));
 });
 
+test('Portal testen: genau ein Lesezugriff, nichts geschrieben, kein Schlüssel im Protokoll', () => {
+  const w = storeWorld();
+  const res = w.rt.portalTesten();
+  assert.ok(res.ok, JSON.stringify(res.lines));
+  const calls = w.log.filter((l) => l.url.startsWith(PORTAL));
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(String(calls[0].req.method).toLowerCase(), 'get');
+  assert.ok(/limit=1/.test(calls[0].url) && /spaceKey=ADINT/.test(calls[0].url));
+  assert.strictEqual(calls[0].req.headers.apikey, 'geheim-k');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(/Leergut|Feiertag/.test(res.lines.join('\n')));
+  assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
+test('Portal testen: erkennt fehlendes /rest/api und nennt die richtige Adresse', () => {
+  const w = storeWorld({ scriptProperties: Object.assign({}, STORE, { CONFLUENCE_API_BASE: PORTAL.replace(/\/rest\/api$/, '') }) });
+  const res = w.rt.portalTesten();
+  assert.ok(res.ok, JSON.stringify(res.lines));
+  assert.strictEqual(res.base, PORTAL);
+  assert.ok(/auf https:\/\/api\.firma\.de\/confluence\/v1\/rest\/api ändern/.test(res.lines.join('\n')), res.lines.join('\n'));
+});
+
+test('Portal testen: 401 wird erklärt, kein zweiter Versuch', () => {
+  const w = storeWorld({ fetch: (url, req) => { w.log.push({ url, req }); return { code: 401, text: '{}' }; } });
+  const res = w.rt.portalTesten();
+  assert.ok(!res.ok);
+  assert.strictEqual(w.log.length, 1);
+  assert.ok(/Schlüssel oder PAT/.test(res.lines.join('\n')));
+});
+
 test('Einrichten: legt Ordner, feste Werte und Admin an, fragt nur Geheimes ab und startet dann den Abgleich', () => {
   const w = storeWorld({ scriptProperties: { BQ_DATASET: 'alt', CONFLUENCE_SPACES: 'ADF', JIRA_PAT: 'pat-j' } });
   w.rt.EINRICHTEN_WERTE_ = { JIRA_URL: 'https://jira.firma.de', CONFLUENCE_URL: 'https://wiki.firma.de', CONFLUENCE_SPACES: 'ADINT',
