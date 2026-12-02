@@ -129,6 +129,84 @@ function bewertenDiagnose() {
   return out;
 }
 
+var WEGE_CATALOG_CASES_ = 20;   // so viele Fälle liest Gemini den ganzen Katalog (jeder Aufruf ist groß)
+var WEGE_ZIEL_ = 0.65;          // ab diesem Anteil unter den ersten 10 gilt ein Weg als tragfähig
+var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche heute
+
+/**
+ * Im Editor ausführen: misst auf den Wunsch-Prüffällen, welcher Weg das erwartete Ticket am besten findet. Verglichen
+ * werden die Suche heute (Abschnitte, ohne Reranker), die Vektorsuche über die Karten, beides zusammen und der
+ * Katalog, den Gemini liest. Gezählt wird nur das Finden der Kandidaten, noch ohne Prüfung im Volltext. Schreibt nichts.
+ */
+function wegeVergleichen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Vergleich braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  var started = Date.now(), built = c.retriever.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
+  if (!cases.length) throw new ConfigError('Noch keine Wunsch-Prüffälle. Erst goldErzeugen ausführen.');
+  if (!idx.rows.length) throw new ConfigError('Noch keine Karten. Erst kartenErzeugen ausführen.');
+  var hasCard = {};
+  idx.rows.forEach(function (r) { hasCard[r.id] = true; });
+  var arms = [{ name: 'Suche heute' }, { name: 'Karten (Vektor)' }, { name: 'Karten + Suche heute' }, { name: 'Katalog (Gemini liest)' }];
+  arms.forEach(function (a) { a.n = 0; a.h1 = 0; a.h10 = 0; a.h40 = 0; a.ms = 0; });
+  var score = function (arm, keys, want, ms) {
+    var pos = keys.indexOf(want) + 1;
+    arm.n += 1; arm.ms += ms;
+    if (pos === 1) arm.h1 += 1;
+    if (pos && pos <= 10) arm.h10 += 1;
+    if (pos && pos <= RAG_RERANK_) arm.h40 += 1;
+  };
+  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '';
+  for (var i = 0; i < cases.length; i++) {
+    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    var cs = cases[i], t0 = Date.now();
+    var today = [];
+    c.retriever.search(cs.text, { sources: ['jira'] }).rows.forEach(function (r) { if (today.indexOf(r.doc_id) < 0) today.push(r.doc_id); });
+    var t1 = Date.now();
+    var cards = cardSearch_(c, cs.text, { limit: RAG_POOL_ });
+    var t2 = Date.now();
+    var both = {};
+    today.forEach(function (k, n) { both[k] = (both[k] || 0) + 1 / (RAG_RRF_K_ + n + 1); });
+    cards.forEach(function (k, n) { both[k] = (both[k] || 0) + 1 / (RAG_RRF_K_ + n + 1); });
+    var fused = sortBy(Object.keys(both), function (k) { return [-both[k], k]; });
+    score(arms[0], today, cs.from, t1 - t0);
+    score(arms[1], cards, cs.from, t2 - t1);
+    score(arms[2], fused, cs.from, t2 - t0);
+    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_) {
+      var t3 = Date.now();
+      try {
+        var cat = catalogSearch_(c, cs.text, {});
+        catalogChars = cat.chars;
+        score(arms[3], cat.keys, cs.from, Date.now() - t3);
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+        catalogFailed += 1;
+        if (catalogFailed >= 3 && !arms[3].n) catalogNote = exc.message; // der Katalog geht so nicht durch: nicht weiter probieren
+      }
+    }
+    if (hasCard[cs.from]) withCard += 1;
+    done += 1;
+  }
+  var pct = function (x, n) { return n ? Math.round(100 * x / n) + ' %' : '-'; };
+  var lines = ['Vergleich der Suchwege: ' + done + ' von ' + cases.length + ' Wunsch-Fällen, ' + idx.rows.length + ' von ' + idx.jira + ' Tickets haben eine Karte' +
+    (withCard < done ? ' (bei ' + (done - withCard) + ' Fällen fehlt die Karte des erwarteten Tickets: erst kartenErzeugen zu Ende laufen lassen)' : '') + '.'];
+  arms.forEach(function (a) {
+    if (!a.n) { lines.push(a.name + ': nicht gemessen' + (a === arms[3] ? ' (' + (catalogNote || (c.llm.available ? 'keine brauchbare Antwort' : 'ohne KI')) + ')' : '')); return; }
+    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
+      (a === arms[3] ? '; Katalog ' + Math.round(catalogChars / 1000) + ' Tsd. Zeichen je Anfrage' + (catalogFailed ? ', ' + catalogFailed + ' Aufrufe ohne Antwort' : '') : ''));
+  });
+  var base = arms[0].n ? arms[0].h10 / arms[0].n : 0, best = null;
+  arms.slice(1).forEach(function (a) { if (a.n && (!best || a.h10 / a.n > best.h10 / best.n)) best = a; });
+  if (best) {
+    var v = best.h10 / best.n, ok = v >= WEGE_ZIEL_ && v - base >= WEGE_VORSPRUNG_;
+    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute ' + pct(arms[0].h10, arms[0].n) + '). ' +
+      (ok ? 'Das erfüllt die Schwelle (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).'
+        : 'Das erfüllt die Schwelle noch nicht (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).') +
+      (done < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, done))) + ' Punkte unsicher.' : ''));
+  }
+  Logger.log(lines.join('\n'));
+  return { cases: done, cards: idx.rows.length, arms: arms.map(function (a) { return { name: a.name, n: a.n, h1: a.h1, h10: a.h10, h40: a.h40 }; }), lines: lines };
+}
+
 /** Im Editor ausführen: der nächste Lauf wird zur neuen Baseline (z. B. nachdem eine Verbesserung bestätigt ist). */
 function bewertenNeueBaseline() {
   var c = buildContainer(), run = evalRun_(c, { baseline: true });

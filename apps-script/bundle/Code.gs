@@ -2683,6 +2683,156 @@ function frageTesten() {
   return r;
 }
 
+// ======================================================= Cards.gs
+
+/**
+ * Karten: je Ticket eine Kurzfassung des Anliegens, ohne Vorlage und Textbausteine.
+ *
+ * Innerhalb eines Projekts sehen sich die Tickets sehr ähnlich (gleiche Vorlage, gleiches Vokabular); die Suche über
+ * die Abschnitte trennt sie deshalb schlecht. Die Karte hält nur fest, was das Ticket will: ein Satz, Gegenstand,
+ * Ort in der Anwendung und Stichwörter auf Deutsch und Englisch. Gemini schreibt sie einmalig aus der vorhandenen
+ * Beschreibung (kartenErzeugen), sie liegen in reqalign-cards.json im Speicher-Ordner. Jira wird nicht gefragt.
+ *
+ * Zwei Suchwege nutzen die Karten:
+ *   cardSearch_     Vektorsuche über die Karten (je Ticket ein Vektor)
+ *   catalogSearch_  Gemini liest den Katalog aller Karten und nennt die passenden Tickets
+ * Welcher Weg besser findet, misst wegeVergleichen (Eval.gs).
+ */
+
+var CARDS_FILE_ = 'reqalign-cards.json';
+var CARDS_BATCH_ = 12;           // so viele Tickets fasst ein Aufruf von Gemini zusammen
+var CARDS_TICKET_CHARS_ = 2200;  // so viel Text je Ticket liest Gemini dafür
+var CARDS_SECONDS_ = 270;        // danach speichern und aufhören; der nächste Lauf macht weiter
+var CATALOG_KEYS_ = 10;          // so viele Tickets nennt Gemini aus dem Katalog höchstens
+
+var CARDS_PROMPT_ = 'Unten stehen Tickets aus einem Projekt. Schreibe zu jedem eine Karte, die nur das Anliegen festhält. Lass Vorlagen-Überschriften, ' +
+  'Textbausteine, Akzeptanzkriterien und Testhinweise weg. Erfinde nichts: steht etwas nicht im Ticket, bleibt das Feld leer.\n' +
+  '"request": ein Satz auf Englisch, wer was wozu braucht. "object": der fachliche Gegenstand in wenigen Wörtern. "area": Maske, Bericht oder ' +
+  'Prozess, um den es geht. "keywords": fünf bis acht Fachbegriffe, jeweils auf Deutsch und Englisch. Keine Personennamen.\n' +
+  'Antworte nur mit JSON: {"cards": [{"key": "ABC-1", "request": "…", "object": "…", "area": "…", "keywords": ["…"]}]}\n\nTickets:\n{list}';
+
+var CATALOG_PROMPT_ = 'Unten steht ein Katalog aller Tickets eines Projekts, eine Zeile je Ticket: Schlüssel | Status | Bereich | Anliegen | Stichwörter. ' +
+  'Nenne die Tickets, die dasselbe oder ein eng verwandtes Anliegen haben wie die Anfrage, das passendste zuerst, höchstens ' + CATALOG_KEYS_ + '. ' +
+  'Passt keines, antworte mit leerer Liste. Nenne nur Schlüssel aus dem Katalog.\n' +
+  'Antworte nur mit JSON: {"keys": ["ABC-1"]}\nAnfrage:\n"""{question}"""\nKatalog:\n{list}';
+
+function cardsRead_(store) {
+  var f = store.read_(CARDS_FILE_);
+  return f && f.cards && typeof f.cards === 'object' ? f : { v: 1, cards: {} };
+}
+
+function cardClean_(v, max) { return String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max); }
+
+/** Text einer Karte für Vektor und Katalog. */
+function cardText_(title, card) {
+  return [title, card.r, card.o, card.a, (card.kw || []).join(', ')].filter(String).join(' · ');
+}
+
+/**
+ * Im Editor ausführen: schreibt die Karten für alle Tickets im Speicher, die noch keine haben oder deren Text sich
+ * geändert hat. Arbeitet in Paketen, speichert nach jedem Lauf und hört vor dem Zeitlimit auf: so oft ausführen, bis
+ * im Protokoll „fertig“ steht. Liest nur aus dem eigenen Speicher, schreibt nur reqalign-cards.json.
+ */
+function kartenErzeugen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
+  var started = Date.now(), built = c.retriever.build_(), jira = c.store.meta().docs.jira || {}, file = cardsRead_(c.store);
+  var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
+  docs.forEach(function (d) { have[d.id] = true; });
+  Object.keys(file.cards).forEach(function (k) { if (!have[k]) { delete file.cards[k]; removed += 1; } });
+  var todo = docs.filter(function (d) { var card = file.cards[d.id], h = (jira[d.id] || {}).h || ''; return !card || card.h !== h; });
+  var embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
+  for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
+    if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
+    var batch = todo.slice(i, i + CARDS_BATCH_);
+    var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
+    var fresh = [];
+    try {
+      var data = JSON.parse(c.llm.generate(CARDS_PROMPT_.replace('{list}', redact(list)), true, { fast: true }));
+      var byKey = {};
+      ((data && data.cards) || []).forEach(function (x) { if (x && x.key) byKey[String(x.key).trim()] = x; });
+      batch.forEach(function (d) {
+        var x = byKey[d.id], r = x ? cardClean_(x.request, 300) : '';
+        if (!r) { failed += 1; return; }
+        var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
+        fresh.push({ id: d.id, title: d.title, card: { h: (jira[d.id] || {}).h || '', r: r, o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
+      });
+    } catch (exc) {
+      if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+      failed += batch.length;
+      if (exc instanceof LlmUnavailable) { stopped = exc.message; break; } // Tageslimit oder Gemini nicht erreichbar: nicht weiter probieren
+    }
+    if (fresh.length && embedder) {
+      try {
+        var vecs = embedder.embed(fresh.map(function (f) { return cardText_(f.title, f.card); }));
+        fresh.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
+      } catch (exc2) {
+        if (!(exc2 instanceof LlmUnavailable)) throw exc2;
+        stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
+        fresh = [];
+      }
+    }
+    fresh.forEach(function (f) { file.cards[f.id] = f.card; made += 1; });
+    if (stopped) break;
+  }
+  if (made || removed) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
+  var total = Object.keys(file.cards).length, open = docs.length - total;
+  var text = 'Karten: ' + made + ' neu, ' + total + ' von ' + docs.length + ' Tickets haben eine Karte' + (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
+    (open > 0 ? 'Noch nicht fertig' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
+  var sample = Object.keys(file.cards).slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
+  Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
+  return { made: made, total: total, tickets: docs.length, failed: failed, done: open <= 0 };
+}
+
+/** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
+function cardsIndex_(c) {
+  if (c.cardsIndex) return c.cardsIndex;
+  var built = c.retriever.build_(), file = cardsRead_(c.store), rows = [];
+  built.docs.forEach(function (d) {
+    var card = d.source === 'jira' ? file.cards[d.id] : null;
+    if (!card) return;
+    rows.push({ id: d.id, title: d.title, status: d.status || '', stream: d.stream || '', card: card, text: cardText_(d.title, card), vec: card.vec ? unpackVector_(card.vec) : null });
+  });
+  // Ohne Vertex passen gespeicherte Vektoren nicht zur Anfrage: dann rechnet der Offline-Embedder sie neu (wie in der Suche).
+  if (rows.length && c.embedder.name !== 'vertex') {
+    var vecs = c.embedder.embed(rows.map(function (r) { return r.text; }));
+    rows.forEach(function (r, i) { r.vec = vecs[i]; });
+  }
+  c.cardsIndex = { rows: rows, jira: built.docs.filter(function (d) { return d.source === 'jira'; }).length };
+  return c.cardsIndex;
+}
+
+/** Vektorsuche über die Karten. Liefert Ticket-Schlüssel, das ähnlichste zuerst. opts.exclude: Schlüssel, die nicht zählen. */
+function cardSearch_(c, text, opts) {
+  var idx = cardsIndex_(c), skip = {};
+  ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; });
+  if (!idx.rows.length) return [];
+  var q = c.embedder.embed([String(text || '')])[0];
+  var scored = idx.rows.filter(function (r) { return r.vec && !skip[r.id]; }).map(function (r) { return { id: r.id, score: dot(q, r.vec) }; });
+  return sortBy(scored, function (r) { return [-r.score, r.id]; }).slice(0, (opts && opts.limit) || RAG_POOL_).map(function (r) { return r.id; });
+}
+
+/**
+ * Gemini liest den Katalog aller Karten und nennt die passenden Tickets. Liefert {keys, chars}; nur Schlüssel, die
+ * es im Katalog gibt.
+ */
+function catalogSearch_(c, text, opts) {
+  var idx = cardsIndex_(c), skip = {}, known = {};
+  ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; });
+  var rows = idx.rows.filter(function (r) { return !skip[r.id]; });
+  if (!rows.length) return { keys: [], chars: 0 };
+  var list = rows.map(function (r) {
+    known[r.id] = true;
+    return r.id + ' | ' + r.status + ' | ' + r.stream + ' | ' + r.card.r + ' | ' + (r.card.kw || []).slice(0, 8).join(', ');
+  }).join('\n');
+  var prompt = CATALOG_PROMPT_.replace('{question}', redact(String(text || '')).slice(0, 2000)).replace('{list}', redact(list));
+  var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
+  var seen = {}, keys = [];
+  ((data && data.keys) || []).forEach(function (k) { k = String(k).trim(); if (known[k] && !seen[k]) { seen[k] = true; keys.push(k); } });
+  return { keys: keys.slice(0, CATALOG_KEYS_), chars: prompt.length };
+}
+
 // ======================================================= Eda.gs
 
 /**
@@ -3069,7 +3219,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?)\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?)\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -3875,6 +4025,84 @@ function bewertenDiagnose() {
   Logger.log(lines.join('\n'));
   out.lines = lines;
   return out;
+}
+
+var WEGE_CATALOG_CASES_ = 20;   // so viele Fälle liest Gemini den ganzen Katalog (jeder Aufruf ist groß)
+var WEGE_ZIEL_ = 0.65;          // ab diesem Anteil unter den ersten 10 gilt ein Weg als tragfähig
+var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche heute
+
+/**
+ * Im Editor ausführen: misst auf den Wunsch-Prüffällen, welcher Weg das erwartete Ticket am besten findet. Verglichen
+ * werden die Suche heute (Abschnitte, ohne Reranker), die Vektorsuche über die Karten, beides zusammen und der
+ * Katalog, den Gemini liest. Gezählt wird nur das Finden der Kandidaten, noch ohne Prüfung im Volltext. Schreibt nichts.
+ */
+function wegeVergleichen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Vergleich braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  var started = Date.now(), built = c.retriever.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
+  if (!cases.length) throw new ConfigError('Noch keine Wunsch-Prüffälle. Erst goldErzeugen ausführen.');
+  if (!idx.rows.length) throw new ConfigError('Noch keine Karten. Erst kartenErzeugen ausführen.');
+  var hasCard = {};
+  idx.rows.forEach(function (r) { hasCard[r.id] = true; });
+  var arms = [{ name: 'Suche heute' }, { name: 'Karten (Vektor)' }, { name: 'Karten + Suche heute' }, { name: 'Katalog (Gemini liest)' }];
+  arms.forEach(function (a) { a.n = 0; a.h1 = 0; a.h10 = 0; a.h40 = 0; a.ms = 0; });
+  var score = function (arm, keys, want, ms) {
+    var pos = keys.indexOf(want) + 1;
+    arm.n += 1; arm.ms += ms;
+    if (pos === 1) arm.h1 += 1;
+    if (pos && pos <= 10) arm.h10 += 1;
+    if (pos && pos <= RAG_RERANK_) arm.h40 += 1;
+  };
+  var done = 0, withCard = 0, catalogFailed = 0, catalogChars = 0, catalogNote = '';
+  for (var i = 0; i < cases.length; i++) {
+    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    var cs = cases[i], t0 = Date.now();
+    var today = [];
+    c.retriever.search(cs.text, { sources: ['jira'] }).rows.forEach(function (r) { if (today.indexOf(r.doc_id) < 0) today.push(r.doc_id); });
+    var t1 = Date.now();
+    var cards = cardSearch_(c, cs.text, { limit: RAG_POOL_ });
+    var t2 = Date.now();
+    var both = {};
+    today.forEach(function (k, n) { both[k] = (both[k] || 0) + 1 / (RAG_RRF_K_ + n + 1); });
+    cards.forEach(function (k, n) { both[k] = (both[k] || 0) + 1 / (RAG_RRF_K_ + n + 1); });
+    var fused = sortBy(Object.keys(both), function (k) { return [-both[k], k]; });
+    score(arms[0], today, cs.from, t1 - t0);
+    score(arms[1], cards, cs.from, t2 - t1);
+    score(arms[2], fused, cs.from, t2 - t0);
+    if (c.llm.available && !catalogNote && arms[3].n + catalogFailed < WEGE_CATALOG_CASES_) {
+      var t3 = Date.now();
+      try {
+        var cat = catalogSearch_(c, cs.text, {});
+        catalogChars = cat.chars;
+        score(arms[3], cat.keys, cs.from, Date.now() - t3);
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+        catalogFailed += 1;
+        if (catalogFailed >= 3 && !arms[3].n) catalogNote = exc.message; // der Katalog geht so nicht durch: nicht weiter probieren
+      }
+    }
+    if (hasCard[cs.from]) withCard += 1;
+    done += 1;
+  }
+  var pct = function (x, n) { return n ? Math.round(100 * x / n) + ' %' : '-'; };
+  var lines = ['Vergleich der Suchwege: ' + done + ' von ' + cases.length + ' Wunsch-Fällen, ' + idx.rows.length + ' von ' + idx.jira + ' Tickets haben eine Karte' +
+    (withCard < done ? ' (bei ' + (done - withCard) + ' Fällen fehlt die Karte des erwarteten Tickets: erst kartenErzeugen zu Ende laufen lassen)' : '') + '.'];
+  arms.forEach(function (a) {
+    if (!a.n) { lines.push(a.name + ': nicht gemessen' + (a === arms[3] ? ' (' + (catalogNote || (c.llm.available ? 'keine brauchbare Antwort' : 'ohne KI')) + ')' : '')); return; }
+    lines.push(a.name + ': Platz 1 ' + pct(a.h1, a.n) + ', erste 10 ' + pct(a.h10, a.n) + ', erste ' + RAG_RERANK_ + ' ' + pct(a.h40, a.n) + ' (' + a.n + ' Fälle, im Schnitt ' + Math.round(a.ms / a.n) + ' ms)' +
+      (a === arms[3] ? '; Katalog ' + Math.round(catalogChars / 1000) + ' Tsd. Zeichen je Anfrage' + (catalogFailed ? ', ' + catalogFailed + ' Aufrufe ohne Antwort' : '') : ''));
+  });
+  var base = arms[0].n ? arms[0].h10 / arms[0].n : 0, best = null;
+  arms.slice(1).forEach(function (a) { if (a.n && (!best || a.h10 / a.n > best.h10 / best.n)) best = a; });
+  if (best) {
+    var v = best.h10 / best.n, ok = v >= WEGE_ZIEL_ && v - base >= WEGE_VORSPRUNG_;
+    lines.push('ERGEBNIS: Bester neuer Weg ist „' + best.name + '“ mit ' + pct(best.h10, best.n) + ' unter den ersten 10 (Suche heute ' + pct(arms[0].h10, arms[0].n) + '). ' +
+      (ok ? 'Das erfüllt die Schwelle (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).'
+        : 'Das erfüllt die Schwelle noch nicht (mindestens ' + Math.round(100 * WEGE_ZIEL_) + ' % und ' + Math.round(100 * WEGE_VORSPRUNG_) + ' Punkte Vorsprung).') +
+      (done < 60 ? ' Bei so wenigen Fällen ist jede Zahl um etwa ' + Math.round(100 / Math.sqrt(Math.max(1, done))) + ' Punkte unsicher.' : ''));
+  }
+  Logger.log(lines.join('\n'));
+  return { cases: done, cards: idx.rows.length, arms: arms.map(function (a) { return { name: a.name, n: a.n, h1: a.h1, h10: a.h10, h40: a.h40 }; }), lines: lines };
 }
 
 /** Im Editor ausführen: der nächste Lauf wird zur neuen Baseline (z. B. nachdem eine Verbesserung bestätigt ist). */

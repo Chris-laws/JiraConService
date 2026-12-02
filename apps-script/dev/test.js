@@ -502,7 +502,7 @@ test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihe
   const path = require('path');
   const src = path.join(__dirname, '..', 'src');
   const names = fs.readdirSync(src).filter((f) => f.endsWith('.gs')).sort();
-  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
+  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Cards.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
   assert.ok(!names.includes('BigQuery.gs') && !names.includes('Vertex.gs'));
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: names.slice().reverse().map((f) => path.join(src, f)) });
   const a = call(rt, 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;
@@ -1218,6 +1218,104 @@ test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfu
   w.rt.buildContainer = inner;
   const f = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
   assert.ok(!f.found && f.method === 'none' && /Ohne KI/.test(f.note) && f.passages.length);
+});
+
+function cardsWorld() {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const inner = w.rt.buildContainer;
+  w.prompts = [];
+  w.llm = null;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    if (w.llm) c.llm = { available: true, generate: (prompt, json, opts) => { w.prompts.push({ prompt, json, opts }); return w.llm(prompt); } };
+    return c;
+  };
+  // Gemini als Kartenschreiber: gibt je Ticket den Titel als Anliegen zurück.
+  w.writer = (prompt) => JSON.stringify({ cards: [...prompt.matchAll(/### (ADF-\d+): (.*)/g)].map((m) => ({ key: m[1], request: '  Need:  ' + m[2], object: 'Objekt', area: 'Maske', keywords: ['Bestellung', 'order', ''] })) });
+  w.cards = () => JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-cards.json').text).cards;
+  return w;
+}
+
+test('Karten erzeugen: je Ticket eine Kurzfassung in Paketen, nur die eigene Datei, Fortsetzen nach Abbruch, geänderte und gelöschte Tickets', () => {
+  const w = cardsWorld();
+  const before = w.drive['eval-ordner-0001'].map((f) => f.name);
+  w.log.length = 0;
+  // Erster Lauf: nach dem ersten Paket fällt Gemini aus (Tageslimit)
+  let calls = 0;
+  w.llm = (prompt) => { calls += 1; if (calls > 1) throw new w.rt.LlmUnavailable('Tageslimit für KI-Aufrufe erreicht'); return w.writer(prompt); };
+  const a = w.rt.kartenErzeugen();
+  assert.ok(a.made === 12 && a.total === 12 && !a.done && a.tickets === 30, JSON.stringify(a));
+  assert.ok(/Noch nicht fertig \(Tageslimit/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  // Zweiter Lauf macht weiter; ein Ticket bekommt keine brauchbare Karte
+  w.llm = (prompt) => JSON.stringify({ cards: JSON.parse(w.writer(prompt)).cards.filter((x) => x.key !== 'ADF-407') });
+  const b = w.rt.kartenErzeugen();
+  assert.ok(b.made === 17 && b.total === 29 && b.failed === 1 && !b.done, JSON.stringify(b));
+  w.llm = w.writer;
+  const d = w.rt.kartenErzeugen();
+  assert.ok(d.made === 1 && d.total === 30 && d.done, JSON.stringify(d));
+  assert.ok(/Fertig\. Als Nächstes wegeVergleichen/.test(w.rt.__logs.join('\n')));
+  const n = w.prompts.length;
+  assert.strictEqual(w.rt.kartenErzeugen().made, 0);
+  assert.strictEqual(w.prompts.length, n, 'alles da: kein weiterer Aufruf');
+  const cards = w.cards();
+  assert.strictEqual(Object.keys(cards).length, 30);
+  assert.strictEqual(cards['ADF-101'].r, 'Need: Bestellvorschlag berücksichtigt Feiertage nicht');
+  assert.deepStrictEqual(cards['ADF-101'].kw, ['Bestellung', 'order']);
+  assert.ok(cards['ADF-101'].h, 'Fingerabdruck des Tickets gemerkt');
+  assert.ok(w.prompts.every((p) => p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt)), 'JSON, ohne Nachdenken, geschwärzt');
+  assert.ok((w.prompts[0].prompt.match(/### ADF-/g) || []).length === 12, 'zwölf Tickets je Aufruf');
+  assert.deepStrictEqual(w.drive['eval-ordner-0001'].map((f) => f.name).filter((x) => before.indexOf(x) < 0), ['reqalign-cards.json']);
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  // Geändertes Ticket bekommt eine neue Karte, ein gelöschtes verliert sie
+  const store = w.rt.buildContainer().store, file = store.read_('reqalign-cards.json');
+  file.cards['ADF-102'].h = 'alt';
+  file.cards['ADF-999'] = { h: 'x', r: 'gibt es nicht mehr', kw: [] };
+  store.write_('reqalign-cards.json', file); store.save();
+  const e = w.rt.kartenErzeugen();
+  assert.ok(e.made === 1 && e.total === 30 && e.done, JSON.stringify(e));
+  assert.ok(!w.cards()['ADF-999'] && w.cards()['ADF-102'].h !== 'alt');
+  // Ohne Gemini: klare Meldung
+  w.llm = null;
+  assert.throws(() => w.rt.kartenErzeugen(), /Gemini/);
+});
+
+test('Suchwege vergleichen: Karten-Vektor, beides zusammen und Katalog auf den Wunsch-Fällen; nur vorhandene Schlüssel zählen; schreibt nichts', () => {
+  const w = cardsWorld();
+  assert.throws(() => w.rt.wegeVergleichen(), /kartenErzeugen/);
+  w.llm = w.writer;
+  while (!w.rt.kartenErzeugen().done) { /* weiter */ }
+  const c = w.rt.buildContainer();
+  const top = w.rt.cardSearch_(c, 'Bestellvorschlag berücksichtigt Feiertage nicht', {});
+  assert.strictEqual(top[0], 'ADF-101');
+  assert.ok(w.rt.cardSearch_(c, 'Bestellvorschlag berücksichtigt Feiertage nicht', { exclude: ['ADF-101'] }).indexOf('ADF-101') < 0);
+  // Katalog: Gemini nennt das richtige Ticket, ein erfundenes und eines doppelt
+  const { wishes } = require('./eval-data');
+  w.prompts.length = 0;
+  w.llm = (prompt) => {
+    const hit = wishes.find((x) => prompt.indexOf(x.query) >= 0);
+    return JSON.stringify({ keys: ['ADF-0', hit ? hit.from : 'ADF-101', hit ? hit.from : 'ADF-101', 'ADF-102'] });
+  };
+  const cat = w.rt.catalogSearch_(w.rt.buildContainer(), wishes[0].query, {});
+  assert.deepStrictEqual([...cat.keys], [wishes[0].from, 'ADF-102']);
+  assert.ok(/ADF-101 \| NEW REQUIREMENT \| disposition \| Need: Bestellvorschlag berücksichtigt Feiertage nicht \| Bestellung, order/.test(w.prompts[0].prompt), w.prompts[0].prompt.slice(0, 900));
+  assert.strictEqual((w.prompts[0].prompt.match(/ADF-\d+ \| NEW REQUIREMENT \| /g) || []).length, 30, 'eine Zeile je Ticket');
+  const files = JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes]));
+  w.log.length = 0;
+  const res = w.rt.wegeVergleichen();
+  const text = res.lines.join('\n');
+  assert.strictEqual(res.cases, 14);
+  assert.deepStrictEqual([...res.arms.map((a) => a.name)], ['Suche heute', 'Karten (Vektor)', 'Karten + Suche heute', 'Katalog (Gemini liest)']);
+  res.arms.forEach((a) => assert.ok(a.n === 14 && a.h1 <= a.h10 && a.h10 <= a.h40, JSON.stringify(a)));
+  assert.strictEqual(res.arms[3].h1, 14, 'der Katalog-Weg zählt das genannte Ticket');
+  assert.ok(/ERGEBNIS: Bester neuer Weg ist „Katalog \(Gemini liest\)“ mit 100 % unter den ersten 10/.test(text) && /erfüllt die Schwelle noch nicht/.test(text) && /unsicher/.test(text), text); // 100 % gegen 86 %: keine 20 Punkte Vorsprung
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
+  // Katalog antwortet nicht: der Weg wird nach drei Fehlversuchen ausgelassen, die anderen laufen weiter
+  w.llm = () => 'kein JSON';
+  const r2 = w.rt.wegeVergleichen();
+  assert.ok(r2.arms[3].n === 0 && r2.arms[0].n === 14 && /Katalog \(Gemini liest\): nicht gemessen/.test(r2.lines.join('\n')), r2.lines.join('\n'));
 });
 
 test('Prüffälle erzeugen: Gemini schreibt Wünsche zu einer festen Stichprobe, nur die eigene Datei wird geschrieben, Jira und Confluence bleiben unberührt', () => {
