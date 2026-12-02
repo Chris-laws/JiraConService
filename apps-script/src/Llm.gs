@@ -21,9 +21,11 @@ function vertexHeaders(project) {
   return { Authorization: 'Bearer ' + token, 'x-goog-user-project': project, Accept: 'application/json' };
 }
 
-function generateBody(prompt, jsonMode) {
+function generateBody(prompt, jsonMode, fast) {
   var config = { temperature: 0.2 };
   if (jsonMode) config.responseMimeType = 'application/json';
+  // Schnell: ohne „Nachdenken“ des Modells (spart bei kurzen Bewertungsaufgaben wie dem Reranker den Großteil der Wartezeit).
+  if (fast) config.thinkingConfig = { thinkingBudget: 0 };
   return { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: config };
 }
 
@@ -42,12 +44,23 @@ function VertexLlm(project, location, model, dailyLimit) {
   this.model = model;
   this.dailyLimit = dailyLimit === undefined ? 200 : dailyLimit;
 }
-VertexLlm.prototype.generate = function (prompt, jsonMode) {
+/** opts.fast: ohne Nachdenken. Nimmt das Modell die Einstellung nicht an (HTTP 400), läuft der Aufruf normal und merkt sich das. */
+VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
   llmBudget_(this.dailyLimit);
-  var data = requestJson('POST', vertexModelUrl(this.project, this.location, this.model, 'generateContent'), {
-    headers: vertexHeaders(this.project), json: generateBody(prompt, !!jsonMode), error: LlmUnavailable
-  });
-  return parseGeminiText(data);
+  var self = this, cache = CacheService.getScriptCache(), key = 'llm:nofast:' + String(this.model).replace(/[^\w.-]/g, '');
+  var call = function (fast) {
+    return parseGeminiText(requestJson('POST', vertexModelUrl(self.project, self.location, self.model, 'generateContent'), {
+      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable
+    }));
+  };
+  if (!(opts && opts.fast) || cache.get(key)) return call(false);
+  try {
+    return call(true);
+  } catch (exc) {
+    if (!(exc instanceof LlmUnavailable) || !/HTTP 400/.test(exc.message)) throw exc;
+    try { cache.put(key, '1', 21600); } catch (e) { /* egal */ }
+    return call(false);
+  }
 };
 
 /**

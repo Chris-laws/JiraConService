@@ -1426,9 +1426,11 @@ function vertexHeaders(project) {
   return { Authorization: 'Bearer ' + token, 'x-goog-user-project': project, Accept: 'application/json' };
 }
 
-function generateBody(prompt, jsonMode) {
+function generateBody(prompt, jsonMode, fast) {
   var config = { temperature: 0.2 };
   if (jsonMode) config.responseMimeType = 'application/json';
+  // Schnell: ohne „Nachdenken“ des Modells (spart bei kurzen Bewertungsaufgaben wie dem Reranker den Großteil der Wartezeit).
+  if (fast) config.thinkingConfig = { thinkingBudget: 0 };
   return { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: config };
 }
 
@@ -1447,12 +1449,23 @@ function VertexLlm(project, location, model, dailyLimit) {
   this.model = model;
   this.dailyLimit = dailyLimit === undefined ? 200 : dailyLimit;
 }
-VertexLlm.prototype.generate = function (prompt, jsonMode) {
+/** opts.fast: ohne Nachdenken. Nimmt das Modell die Einstellung nicht an (HTTP 400), läuft der Aufruf normal und merkt sich das. */
+VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
   llmBudget_(this.dailyLimit);
-  var data = requestJson('POST', vertexModelUrl(this.project, this.location, this.model, 'generateContent'), {
-    headers: vertexHeaders(this.project), json: generateBody(prompt, !!jsonMode), error: LlmUnavailable
-  });
-  return parseGeminiText(data);
+  var self = this, cache = CacheService.getScriptCache(), key = 'llm:nofast:' + String(this.model).replace(/[^\w.-]/g, '');
+  var call = function (fast) {
+    return parseGeminiText(requestJson('POST', vertexModelUrl(self.project, self.location, self.model, 'generateContent'), {
+      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable
+    }));
+  };
+  if (!(opts && opts.fast) || cache.get(key)) return call(false);
+  try {
+    return call(true);
+  } catch (exc) {
+    if (!(exc instanceof LlmUnavailable) || !/HTTP 400/.test(exc.message)) throw exc;
+    try { cache.put(key, '1', 21600); } catch (e) { /* egal */ }
+    return call(false);
+  }
 };
 
 /**
@@ -1969,9 +1982,22 @@ MemoryRetriever.prototype.search = function (text, opts) {
       title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
   });
   rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
+  // Für die Diagnose der Bewertung: Rang jedes Tickets/jeder Seite je Suchweg über ALLE Abschnitte, nicht nur die besten 60.
+  var trace = null;
+  if (opts && opts.trace) {
+    trace = {};
+    ['lex', 'vec'].forEach(function (key) {
+      var seen = {}, n = 0;
+      scored.filter(function (r) { return r[key] !== null; }).sort(function (a, b) { return b[key] - a[key]; }).forEach(function (r) {
+        var id = r.ch.doc.source + ':' + r.ch.doc.id;
+        if (!seen[id]) { n += 1; seen[id] = { rank: n, score: r[key] }; }
+      });
+      trace[key] = seen;
+    });
+  }
   var timing = { chunks: b.chunks.length, build: tBuilt - tAll, embed: tEmbed, score: Date.now() - tBuilt - tEmbed };
   Object.keys(b.timing || {}).forEach(function (k) { if (k !== 'build') timing[k] = b.timing[k]; });
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing };
+  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing, trace: trace };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung). */
@@ -2093,7 +2119,7 @@ function rerank_(c, query, rows) {
     var top = rows.slice(0, 20);
     var list = top.map(function (r, n) { return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 400); }).join('\n');
     var prompt = RERANK_PROMPT_.replace('{question}', redact(query).slice(0, 2000)).replace('{text}', redact(list));
-    var data = JSON.parse(c.llm.generate(prompt, true));
+    var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
     var scores = {};
     top.forEach(function (r, n) { var v = data && data.scores ? Number(data.scores[String(n + 1)]) : NaN; if (v >= 0) scores[r.chunk_id] = v / 100; });
     if (Object.keys(scores).length) apply(scores, 'gemini');
@@ -3514,6 +3540,57 @@ function bewerten() {
   var c = buildContainer(), run = evalRun_(c, {});
   Logger.log(evalText_(run, evalHistory_(c.store)));
   return run;
+}
+
+/**
+ * Im Editor ausführen, wenn die Kennzahlen schlecht sind: zeigt für jeden Duplikat-Fall, WO das erwartete Ticket
+ * verloren geht. Je Suchweg der Rang des erwarteten Tickets über alle Abschnitte: nur Stichwörter, nur Bedeutung,
+ * beide zusammen (ohne Reranker). Kein Sprachmodell, nur je Fall eine Einbettung; liest nur aus dem Speicher.
+ */
+function bewertenDiagnose() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  var started = Date.now(), built = c.retriever.build_(), len = {};
+  built.docs.forEach(function (d) { len[d.source + ':' + d.id] = (d.body || '').length; });
+  var cases = evalCases_(c.store.meta(), built, 100000).filter(function (x) { return x.gold; });
+  var agg = { n: 0, lex10: 0, vec10: 0, fused10: 0, lex50: 0, vec50: 0, pool: 0, empty: 0 }, lines = [], detail = [];
+  for (var i = 0; i < cases.length; i++) {
+    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    var cs = cases[i], golds = Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; });
+    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: ['jira:' + cs.id], trace: true });
+    var fused = [];
+    found.rows.forEach(function (r) { var id = r.source + ':' + r.doc_id; if (fused.indexOf(id) < 0) fused.push(id); });
+    var best = function (route) {
+      var out = null;
+      golds.forEach(function (g) { var x = found.trace[route][g]; if (x && (!out || x.rank < out.rank)) out = { rank: x.rank, score: x.score, id: g }; });
+      return out;
+    };
+    var lex = best('lex'), vec = best('vec'), fr = 0, top = 0;
+    golds.forEach(function (g) { var p = fused.indexOf(g) + 1; if (p && (!fr || p < fr)) fr = p; });
+    Object.keys(found.trace.vec).forEach(function (id) { if (found.trace.vec[id].rank === 1) top = found.trace.vec[id].score; });
+    var goldLen = Math.max.apply(null, golds.map(function (g) { return len[g] || 0; }));
+    agg.n += 1;
+    if (lex && lex.rank <= 10) agg.lex10 += 1;
+    if (vec && vec.rank <= 10) agg.vec10 += 1;
+    if (lex && lex.rank <= 50) agg.lex50 += 1;
+    if (vec && vec.rank <= 50) agg.vec50 += 1;
+    if (fr && fr <= 10) agg.fused10 += 1;
+    if (fr) agg.pool += 1;
+    if (goldLen < 80 || cs.text.length < 120) agg.empty += 1;
+    if (detail.length < 25) {
+      detail.push(cs.id + ' → ' + golds.map(function (g) { return g.replace('jira:', ''); }).join(', ') + ': Stichwörter Rang ' + (lex ? lex.rank : 'keiner') +
+        ', Bedeutung Rang ' + (vec ? vec.rank + ' (Ähnlichkeit ' + vec.score.toFixed(2) + ', bestes anderes ' + top.toFixed(2) + ')' : 'keiner') +
+        ', zusammen ' + (fr ? 'Rang ' + fr : 'nicht unter den Kandidaten') + '; Textlänge Anfrage ' + cs.text.length + ', erwartetes Ticket ' + goldLen);
+    }
+  }
+  var pct = function (x) { return agg.n ? Math.round(100 * x / agg.n) + ' %' : '-'; };
+  lines.push('Diagnose über ' + agg.n + ' von ' + cases.length + ' Duplikat-Fällen (ohne Reranker), ' + built.chunks.length + ' Abschnitte im Speicher, ' + Math.round((Date.now() - started) / 1000) + ' s.');
+  lines.push('Erwartetes Ticket unter den ersten 10: nur Stichwörter ' + pct(agg.lex10) + ', nur Bedeutung ' + pct(agg.vec10) + ', beide zusammen ' + pct(agg.fused10));
+  lines.push('Unter den ersten 50: nur Stichwörter ' + pct(agg.lex50) + ', nur Bedeutung ' + pct(agg.vec50) + '. Überhaupt unter den Kandidaten für den Reranker: ' + pct(agg.pool));
+  lines.push('Fälle mit fast leerem Text (Anfrage unter 120 oder erwartetes Ticket unter 80 Zeichen): ' + agg.empty);
+  lines = lines.concat(detail);
+  Logger.log(lines.join('\n'));
+  return { cases: agg.n, total: cases.length, agg: agg, lines: lines };
 }
 
 /** Im Editor ausführen: der nächste Lauf wird zur neuen Baseline (z. B. nachdem eine Verbesserung bestätigt ist). */

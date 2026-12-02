@@ -94,9 +94,22 @@ MemoryRetriever.prototype.search = function (text, opts) {
       title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
   });
   rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
+  // Für die Diagnose der Bewertung: Rang jedes Tickets/jeder Seite je Suchweg über ALLE Abschnitte, nicht nur die besten 60.
+  var trace = null;
+  if (opts && opts.trace) {
+    trace = {};
+    ['lex', 'vec'].forEach(function (key) {
+      var seen = {}, n = 0;
+      scored.filter(function (r) { return r[key] !== null; }).sort(function (a, b) { return b[key] - a[key]; }).forEach(function (r) {
+        var id = r.ch.doc.source + ':' + r.ch.doc.id;
+        if (!seen[id]) { n += 1; seen[id] = { rank: n, score: r[key] }; }
+      });
+      trace[key] = seen;
+    });
+  }
   var timing = { chunks: b.chunks.length, build: tBuilt - tAll, embed: tEmbed, score: Date.now() - tBuilt - tEmbed };
   Object.keys(b.timing || {}).forEach(function (k) { if (k !== 'build') timing[k] = b.timing[k]; });
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing };
+  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing, trace: trace };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung). */

@@ -789,6 +789,32 @@ test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf
   assert.ok(none.points.items.every((it) => it.status === 'new' && it.ref === null) && !/Abgrenzung/.test(none.draft.markup));
 });
 
+test('Gemini als Reranker läuft ohne Nachdenken; lehnt das Modell die Einstellung ab, geht es normal weiter', () => {
+  const run = (reject) => {
+    const w = ragWorld({ props: { RERANKER: 'gemini' } });
+    const inner = w.rt.UrlFetchApp.fetch, bodies = [];
+    w.rt.UrlFetchApp.fetch = (url, req) => {
+      if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+        const body = JSON.parse(req.payload);
+        bodies.push(body.generationConfig);
+        if (reject && body.generationConfig.thinkingConfig) return { getResponseCode: () => 400, getContentText: () => '{"error":{"message":"thinking is not supported"}}', getHeaders: () => ({}) };
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scores: { 1: 90 } }) }] } }] }), getHeaders: () => ({}) };
+      }
+      return inner(url, req);
+    };
+    w.rt.abgleichEinrichten();
+    const a = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+    const b = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Bitte bald.'] }).ctx.result;
+    return { bodies, used: [a.search.reranker, b.search.reranker] };
+  };
+  const ok = run(false);
+  assert.deepStrictEqual(ok.used, ['gemini', 'gemini']);
+  assert.ok(ok.bodies.every((g) => g.thinkingConfig && g.thinkingConfig.thinkingBudget === 0), JSON.stringify(ok.bodies));
+  const no = run(true);
+  assert.deepStrictEqual(no.used, ['gemini', 'gemini']);
+  assert.deepStrictEqual(no.bodies.map((g) => !!g.thinkingConfig), [true, false, false], 'einmal versucht, dann gemerkt');
+});
+
 test('Reranker fällt aus: Gemini springt ein, sonst bleibt die Reihenfolge der Suche; der Hinweis nennt den Grund', () => {
   const w = ragWorld();
   const ranks = [];
@@ -1031,6 +1057,20 @@ test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-ba
   assert.ok(base, 'dev/eval-baseline.json fehlt');
   assert.ok(run.dup_cases >= 10 && run.stream_cases >= 20, JSON.stringify(run));
   KEYS.forEach((k) => assert.ok(run.metrics[k] >= base.metrics[k] - 1e-9, k + ': ' + run.metrics[k] + ' < Baseline ' + base.metrics[k]));
+});
+
+test('Diagnose der Bewertung: Rang des erwarteten Tickets je Suchweg, ohne Sprachmodell und ohne Schreiben', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const files = JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes]));
+  w.log.length = 0;
+  const res = w.rt.bewertenDiagnose();
+  assert.strictEqual(res.cases, 14);
+  assert.ok(res.agg.pool >= res.agg.fused10 && res.agg.lex50 >= res.agg.lex10 && res.agg.vec50 >= res.agg.vec10, JSON.stringify(res.agg));
+  assert.ok(res.agg.fused10 >= 8, 'die meisten Duplikate des Prüfdatensatzes stehen vorn: ' + JSON.stringify(res.agg));
+  assert.ok(/ADF-101 → ADF-102: Stichwörter Rang \d+, Bedeutung Rang \d+/.test(res.lines.join('\n')), res.lines.join('\n'));
+  assert.strictEqual(w.log.length, 0, 'kein Abruf von Jira, Confluence oder Sprachmodell');
+  assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
 });
 
 test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speichern, Seite „Daten“ zeigt ihn, keine Portal-Anfrage', () => {
