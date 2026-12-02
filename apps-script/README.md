@@ -104,6 +104,7 @@ besten Textstellen der Quellen.
 | `USER_ROLES` | Optional: Rollen als JSON, z. B. `{"vorname.nachname@firma.de": "INT"}` |
 | `CACHE_MINUTES` | Wie lange Listen aus Jira, Confluence und ServiceNow gelten (leer: 30 Minuten; sonst 1 bis 360) |
 | `STORE_FOLDER_ID` | Drive-Ordner für den eigenen Vektorspeicher. Schaltet den Abgleich ein, siehe „Speicher im Drive“. `einrichten` legt den Ordner an |
+| `SYNC_MINUTES` | Takt des Abgleichs: leer = 15 Minuten; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = kein Zeitauslöser. Nach dem Ändern `taktSetzen` im Editor ausführen |
 | `CONFLUENCE_API_BASE`, `CONFLUENCE_API_KEY_HEADER`, `CONFLUENCE_API_KEY` | Optional: Confluence über ein API-Portal (Adresse bis vor `/content`, Name des Schlüssel-Headers, Schlüssel) |
 | `CONFLUENCE_CLIENTLESS` | Optional: `1` oder `3`, wenn Confluence hinter einem F5-Anmeldegateway steht und `testConfluence` im Editor das empfiehlt |
 | `CONFLUENCE_EXPORT_FOLDER_ID` | Optional: Drive-Ordner mit dem Confluence-Export (ZIP, HTML oder Word) |

@@ -87,7 +87,7 @@ function createRuntime(options) {
       deleteTrigger: (t) => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); },
       newTrigger: (fn) => {
         const t = { fn, minutes: null, getHandlerFunction: () => fn };
-        const b = { timeBased: () => b, everyMinutes: (m) => { t.minutes = m; return b; }, after: (ms) => { t.after = ms; return b; }, create: () => { triggers.push(t); return t; } };
+        const b = { timeBased: () => b, everyMinutes: (m) => { t.minutes = m; return b; }, everyHours: (h) => { t.minutes = h * 60; return b; }, everyDays: (d) => { t.minutes = d * 1440; return b; }, after: (ms) => { t.after = ms; return b; }, create: () => { triggers.push(t); return t; } };
         return b;
       },
     },

@@ -1279,6 +1279,30 @@ test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
 });
 
+test('Takt des Abgleichs: SYNC_MINUTES stellt den Zeitauslöser, 0 schaltet ihn ab, der Aufbau läuft trotzdem zu Ende', () => {
+  const takt = (v) => {
+    const w = storeWorld({ scriptProperties: Object.assign({}, STORE, v === null ? {} : { SYNC_MINUTES: v }) });
+    const text = w.rt.taktSetzen();
+    return [w.rt.__triggers.filter((t) => t.fn === 'abgleich').map((t) => t.minutes), text, w];
+  };
+  assert.deepStrictEqual(takt(null)[0], [15]);
+  assert.deepStrictEqual(takt('60')[0], [60]);
+  assert.deepStrictEqual(takt('100')[0], [120], 'nächster erlaubter Wert');
+  assert.deepStrictEqual(takt('1440')[0], [1440]);
+  assert.deepStrictEqual(takt('quatsch')[0], [15]);
+  const [none, text, w] = takt('0');
+  assert.deepStrictEqual(none, []);
+  assert.ok(/Kein Zeitauslöser/.test(text));
+  assert.strictEqual(w.log.length, 0, 'taktSetzen gleicht nichts ab');
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  assert.ok(w.rt.abgleichEinrichten().pending);
+  assert.deepStrictEqual(w.rt.__triggers.map((t) => t.fn), ['abgleichWeiter'], 'nur der Folgelauf für den Aufbau');
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  w.rt.abgleichWeiter();
+  assert.deepStrictEqual(w.rt.__triggers.length, 0);
+  assert.strictEqual(w.pendingCount(), 0);
+});
+
 test('Drive-Speicher: Sperre lässt nur die eigenen Dateinamen zu', () => {
   const w = storeWorld();
   const store = new w.rt.DriveStore('speicher-ordner-1');

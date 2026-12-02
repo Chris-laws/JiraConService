@@ -132,6 +132,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
   STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
+  SYNC_MINUTES: '',                    // Takt des Abgleichs: leer = 15; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = aus
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
@@ -247,6 +248,7 @@ function loadSettings(props) {
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
     confluenceApiKey: prop_(props, 'CONFLUENCE_API_KEY'),
     storeFolderId: prop_(props, 'STORE_FOLDER_ID'),
+    syncMinutes: prop_(props, 'SYNC_MINUTES'),
     chunkChars: prop_(props, 'CHUNK_CHARS') || '1200',
     chunkOverlap: prop_(props, 'CHUNK_OVERLAP') || '150',
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0

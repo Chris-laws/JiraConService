@@ -272,8 +272,9 @@ function groesseMessen() {
   out.verdict = total.chunks <= 30000 ? 'passt' : total.chunks <= 80000 ? 'knapp' : 'zu_gross';
   lines.push('Zusammen: rund ' + fmt(total.chunks) + ' Abschnitte, rund ' + mb(total.bytes) + ' in etwa ' + Math.max(1, Math.ceil(total.bytes / STORE_FILE_FILL_)) + ' Dateien');
   lines.push('Aufbau: etwa ' + runs + ' Läufe (je bis zu ' + fmt(STORE_EMBED_PER_RUN_) + ' Abschnitte), also grob ' + fmt(runs * 5) + ' Minuten, läuft von selbst weiter');
-  if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit täglichem Vollabgleich und Teilabgleich alle 15 Minuten etwa ' +
-    fmt(fullCalls * 30 + 96 * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));
+  var takt = syncMinutes_(s), perDay = takt ? Math.round(1440 / takt) : 0;
+  if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit ' + (takt ? 'täglichem Vollabgleich und ' + perDay + ' Teilabgleichen am Tag' : 'einem Vollabgleich am Tag von Hand') + ' etwa ' +
+    fmt(fullCalls * 30 + perDay * s.confluenceSpaces.length * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));
   lines.push(out.verdict === 'passt' ? 'ERGEBNIS: Das passt gut in den Drive-Speicher.'
     : out.verdict === 'knapp' ? 'ERGEBNIS: Das geht noch, aber jede Suche muss viel laden und wird spürbar langsamer. Bereiche eingrenzen oder später eine Vektor-Datenbank.'
       : 'ERGEBNIS: Das ist zu groß für den Drive-Speicher. Bereiche eingrenzen oder eine Vektor-Datenbank nehmen.');

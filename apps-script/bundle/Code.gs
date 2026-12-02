@@ -184,6 +184,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
   STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
+  SYNC_MINUTES: '',                    // Takt des Abgleichs: leer = 15; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = aus
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
@@ -299,6 +300,7 @@ function loadSettings(props) {
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
     confluenceApiKey: prop_(props, 'CONFLUENCE_API_KEY'),
     storeFolderId: prop_(props, 'STORE_FOLDER_ID'),
+    syncMinutes: prop_(props, 'SYNC_MINUTES'),
     chunkChars: prop_(props, 'CHUNK_CHARS') || '1200',
     chunkOverlap: prop_(props, 'CHUNK_OVERLAP') || '150',
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0
@@ -2696,8 +2698,9 @@ function groesseMessen() {
   out.verdict = total.chunks <= 30000 ? 'passt' : total.chunks <= 80000 ? 'knapp' : 'zu_gross';
   lines.push('Zusammen: rund ' + fmt(total.chunks) + ' Abschnitte, rund ' + mb(total.bytes) + ' in etwa ' + Math.max(1, Math.ceil(total.bytes / STORE_FILE_FILL_)) + ' Dateien');
   lines.push('Aufbau: etwa ' + runs + ' Läufe (je bis zu ' + fmt(STORE_EMBED_PER_RUN_) + ' Abschnitte), also grob ' + fmt(runs * 5) + ' Minuten, läuft von selbst weiter');
-  if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit täglichem Vollabgleich und Teilabgleich alle 15 Minuten etwa ' +
-    fmt(fullCalls * 30 + 96 * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));
+  var takt = syncMinutes_(s), perDay = takt ? Math.round(1440 / takt) : 0;
+  if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit ' + (takt ? 'täglichem Vollabgleich und ' + perDay + ' Teilabgleichen am Tag' : 'einem Vollabgleich am Tag von Hand') + ' etwa ' +
+    fmt(fullCalls * 30 + perDay * s.confluenceSpaces.length * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));
   lines.push(out.verdict === 'passt' ? 'ERGEBNIS: Das passt gut in den Drive-Speicher.'
     : out.verdict === 'knapp' ? 'ERGEBNIS: Das geht noch, aber jede Suche muss viel laden und wird spürbar langsamer. Bereiche eingrenzen oder später eine Vektor-Datenbank.'
       : 'ERGEBNIS: Das ist zu groß für den Drive-Speicher. Bereiche eingrenzen oder eine Vektor-Datenbank nehmen.');
@@ -3038,10 +3041,10 @@ function syncContainer_() {
   return c;
 }
 
-/** Einmal im Editor ausführen: richtet den Zeitauslöser (alle 15 Minuten) ein und gleicht einmal komplett ab. */
+/** Einmal im Editor ausführen: richtet den Zeitauslöser (Takt aus SYNC_MINUTES, Standard 15 Minuten) ein und gleicht einmal komplett ab. */
 function abgleichEinrichten() { return storeEinrichten_(syncContainer_()); }
 
-/** Zeitauslöser (alle 15 Minuten): Teilabgleich, einmal täglich Vollabgleich. */
+/** Zeitauslöser: Teilabgleich, einmal täglich Vollabgleich. */
 function abgleich() { return runStoreSync_(syncContainer_(), false); }
 
 /** Folgelauf beim Aufbau (einmaliger Zeitauslöser, siehe storeFollowUp_). */
@@ -3299,18 +3302,50 @@ function storeFollowUp_(again, report) {
     });
     if (again) ScriptApp.newTrigger('abgleichWeiter').timeBased().after(60 * 1000).create();
   } catch (exc) {
-    if (report) report.notes.push('Folgelauf nicht geplant (' + safeFetchMessage_(exc) + '), der Auslöser alle 15 Minuten macht weiter');
+    if (report) report.notes.push('Folgelauf nicht geplant (' + safeFetchMessage_(exc) + '), der normale Zeitauslöser macht weiter');
   }
 }
 
-/** Zeitauslöser alle 15 Minuten und ein erster Vollabgleich. */
-function storeEinrichten_(c) {
+var SYNC_TAKTE_ = [15, 30, 60, 120, 240, 360, 720, 1440];
+
+/** Takt aus SYNC_MINUTES: 0 = kein Auslöser, leer oder ungültig = 15 Minuten, sonst der nächste erlaubte Wert. */
+function syncMinutes_(s) {
+  var raw = String(s.syncMinutes === undefined || s.syncMinutes === null ? '' : s.syncMinutes).trim();
+  if (raw === '0') return 0;
+  var n = parseInt(raw, 10);
+  if (!(n > 0)) return 15;
+  for (var i = 0; i < SYNC_TAKTE_.length; i++) if (n <= SYNC_TAKTE_[i]) return SYNC_TAKTE_[i];
+  return 1440;
+}
+function syncTaktText_(m) {
+  return m === 0 ? 'Kein Zeitauslöser (SYNC_MINUTES = 0), Abgleich nur von Hand mit abgleich oder abgleichVoll'
+    : 'Zeitauslöser ' + (m < 60 ? 'alle ' + m + ' Minuten' : m === 1440 ? 'einmal täglich' : m === 60 ? 'jede Stunde' : 'alle ' + (m / 60) + ' Stunden');
+}
+/** Setzt den Zeitauslöser für abgleich neu (alte Auslöser weg, neuer nach SYNC_MINUTES). Liefert die Minuten. */
+function storeTrigger_(s) {
   ScriptApp.getProjectTriggers().forEach(function (tr) {
     if (tr.getHandlerFunction() === 'abgleich') ScriptApp.deleteTrigger(tr);
   });
-  ScriptApp.newTrigger('abgleich').timeBased().everyMinutes(15).create();
+  var m = syncMinutes_(s);
+  if (m === 0) return 0;
+  var t = ScriptApp.newTrigger('abgleich').timeBased();
+  if (m < 60) t.everyMinutes(m); else if (m === 1440) t.everyDays(1); else t.everyHours(m / 60);
+  t.create();
+  return m;
+}
+
+/** Im Editor ausführen, nachdem SYNC_MINUTES geändert wurde: stellt nur den Takt um, gleicht nichts ab. */
+function taktSetzen() {
+  var text = syncTaktText_(storeTrigger_(loadSettings())) + '.';
+  Logger.log(text);
+  return text;
+}
+
+/** Zeitauslöser (Takt aus SYNC_MINUTES) und ein erster Vollabgleich. */
+function storeEinrichten_(c) {
+  var m = storeTrigger_(c.settings);
   var report = runStoreSync_(c, true);
-  Logger.log('Eingerichtet (Speicher im Drive-Ordner). Zeitauslöser alle 15 Minuten. ' + syncSummary_(report));
+  Logger.log('Eingerichtet (Speicher im Drive-Ordner). ' + syncTaktText_(m) + '. ' + syncSummary_(report));
   return report;
 }
 
