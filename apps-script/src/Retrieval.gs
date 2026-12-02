@@ -1,14 +1,21 @@
 /**
  * Retrieval: die Suche in den Abschnitten auf zwei Wegen, Stichwörter (BM25) und Bedeutung (Vektor), zusammengeführt
- * mit Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
+ * je Ticket/Seite mit gewichteter Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
  *
  * MemoryRetriever  Abschnitte direkt aus den Quellen (Testdaten, ohne Drive-Speicher)
  * StoreRetriever   Abschnitte und Vektoren aus dem Drive-Speicher (Store.gs); pro Suche wird nur die Anfrage eingebettet
  */
 
-var RAG_POOL_ = 60;              // Kandidaten je Suchweg
-var RAG_RERANK_ = 40;            // so viele Abschnitte gehen an den Reranker
+var RAG_POOL_ = 60;              // Kandidaten (Tickets/Seiten) je Suchweg
+var RAG_RERANK_ = 40;            // so viele Tickets/Seiten gehen an den Reranker (je bis zu zwei Abschnitte)
 var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
+var RAG_LEX_WEIGHT_ = 1;         // Gewicht der Stichwörter beim Zusammenführen
+var RAG_VEC_WEIGHT_ = 2;         // Gewicht der Bedeutung: am echten Bestand findet sie deutlich mehr als die Stichwörter
+
+/** Reciprocal Rank Fusion zweier Ränge (0 = nicht unter den Kandidaten dieses Suchwegs). */
+function ragFuse_(lexRank, vecRank, wl, wv) {
+  return (lexRank ? wl / (RAG_RRF_K_ + lexRank) : 0) + (vecRank ? wv / (RAG_RRF_K_ + vecRank) : 0);
+}
 
 // ---------- Suche im Speicher ----------
 
@@ -81,19 +88,35 @@ MemoryRetriever.prototype.search = function (text, opts) {
     });
     return { ch: ch, lex: matched.length ? lex : null, cov: qTerms.length ? matched.length / qTerms.length : 0, vec: q && ch.vec ? dot(q, ch.vec) : null };
   });
-  var rank = function (key) {
-    var list = sortBy(scored.filter(function (r) { return r[key] !== null; }), function (r) { return [-r[key], r.ch.chunk_id]; }).slice(0, RAG_POOL_);
-    list.forEach(function (r, i) { r[key + 'Rank'] = i + 1; });
-  };
-  rank('lex'); rank('vec');
-  var rows = scored.filter(function (r) { return r.lexRank || r.vecRank; }).map(function (r) {
-    var d = r.ch.doc;
-    return { chunk_id: r.ch.chunk_id, source: d.source, doc_id: d.id, chunk_no: r.ch.chunk_no, heading: r.ch.heading, text: r.ch.text,
-      rrf: (r.lexRank ? 1 / (RAG_RRF_K_ + r.lexRank) : 0) + (r.vecRank ? 1 / (RAG_RRF_K_ + r.vecRank) : 0),
-      lex: r.lexRank ? r.lex : null, cov: r.lexRank ? r.cov : 0, vec: r.vecRank ? r.vec : null,
-      title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
+  // Je Ticket/Seite zählt der beste Abschnitt je Suchweg. Zusammengeführt wird auf dieser Ebene (nicht je Abschnitt):
+  // so belegt ein langes Ticket mit vielen Abschnitten nur einen Platz unter den Kandidaten.
+  var byDoc = {}, docs = [];
+  scored.forEach(function (r) {
+    var id = r.ch.doc.source + ':' + r.ch.doc.id, d = byDoc[id];
+    if (!d) { d = byDoc[id] = { id: id, lex: null, vec: null, lexRank: 0, vecRank: 0 }; docs.push(d); }
+    if (r.lex !== null && (!d.lex || r.lex > d.lex.lex || (r.lex === d.lex.lex && r.ch.chunk_id < d.lex.ch.chunk_id))) d.lex = r;
+    if (r.vec !== null && (!d.vec || r.vec > d.vec.vec || (r.vec === d.vec.vec && r.ch.chunk_id < d.vec.ch.chunk_id))) d.vec = r;
   });
-  rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
+  ['lex', 'vec'].forEach(function (key) {
+    sortBy(docs.filter(function (d) { return d[key]; }), function (d) { return [-d[key][key], d.id]; }).slice(0, RAG_POOL_)
+      .forEach(function (d, i) { d[key + 'Rank'] = i + 1; });
+  });
+  var top = sortBy(docs.filter(function (d) { return d.lexRank || d.vecRank; }).map(function (d) {
+    d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_);
+    return d;
+  }), function (d) { return [-d.rrf, d.id]; }).slice(0, RAG_RERANK_);
+  var rows = [];
+  top.forEach(function (d) {
+    // Bis zu zwei Abschnitte je Ticket/Seite: der nach Bedeutung beste und, wenn es ein anderer ist, der nach Stichwörtern beste.
+    var first = d.vecRank ? d.vec : d.lex, second = d.vecRank && d.lexRank && d.lex !== d.vec ? d.lex : null;
+    [first, second].forEach(function (r, n) {
+      if (!r) return;
+      var doc = r.ch.doc;
+      rows.push({ chunk_id: r.ch.chunk_id, source: doc.source, doc_id: doc.id, chunk_no: r.ch.chunk_no, heading: r.ch.heading, text: r.ch.text,
+        rrf: d.rrf, lead: n === 0, lex: d.lexRank ? r.lex : null, cov: d.lexRank ? r.cov : 0, vec: r.vec,
+        title: doc.title, url: doc.url, status: doc.status, stream: doc.stream, epic: doc.epic, space: doc.space, updated: doc.updated });
+    });
+  });
   // Für die Diagnose der Bewertung: Rang jedes Tickets/jeder Seite je Suchweg über ALLE Abschnitte, nicht nur die besten 60.
   var trace = null;
   if (opts && opts.trace) {

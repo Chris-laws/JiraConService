@@ -84,6 +84,7 @@ function topOf_(hits, level) {
 function streamName_(id) {
   var known = STREAMS.filter(function (s) { return s.id === id; })[0];
   if (known) return known.name;
+  if (String(id) !== String(id).toLowerCase()) return String(id); // Name aus Jira, schon richtig geschrieben
   return String(id).replace(/(^|[\s_-])(\p{L})/gu, function (m, a, b) { return (a ? ' ' : '') + b.toUpperCase(); });
 }
 
@@ -282,7 +283,7 @@ function matchPointsLlm_(c, text, rows) {
     return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + String(r.text || '').replace(/\s+/g, ' ').slice(0, 500);
   }).join('\n');
   var prompt = POINTS_PROMPT_.replace('{text}', redact(text).slice(0, 3000)).replace('{list}', redact(list || '(keine)'));
-  var data = JSON.parse(c.llm.generate(prompt, true));
+  var data = JSON.parse(c.llm.generate(prompt, true, { fast: true })); // ohne Nachdenken: sonst wartet jede Anfrage rund 14 Sekunden darauf
   if (!data || !Array.isArray(data.points)) throw new TypeError('KI-Antwort ohne Punkte');
   var flat = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
   var items = data.points.slice(0, POINTS_MAX_).map(function (p) {

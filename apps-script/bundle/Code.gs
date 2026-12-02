@@ -184,6 +184,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
   STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
+  JIRA_STREAM_FIELD: '',               // Jira-Feld, in dem der Stream steht (Name oder customfield_…); leer = „Functionally responsible“, sonst die Komponente
   SYNC_MINUTES: '',                    // Takt des Abgleichs: leer = 15; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = aus
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
@@ -285,6 +286,7 @@ function loadSettings(props) {
     jiraUrl: baseUrl_(prop_(props, 'JIRA_URL')),
     jiraPat: prop_(props, 'JIRA_PAT'),
     jiraJql: prop_(props, 'JIRA_JQL') || 'project = ADF ORDER BY updated DESC',
+    jiraStreamField: prop_(props, 'JIRA_STREAM_FIELD') || 'Functionally responsible',
     jiraBoardIds: streamBoards,
     jiraAdfcrBoardId: boardId_(props, 'JIRA_BOARD_ADFCR'),
     jiraAdfcrJql: prop_(props, 'JIRA_ADFCR_JQL') || 'project = ADFCR ORDER BY updated DESC',
@@ -768,15 +770,58 @@ var JIRA_FIELDS_ = 'summary,description,status,reporter,updated,created,resoluti
 
 function JiraRestReader(s) {
   this.s = s;
-  this.fields = JIRA_FIELDS_ + ',' + SETTINGS.jira.epic_link_field;
+  this.ids = null; // Kennungen der Felder für Epic und Stream, siehe fieldIds_
   this.max = 500;
   this.since = null; // Minuten: nur Tickets, die sich seitdem geändert haben (Teilabgleich)
 }
 JiraRestReader.prototype.base_ = function () { return requireUrl_(this.s.jiraUrl, 'JIRA_URL'); };
+/**
+ * Epic und Stream stehen in Feldern, deren Kennung (customfield_…) je Jira-Instanz eine andere ist. Die Feldliste
+ * von Jira sagt, welche es sind: „Epic Link“ und das Feld aus JIRA_STREAM_FIELD (Name oder Kennung). Das Ergebnis
+ * wird 6 Stunden gemerkt. Ist die Feldliste nicht lesbar, gilt die Vorgabe für das Epic und die Komponente als Stream.
+ */
+JiraRestReader.prototype.fieldIds_ = function () {
+  if (this.ids) return this.ids;
+  var base = this.base_(), want = String(this.s.jiraStreamField || '').trim(), isId = /^customfield_\d+$/.test(want);
+  var cache = CacheService.getScriptCache(), key = 'jira:felder:' + textHash_(base + '|' + want);
+  var ids = null;
+  try { ids = JSON.parse(cache.get(key) || 'null'); } catch (e) { ids = null; }
+  if (!ids || !ids.epic) {
+    ids = { epic: SETTINGS.jira.epic_link_field, stream: isId ? want : null };
+    try {
+      var all = requestJson('GET', base + '/rest/api/2/field', { headers: bearer_(this.s.jiraPat) });
+      (Array.isArray(all) ? all : []).forEach(function (f) {
+        var name = String((f && f.name) || '').trim().toLowerCase();
+        if (name === 'epic link') ids.epic = String(f.id);
+        if (want && !isId && name === want.toLowerCase()) ids.stream = String(f.id);
+      });
+      try { cache.put(key, JSON.stringify(ids), 21600); } catch (e) { /* egal */ }
+    } catch (exc) {
+      if (!(exc instanceof SourceUnavailable)) throw exc;
+      try { cache.put(key, JSON.stringify(ids), 600); } catch (e) { /* egal */ } // nicht bei jeder Anfrage neu versuchen
+    }
+  }
+  this.ids = ids;
+  return ids;
+};
+
+/** Stream aus dem Feld: Auswahlwert oder Text. Personen sind kein Stream. */
+function jiraStreamValue_(v) {
+  if (Array.isArray(v)) v = v[0];
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'object') {
+    if (v.emailAddress !== undefined || v.accountId !== undefined || v.displayName !== undefined) return null;
+    v = v.value || v.name;
+  }
+  v = String(v || '').replace(/\s+/g, ' ').trim();
+  return v ? v.slice(0, 80) : null;
+}
+
 JiraRestReader.prototype.paged_ = function (path, params) {
-  var base = this.base_(), self = this;
+  var base = this.base_(), self = this, ids = this.fieldIds_();
+  var fields = JIRA_FIELDS_ + ',' + ids.epic + (ids.stream ? ',' + ids.stream : '');
   var query = function (start) {
-    var p = { startAt: start, maxResults: self.max, fields: self.fields };
+    var p = { startAt: start, maxResults: self.max, fields: fields };
     Object.keys(params).forEach(function (k) { p[k] = params[k]; });
     return p;
   };
@@ -808,7 +853,7 @@ JiraRestReader.prototype.board_ = function (id) {
   return this.paged_('/rest/agile/1.0/board/' + id + '/issue', this.since ? { jql: 'updated >= -' + this.since + 'm' } : {});
 };
 JiraRestReader.prototype.toIssue_ = function (raw, base) {
-  var f = raw.fields || {};
+  var f = raw.fields || {}, ids = this.fieldIds_();
   var components = f.components || [];
   var updated = parseTime(f.updated);
   if (!updated) throw new SourceUnavailable('Jira-Antwort ohne Aktualisierungszeitpunkt');
@@ -820,8 +865,8 @@ JiraRestReader.prototype.toIssue_ = function (raw, base) {
     reporter: (f.reporter || {}).emailAddress || '',
     updated: updated,
     url: base + '/browse/' + raw.key,
-    stream: components.length ? String(components[0].name).toLowerCase() : null,
-    epic: f[SETTINGS.jira.epic_link_field] || null,
+    stream: (ids.stream && jiraStreamValue_(f[ids.stream])) || (components.length ? String(components[0].name).toLowerCase() : null),
+    epic: f[ids.epic] || null,
     issue_type: (f.issuetype || {}).name || 'Story',
     created: parseTime(f.created),
     resolved: parseTime(f.resolutiondate),
@@ -1888,15 +1933,22 @@ FallbackEmbedder.prototype.embed = function (texts) {
 
 /**
  * Retrieval: die Suche in den Abschnitten auf zwei Wegen, Stichwörter (BM25) und Bedeutung (Vektor), zusammengeführt
- * mit Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
+ * je Ticket/Seite mit gewichteter Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
  *
  * MemoryRetriever  Abschnitte direkt aus den Quellen (Testdaten, ohne Drive-Speicher)
  * StoreRetriever   Abschnitte und Vektoren aus dem Drive-Speicher (Store.gs); pro Suche wird nur die Anfrage eingebettet
  */
 
-var RAG_POOL_ = 60;              // Kandidaten je Suchweg
-var RAG_RERANK_ = 40;            // so viele Abschnitte gehen an den Reranker
+var RAG_POOL_ = 60;              // Kandidaten (Tickets/Seiten) je Suchweg
+var RAG_RERANK_ = 40;            // so viele Tickets/Seiten gehen an den Reranker (je bis zu zwei Abschnitte)
 var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
+var RAG_LEX_WEIGHT_ = 1;         // Gewicht der Stichwörter beim Zusammenführen
+var RAG_VEC_WEIGHT_ = 2;         // Gewicht der Bedeutung: am echten Bestand findet sie deutlich mehr als die Stichwörter
+
+/** Reciprocal Rank Fusion zweier Ränge (0 = nicht unter den Kandidaten dieses Suchwegs). */
+function ragFuse_(lexRank, vecRank, wl, wv) {
+  return (lexRank ? wl / (RAG_RRF_K_ + lexRank) : 0) + (vecRank ? wv / (RAG_RRF_K_ + vecRank) : 0);
+}
 
 // ---------- Suche im Speicher ----------
 
@@ -1969,19 +2021,35 @@ MemoryRetriever.prototype.search = function (text, opts) {
     });
     return { ch: ch, lex: matched.length ? lex : null, cov: qTerms.length ? matched.length / qTerms.length : 0, vec: q && ch.vec ? dot(q, ch.vec) : null };
   });
-  var rank = function (key) {
-    var list = sortBy(scored.filter(function (r) { return r[key] !== null; }), function (r) { return [-r[key], r.ch.chunk_id]; }).slice(0, RAG_POOL_);
-    list.forEach(function (r, i) { r[key + 'Rank'] = i + 1; });
-  };
-  rank('lex'); rank('vec');
-  var rows = scored.filter(function (r) { return r.lexRank || r.vecRank; }).map(function (r) {
-    var d = r.ch.doc;
-    return { chunk_id: r.ch.chunk_id, source: d.source, doc_id: d.id, chunk_no: r.ch.chunk_no, heading: r.ch.heading, text: r.ch.text,
-      rrf: (r.lexRank ? 1 / (RAG_RRF_K_ + r.lexRank) : 0) + (r.vecRank ? 1 / (RAG_RRF_K_ + r.vecRank) : 0),
-      lex: r.lexRank ? r.lex : null, cov: r.lexRank ? r.cov : 0, vec: r.vecRank ? r.vec : null,
-      title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
+  // Je Ticket/Seite zählt der beste Abschnitt je Suchweg. Zusammengeführt wird auf dieser Ebene (nicht je Abschnitt):
+  // so belegt ein langes Ticket mit vielen Abschnitten nur einen Platz unter den Kandidaten.
+  var byDoc = {}, docs = [];
+  scored.forEach(function (r) {
+    var id = r.ch.doc.source + ':' + r.ch.doc.id, d = byDoc[id];
+    if (!d) { d = byDoc[id] = { id: id, lex: null, vec: null, lexRank: 0, vecRank: 0 }; docs.push(d); }
+    if (r.lex !== null && (!d.lex || r.lex > d.lex.lex || (r.lex === d.lex.lex && r.ch.chunk_id < d.lex.ch.chunk_id))) d.lex = r;
+    if (r.vec !== null && (!d.vec || r.vec > d.vec.vec || (r.vec === d.vec.vec && r.ch.chunk_id < d.vec.ch.chunk_id))) d.vec = r;
   });
-  rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
+  ['lex', 'vec'].forEach(function (key) {
+    sortBy(docs.filter(function (d) { return d[key]; }), function (d) { return [-d[key][key], d.id]; }).slice(0, RAG_POOL_)
+      .forEach(function (d, i) { d[key + 'Rank'] = i + 1; });
+  });
+  var top = sortBy(docs.filter(function (d) { return d.lexRank || d.vecRank; }).map(function (d) {
+    d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_);
+    return d;
+  }), function (d) { return [-d.rrf, d.id]; }).slice(0, RAG_RERANK_);
+  var rows = [];
+  top.forEach(function (d) {
+    // Bis zu zwei Abschnitte je Ticket/Seite: der nach Bedeutung beste und, wenn es ein anderer ist, der nach Stichwörtern beste.
+    var first = d.vecRank ? d.vec : d.lex, second = d.vecRank && d.lexRank && d.lex !== d.vec ? d.lex : null;
+    [first, second].forEach(function (r, n) {
+      if (!r) return;
+      var doc = r.ch.doc;
+      rows.push({ chunk_id: r.ch.chunk_id, source: doc.source, doc_id: doc.id, chunk_no: r.ch.chunk_no, heading: r.ch.heading, text: r.ch.text,
+        rrf: d.rrf, lead: n === 0, lex: d.lexRank ? r.lex : null, cov: d.lexRank ? r.cov : 0, vec: r.vec,
+        title: doc.title, url: doc.url, status: doc.status, stream: doc.stream, epic: doc.epic, space: doc.space, updated: doc.updated });
+    });
+  });
   // Für die Diagnose der Bewertung: Rang jedes Tickets/jeder Seite je Suchweg über ALLE Abschnitte, nicht nur die besten 60.
   var trace = null;
   if (opts && opts.trace) {
@@ -2079,6 +2147,8 @@ StoreRetriever.prototype.build_ = function () {
 
 // ---------- Reranker ----------
 
+var RERANK_GEMINI_ROWS_ = 30;    // so viele Abschnitte bewertet Gemini in einem Aufruf
+
 var RERANK_PROMPT_ = 'Bewerte, wie gut jeder Abschnitt inhaltlich zur Anfrage passt (0 = gar nicht, 100 = dasselbe Anliegen).\n' +
   'Antworte nur mit JSON: {"scores": {"1": 80, "2": 10}}.\nAnfrage:\n"""{question}"""\nAbschnitte:\n{text}';
 
@@ -2116,7 +2186,7 @@ function rerank_(c, query, rows) {
   }
   if (!c.llm.available) return out;
   try {
-    var top = rows.slice(0, 20);
+    var top = rows.filter(function (r) { return r.lead !== false; }).slice(0, RERANK_GEMINI_ROWS_); // je Ticket/Seite der führende Abschnitt
     var list = top.map(function (r, n) { return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 400); }).join('\n');
     var prompt = RERANK_PROMPT_.replace('{question}', redact(query).slice(0, 2000)).replace('{text}', redact(list));
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
@@ -2237,6 +2307,7 @@ function topOf_(hits, level) {
 function streamName_(id) {
   var known = STREAMS.filter(function (s) { return s.id === id; })[0];
   if (known) return known.name;
+  if (String(id) !== String(id).toLowerCase()) return String(id); // Name aus Jira, schon richtig geschrieben
   return String(id).replace(/(^|[\s_-])(\p{L})/gu, function (m, a, b) { return (a ? ' ' : '') + b.toUpperCase(); });
 }
 
@@ -2435,7 +2506,7 @@ function matchPointsLlm_(c, text, rows) {
     return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + String(r.text || '').replace(/\s+/g, ' ').slice(0, 500);
   }).join('\n');
   var prompt = POINTS_PROMPT_.replace('{text}', redact(text).slice(0, 3000)).replace('{list}', redact(list || '(keine)'));
-  var data = JSON.parse(c.llm.generate(prompt, true));
+  var data = JSON.parse(c.llm.generate(prompt, true, { fast: true })); // ohne Nachdenken: sonst wartet jede Anfrage rund 14 Sekunden darauf
   if (!data || !Array.isArray(data.points)) throw new TypeError('KI-Antwort ohne Punkte');
   var flat = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
   var items = data.points.slice(0, POINTS_MAX_).map(function (p) {
@@ -3619,55 +3690,87 @@ function bewerten() {
   return run;
 }
 
+var DIAG_VARIANTS_ = [['nur Stichwörter', 1, 0], ['nur Bedeutung', 0, 1], ['1 zu 1', 1, 1], ['1 zu 2', 1, 2], ['1 zu 4', 1, 4]];
+
+/** Rang des besten erwarteten Tickets, wenn beide Suchwege je Ticket mit den Gewichten wl und wv zusammengeführt werden. */
+function diagFusedRank_(trace, golds, wl, wv) {
+  var score = {}, pool = function (x) { return x && x.rank <= RAG_POOL_ ? x.rank : 0; };
+  Object.keys(trace.lex).forEach(function (id) { score[id] = 0; });
+  Object.keys(trace.vec).forEach(function (id) { score[id] = 0; });
+  Object.keys(score).forEach(function (id) { score[id] = ragFuse_(pool(trace.lex[id]), pool(trace.vec[id]), wl, wv); });
+  var best = 0;
+  golds.forEach(function (g) { if (score[g] > best) best = score[g]; });
+  if (!best) return 0;
+  var rank = 1;
+  Object.keys(score).forEach(function (id) { if (score[id] > best) rank += 1; });
+  return rank;
+}
+
 /**
- * Im Editor ausführen, wenn die Kennzahlen schlecht sind: zeigt für jeden Duplikat-Fall, WO das erwartete Ticket
- * verloren geht. Je Suchweg der Rang des erwarteten Tickets über alle Abschnitte: nur Stichwörter, nur Bedeutung,
- * beide zusammen (ohne Reranker). Kein Sprachmodell, nur je Fall eine Einbettung; liest nur aus dem Speicher.
+ * Im Editor ausführen, wenn die Kennzahlen schlecht sind: zeigt für Wünsche und Duplikat-Fälle, WO das erwartete
+ * Ticket verloren geht. Je Suchweg der Rang des erwarteten Tickets (nur Stichwörter, nur Bedeutung), dazu, wie oft
+ * es bei verschiedenen Gewichten der beiden Wege unter den ersten 10 und unter den Kandidaten für den Reranker
+ * läge, und wo es die Suche jetzt einordnet. Kein Sprachmodell, nur je Fall eine Einbettung; liest nur aus dem Speicher.
  */
 function bewertenDiagnose() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), built = c.retriever.build_(), len = {};
+  var started = Date.now(), built = c.retriever.build_(), len = {}, meta = c.store.meta();
   built.docs.forEach(function (d) { len[d.source + ':' + d.id] = (d.body || '').length; });
-  var cases = evalCases_(c.store.meta(), built, 100000).filter(function (x) { return x.gold; });
-  var agg = { n: 0, lex10: 0, vec10: 0, fused10: 0, lex50: 0, vec50: 0, pool: 0, empty: 0 }, lines = [], detail = [];
-  for (var i = 0; i < cases.length; i++) {
-    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
-    var cs = cases[i], golds = Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; });
-    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: ['jira:' + cs.id], trace: true });
-    var fused = [];
-    found.rows.forEach(function (r) { var id = r.source + ':' + r.doc_id; if (fused.indexOf(id) < 0) fused.push(id); });
-    var best = function (route) {
-      var out = null;
-      golds.forEach(function (g) { var x = found.trace[route][g]; if (x && (!out || x.rank < out.rank)) out = { rank: x.rank, score: x.score, id: g }; });
-      return out;
-    };
-    var lex = best('lex'), vec = best('vec'), fr = 0, top = 0;
-    golds.forEach(function (g) { var p = fused.indexOf(g) + 1; if (p && (!fr || p < fr)) fr = p; });
-    Object.keys(found.trace.vec).forEach(function (id) { if (found.trace.vec[id].rank === 1) top = found.trace.vec[id].score; });
-    var goldLen = Math.max.apply(null, golds.map(function (g) { return len[g] || 0; }));
-    agg.n += 1;
-    if (lex && lex.rank <= 10) agg.lex10 += 1;
-    if (vec && vec.rank <= 10) agg.vec10 += 1;
-    if (lex && lex.rank <= 50) agg.lex50 += 1;
-    if (vec && vec.rank <= 50) agg.vec50 += 1;
-    if (fr && fr <= 10) agg.fused10 += 1;
-    if (fr) agg.pool += 1;
-    if (goldLen < 80 || cs.text.length < 120) agg.empty += 1;
-    if (detail.length < 25) {
-      detail.push(cs.id + ' → ' + golds.map(function (g) { return g.replace('jira:', ''); }).join(', ') + ': Stichwörter Rang ' + (lex ? lex.rank : 'keiner') +
-        ', Bedeutung Rang ' + (vec ? vec.rank + ' (Ähnlichkeit ' + vec.score.toFixed(2) + ', bestes anderes ' + top.toFixed(2) + ')' : 'keiner') +
-        ', zusammen ' + (fr ? 'Rang ' + fr : 'nicht unter den Kandidaten') + '; Textlänge Anfrage ' + cs.text.length + ', erwartetes Ticket ' + goldLen);
+  var groups = [
+    { name: 'Wünsche', cases: goldCases_(c.store, meta, built) },
+    { name: 'Duplikat-Fälle', cases: evalCases_(meta, built, 100000).filter(function (x) { return x.gold; }) }
+  ];
+  var lines = [], out = { groups: [] }, stop = false;
+  groups.forEach(function (grp) {
+    var agg = { n: 0, lex50: 0, vec50: 0, now10: 0, now: 0, empty: 0, top10: [], pool: [] }, detail = [];
+    DIAG_VARIANTS_.forEach(function () { agg.top10.push(0); agg.pool.push(0); });
+    for (var i = 0; i < grp.cases.length && !stop; i++) {
+      if (Date.now() - started > EVAL_SECONDS_ * 1000) { stop = true; break; }
+      var cs = grp.cases[i], golds = Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; });
+      var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], trace: true });
+      var order = [];
+      found.rows.forEach(function (r) { var id = r.source + ':' + r.doc_id; if (order.indexOf(id) < 0) order.push(id); });
+      var best = function (route) {
+        var o = null;
+        golds.forEach(function (g) { var x = found.trace[route][g]; if (x && (!o || x.rank < o.rank)) o = { rank: x.rank, score: x.score }; });
+        return o;
+      };
+      var lex = best('lex'), vec = best('vec'), now = 0, top = 0;
+      golds.forEach(function (g) { var p = order.indexOf(g) + 1; if (p && (!now || p < now)) now = p; });
+      Object.keys(found.trace.vec).forEach(function (id) { if (found.trace.vec[id].rank === 1) top = found.trace.vec[id].score; });
+      var goldLen = Math.max.apply(null, golds.map(function (g) { return len[g] || 0; }));
+      agg.n += 1;
+      if (lex && lex.rank <= 50) agg.lex50 += 1;
+      if (vec && vec.rank <= 50) agg.vec50 += 1;
+      if (now && now <= 10) agg.now10 += 1;
+      if (now) agg.now += 1;
+      if (goldLen < 80 || cs.text.length < (cs.wish ? 40 : 120)) agg.empty += 1;
+      DIAG_VARIANTS_.forEach(function (v, n) {
+        var r = diagFusedRank_(found.trace, golds, v[1], v[2]);
+        if (r && r <= 10) agg.top10[n] += 1;
+        if (r && r <= RAG_RERANK_) agg.pool[n] += 1;
+      });
+      if (detail.length < 12) {
+        detail.push((cs.wish ? cs.from : cs.id + ' → ' + golds.map(function (g) { return g.replace('jira:', ''); }).join(', ')) + ': Stichwörter Rang ' + (lex ? lex.rank : 'keiner') +
+          ', Bedeutung Rang ' + (vec ? vec.rank + ' (Ähnlichkeit ' + vec.score.toFixed(2) + ', bestes ' + (cs.wish ? '' : 'anderes ') + top.toFixed(2) + ')' : 'keiner') +
+          ', jetzt ' + (now ? 'Rang ' + now : 'nicht unter den Kandidaten') + '; Textlänge Anfrage ' + cs.text.length + ', erwartetes Ticket ' + goldLen);
+      }
     }
-  }
-  var pct = function (x) { return agg.n ? Math.round(100 * x / agg.n) + ' %' : '-'; };
-  lines.push('Diagnose über ' + agg.n + ' von ' + cases.length + ' Duplikat-Fällen (ohne Reranker), ' + built.chunks.length + ' Abschnitte im Speicher, ' + Math.round((Date.now() - started) / 1000) + ' s.');
-  lines.push('Erwartetes Ticket unter den ersten 10: nur Stichwörter ' + pct(agg.lex10) + ', nur Bedeutung ' + pct(agg.vec10) + ', beide zusammen ' + pct(agg.fused10));
-  lines.push('Unter den ersten 50: nur Stichwörter ' + pct(agg.lex50) + ', nur Bedeutung ' + pct(agg.vec50) + '. Überhaupt unter den Kandidaten für den Reranker: ' + pct(agg.pool));
-  lines.push('Fälle mit fast leerem Text (Anfrage unter 120 oder erwartetes Ticket unter 80 Zeichen): ' + agg.empty);
-  lines = lines.concat(detail);
+    var pct = function (x) { return agg.n ? Math.round(100 * x / agg.n) + ' %' : '-'; };
+    lines.push(grp.name + ': ' + agg.n + ' von ' + grp.cases.length + ' Fällen (ohne Reranker).' + (grp.cases.length ? '' : (grp.name === 'Wünsche' ? ' goldErzeugen legt sie an.' : '')));
+    if (agg.n) {
+      lines.push('  So rechnet die Suche jetzt (Stichwörter zu Bedeutung ' + RAG_LEX_WEIGHT_ + ' zu ' + RAG_VEC_WEIGHT_ + '): unter den ersten 10 ' + pct(agg.now10) + ', unter den Kandidaten für den Reranker ' + pct(agg.now));
+      lines.push('  Zum Vergleich, erste 10 / Kandidaten: ' + DIAG_VARIANTS_.map(function (v, n) { return v[0] + ' ' + pct(agg.top10[n]) + ' / ' + pct(agg.pool[n]); }).join(', '));
+      lines.push('  Unter den ersten 50 je Suchweg: Stichwörter ' + pct(agg.lex50) + ', Bedeutung ' + pct(agg.vec50) + '. Fälle mit fast leerem Text: ' + agg.empty);
+      detail.forEach(function (d) { lines.push('  ' + d); });
+    }
+    out.groups.push({ name: grp.name, cases: agg.n, total: grp.cases.length, agg: agg });
+  });
+  lines.unshift('Diagnose: ' + built.chunks.length + ' Abschnitte im Speicher, ' + Math.round((Date.now() - started) / 1000) + ' s.');
   Logger.log(lines.join('\n'));
-  return { cases: agg.n, total: cases.length, agg: agg, lines: lines };
+  out.lines = lines;
+  return out;
 }
 
 /** Im Editor ausführen: der nächste Lauf wird zur neuen Baseline (z. B. nachdem eine Verbesserung bestätigt ist). */
@@ -3770,7 +3873,10 @@ function goldErzeugen() {
   var started = Date.now(), built = c.retriever.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
   file.cases.forEach(function (g) { used[g.from] = true; });
   var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
-  docs = docs.sort(function (a, b) { return storeHash_('gold' + a.id) - storeHash_('gold' + b.id) || (a.id < b.id ? -1 : 1); });
+  // Quer durch den Bestand: storeHash_ läge für benachbarte Ticketnummern nah beieinander, der Fingerabdruck streut.
+  var mix = {};
+  docs.forEach(function (d) { mix[d.id] = textHash_('gold:' + d.id); });
+  docs = docs.sort(function (a, b) { return mix[a.id] < mix[b.id] ? -1 : mix[a.id] > mix[b.id] ? 1 : (a.id < b.id ? -1 : 1); });
   for (var i = 0; i < docs.length && made < GOLD_PER_RUN_ && file.cases.length < GOLD_MAX_; i++) {
     if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
     var d = docs[i];

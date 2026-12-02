@@ -197,6 +197,7 @@ test('Jira mit vielen Tickets: erste Seite, dann die übrigen gleichzeitig (fetc
     reporter: { emailAddress: 'x@firma.de' }, updated: '2026-10-01T10:00:00.000+0000', created: '2026-10-01T10:00:00.000+0000', components: [], issuetype: { name: 'Story' } } }));
   let single = 0, parallel = 0;
   const fetch = (url, req, batch) => {
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: '[]' };
     if (batch) parallel++; else single++;
     const q = new URL(url).searchParams; const start = +q.get('startAt'); const max = +q.get('maxResults');
     return { code: 200, text: JSON.stringify({ startAt: start, maxResults: max, total: issues.length, issues: issues.slice(start, start + max) }) };
@@ -207,6 +208,48 @@ test('Jira mit vielen Tickets: erste Seite, dann die übrigen gleichzeitig (fetc
   assert.strictEqual(new Set(got.map((i) => i.key)).size, 1234);
   assert.strictEqual(single, 1, 'nur die erste Seite einzeln');
   assert.strictEqual(parallel, 2, 'die übrigen zwei Seiten gleichzeitig');
+});
+
+test('Jira: Stream aus dem Feld „Functionally responsible“, Epic aus „Epic Link“; Kennungen aus der Feldliste, gemerkt, Personen sind kein Stream', () => {
+  const mk = (key, extra) => ({ key, fields: Object.assign({ summary: 's', description: '', status: { name: 'NEW' }, reporter: { emailAddress: 'x@firma.de' },
+    updated: '2026-10-01T10:00:00.000+0000', created: '2026-10-01T10:00:00.000+0000', components: [], issuetype: { name: 'Story' } }, extra) });
+  const issues = [
+    mk('A-1', { customfield_28000: { value: 'Team Filiale' }, customfield_10000: 'A-900', components: [{ name: 'Anderes' }] }),
+    mk('A-2', { customfield_28000: null, components: [{ name: 'Logistik' }] }),
+    mk('A-3', { customfield_28000: [{ value: ' Team  Reporting ' }] }),
+    mk('A-4', { customfield_28000: { displayName: 'Erika Musterfrau', key: 'emuster' } }),
+    mk('A-5', {}),
+  ];
+  const world = (props, fieldCode) => {
+    const log = [];
+    const fetch = (url) => {
+      log.push(decodeURIComponent(url));
+      if (/\/rest\/api\/2\/field$/.test(url)) {
+        return fieldCode ? { code: fieldCode, text: '{}' } : { code: 200, text: JSON.stringify([{ id: 'customfield_10000', name: 'Epic Link' }, { id: 'customfield_24301', name: 'Parent Epic Link' },
+          { id: 'customfield_28000', name: 'Functionally responsible' }, { id: 'customfield_5', name: 'Team' }]) };
+      }
+      return { code: 200, text: JSON.stringify({ total: issues.length, issues }) };
+    };
+    const rt = createRuntime({ scriptProperties: Object.assign({ DATA_SOURCE: 'live', JIRA_URL: 'https://jira.firma', JIRA_PAT: 'p' }, props || {}), fetch });
+    return { rt, log, read: () => new rt.JiraRestReader(rt.loadSettings()).searchIssues() };
+  };
+  const w = world();
+  const got = w.read();
+  assert.deepStrictEqual([...got.map((i) => i.stream)], ['Team Filiale', 'logistik', 'Team Reporting', null, null]);
+  assert.strictEqual(got[0].epic, 'A-900');
+  assert.ok(/fields=[^&]*customfield_10000,customfield_28000/.test(w.log[1]) && !/customfield_24301|customfield_10008/.test(w.log[1]), w.log[1]);
+  w.read();
+  assert.strictEqual(w.log.filter((u) => /\/field$/.test(u)).length, 1, 'Feldliste nur einmal gelesen (gemerkt)');
+  assert.strictEqual(w.rt.streamName_('Team UX/UI'), 'Team UX/UI');
+  // Anderes Feld per Name oder Kennung
+  const byName = world({ JIRA_STREAM_FIELD: 'team' });
+  byName.read();
+  assert.ok(/customfield_5/.test(byName.log[1]));
+  const byId = world({ JIRA_STREAM_FIELD: 'customfield_777' }, 500);
+  assert.deepStrictEqual([...byId.read().map((i) => i.stream)], ['anderes', 'logistik', null, null, null]);
+  assert.ok(/customfield_10008,customfield_777/.test(byId.log[1]), 'Feldliste nicht lesbar: Vorgabe für das Epic, Kennung wie eingestellt');
+  byId.read();
+  assert.strictEqual(byId.log.filter((u) => /\/field$/.test(u)).length, 1, 'auch der Fehlschlag wird kurz gemerkt');
 });
 
 test('Kein JSON: Seitentitel und Weiterleitungsziel werden genannt (z. B. SSO statt PAT)', () => {
@@ -737,6 +780,7 @@ test('Was ist wirklich neu? Gemini zerlegt und prüft in einem Aufruf; erfundene
     if (/:generateContent$/.test(url) && /einzelnen fachlichen Punkte/.test(req.payload)) {
       const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
       asked.push(prompt);
+      assert.strictEqual(JSON.parse(req.payload).generationConfig.thinkingConfig.thinkingBudget, 0, 'Punkte ohne Nachdenken (Wartezeit)');
       const n = (prompt.match(/\[(\d+)\] Bestellvorschlag an Feiertagen anpassen/) || [])[1];
       const text = JSON.stringify({ points: [
         { text: 'Feiertage je Land im Bestellvorschlag', status: 'vorhanden', source: Number(n), quote: 'Steht so nirgends im Abschnitt.' },
@@ -1059,18 +1103,48 @@ test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-ba
   KEYS.forEach((k) => assert.ok(run.metrics[k] >= base.metrics[k] - 1e-9, k + ': ' + run.metrics[k] + ' < Baseline ' + base.metrics[k]));
 });
 
-test('Diagnose der Bewertung: Rang des erwarteten Tickets je Suchweg, ohne Sprachmodell und ohne Schreiben', () => {
+test('Diagnose der Bewertung: Wünsche und Duplikate, Rang je Suchweg, Vergleich der Gewichte, ohne Sprachmodell und ohne Schreiben', () => {
   const { evalWorld } = require('./eval');
   const w = evalWorld();
   const files = JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes]));
   w.log.length = 0;
   const res = w.rt.bewertenDiagnose();
-  assert.strictEqual(res.cases, 14);
-  assert.ok(res.agg.pool >= res.agg.fused10 && res.agg.lex50 >= res.agg.lex10 && res.agg.vec50 >= res.agg.vec10, JSON.stringify(res.agg));
-  assert.ok(res.agg.fused10 >= 8, 'die meisten Duplikate des Prüfdatensatzes stehen vorn: ' + JSON.stringify(res.agg));
-  assert.ok(/ADF-101 → ADF-102: Stichwörter Rang \d+, Bedeutung Rang \d+/.test(res.lines.join('\n')), res.lines.join('\n'));
+  const text = res.lines.join('\n');
+  const wish = res.groups[0], dup = res.groups[1];
+  assert.strictEqual(wish.name, 'Wünsche');
+  assert.strictEqual(wish.cases, 14);
+  assert.strictEqual(dup.cases, 14);
+  [wish, dup].forEach((g) => {
+    assert.strictEqual(g.agg.top10.length, 5);
+    g.agg.top10.forEach((n, i) => assert.ok(n <= g.agg.pool[i] && g.agg.pool[i] <= g.cases, JSON.stringify(g.agg)));
+    assert.ok(g.agg.now10 <= g.agg.now, JSON.stringify(g.agg));
+  });
+  assert.ok(dup.agg.now10 >= 8, 'die meisten Duplikate des Prüfdatensatzes stehen vorn: ' + JSON.stringify(dup.agg));
+  assert.strictEqual(dup.agg.pool[3], dup.agg.now, 'die Variante 1 zu 2 ist die, mit der die Suche rechnet');
+  assert.ok(/ADF-101 → ADF-102: Stichwörter Rang \d+, Bedeutung Rang \d+/.test(text), text);
+  assert.ok(/Zum Vergleich, erste 10 \/ Kandidaten: nur Stichwörter \d+ % \/ \d+ %, nur Bedeutung/.test(text), text);
   assert.strictEqual(w.log.length, 0, 'kein Abruf von Jira, Confluence oder Sprachmodell');
   assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
+  // Reine Rechnung: Rang nach Gewichten
+  const trace = { lex: { a: { rank: 1 }, b: { rank: 2 }, g: { rank: 70 } }, vec: { g: { rank: 1 }, a: { rank: 3 }, c: { rank: 2 } } };
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 0), 0, 'Rang 70 liegt außerhalb der Kandidaten dieses Suchwegs');
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 0, 1), 1);
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 1), 2, 'a steht auf beiden Wegen vorn');
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['x'], 1, 1), 0);
+});
+
+test('Suche führt je Ticket zusammen: ein langes Ticket belegt einen Platz, Bedeutung zählt doppelt, höchstens zwei Abschnitte je Ticket', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const found = w.rt.buildContainer().retriever.search('Feiertage im Bestellvorschlag je Land berücksichtigen', {});
+  const per = {};
+  found.rows.forEach((r) => { per[r.source + ':' + r.doc_id] = (per[r.source + ':' + r.doc_id] || 0) + 1; });
+  assert.ok(Object.keys(per).length <= w.rt.RAG_RERANK_ && Object.values(per).every((n) => n <= 2), JSON.stringify(per));
+  assert.ok(found.rows[0].lead && found.rows.filter((r) => r.lead).length === Object.keys(per).length, 'genau ein führender Abschnitt je Ticket');
+  for (let i = 1; i < found.rows.length; i++) assert.ok(found.rows[i - 1].rrf >= found.rows[i].rrf, 'nach Punktzahl des Tickets geordnet');
+  assert.strictEqual(w.rt.ragFuse_(1, 0, 1, 2), 1 / 61);
+  assert.strictEqual(w.rt.ragFuse_(0, 1, 1, 2), 2 / 61);
+  assert.ok(w.rt.ragFuse_(5, 5, 1, 2) > w.rt.ragFuse_(0, 1, 1, 2), 'auf beiden Wegen gefunden schlägt nur einen Weg');
 });
 
 test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speichern, Seite „Daten“ zeigt ihn, keine Portal-Anfrage', () => {

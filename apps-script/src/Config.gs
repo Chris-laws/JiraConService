@@ -132,6 +132,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
   STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
+  JIRA_STREAM_FIELD: '',               // Jira-Feld, in dem der Stream steht (Name oder customfield_…); leer = „Functionally responsible“, sonst die Komponente
   SYNC_MINUTES: '',                    // Takt des Abgleichs: leer = 15; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = aus
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
@@ -233,6 +234,7 @@ function loadSettings(props) {
     jiraUrl: baseUrl_(prop_(props, 'JIRA_URL')),
     jiraPat: prop_(props, 'JIRA_PAT'),
     jiraJql: prop_(props, 'JIRA_JQL') || 'project = ADF ORDER BY updated DESC',
+    jiraStreamField: prop_(props, 'JIRA_STREAM_FIELD') || 'Functionally responsible',
     jiraBoardIds: streamBoards,
     jiraAdfcrBoardId: boardId_(props, 'JIRA_BOARD_ADFCR'),
     jiraAdfcrJql: prop_(props, 'JIRA_ADFCR_JQL') || 'project = ADFCR ORDER BY updated DESC',

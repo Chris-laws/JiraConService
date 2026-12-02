@@ -5,6 +5,8 @@
 
 // ---------- Reranker ----------
 
+var RERANK_GEMINI_ROWS_ = 30;    // so viele Abschnitte bewertet Gemini in einem Aufruf
+
 var RERANK_PROMPT_ = 'Bewerte, wie gut jeder Abschnitt inhaltlich zur Anfrage passt (0 = gar nicht, 100 = dasselbe Anliegen).\n' +
   'Antworte nur mit JSON: {"scores": {"1": 80, "2": 10}}.\nAnfrage:\n"""{question}"""\nAbschnitte:\n{text}';
 
@@ -42,7 +44,7 @@ function rerank_(c, query, rows) {
   }
   if (!c.llm.available) return out;
   try {
-    var top = rows.slice(0, 20);
+    var top = rows.filter(function (r) { return r.lead !== false; }).slice(0, RERANK_GEMINI_ROWS_); // je Ticket/Seite der führende Abschnitt
     var list = top.map(function (r, n) { return '[' + (n + 1) + '] ' + r.title + (r.heading ? ' › ' + r.heading : '') + ': ' + r.text.replace(/\s+/g, ' ').slice(0, 400); }).join('\n');
     var prompt = RERANK_PROMPT_.replace('{question}', redact(query).slice(0, 2000)).replace('{text}', redact(list));
     var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
