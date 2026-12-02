@@ -87,7 +87,8 @@ var SUFFIXES_ = ['ungen', 'ung', 'en', 'er', 'es', 'e', 'n', 's'];
 function normalizeText(text) {
   text = String(text).toLowerCase().replace(/ß/g, 'ss');
   text = text.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue');
-  return text.normalize('NFKD').replace(/[^\x00-\x7f]/g, '');
+  // Fast alle Texte sind nach den Umlauten reines ASCII: dann ist nichts mehr zu tun (spart die teure Zerlegung).
+  return /[^\x00-\x7f]/.test(text) ? text.normalize('NFKD').replace(/[^\x00-\x7f]/g, '') : text;
 }
 
 var STOP_SET_ = null;
@@ -108,10 +109,21 @@ function stem_(word) {
 }
 
 /** Wortstämme eines Textes ohne Füllwörter (für Offline-Embedder, Schlüsselwort-Abgleich, Antwortauswahl). */
+var TOKEN_MEMO_ = {}, TOKEN_MEMO_N_ = 0;
 function tokens(text) {
   var stop = stopSet_();
-  var words = normalizeText(text).match(/[a-z0-9]+/g) || [];
-  return words.filter(function (w) { return !stop[w] && w.length > 1; }).map(stem_);
+  var words = normalizeText(text).match(/[a-z0-9]+/g) || [], out = [];
+  // Wörter wiederholen sich über tausende Abschnitte: jeden Wortstamm nur einmal ausrechnen ('' = Füllwort oder zu kurz).
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i], t = TOKEN_MEMO_[w];
+    if (t === undefined || typeof t !== 'string') {
+      t = !stop[w] && w.length > 1 ? stem_(w) : '';
+      if (TOKEN_MEMO_N_ > 300000) { TOKEN_MEMO_ = {}; TOKEN_MEMO_N_ = 0; }
+      TOKEN_MEMO_[w] = t; TOKEN_MEMO_N_ += 1;
+    }
+    if (t) out.push(t);
+  }
+  return out;
 }
 
 function tokenSet(text) {
@@ -203,5 +215,5 @@ function upper(s) { return String(s || '').toUpperCase(); }
 
 // ---------- Messwerte je Aufruf (für ?perf=1 und das Ausführungsprotokoll) ----------
 
-var PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0 };
-function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0 }; }
+var PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 };
+function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 }; }

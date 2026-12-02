@@ -55,16 +55,20 @@ MemoryRetriever.prototype.build_ = function () {
 };
 
 MemoryRetriever.prototype.search = function (text, opts) {
-  var b = this.build_();
+  var tAll = Date.now(), b = this.build_(), tBuilt = Date.now();
   var sources = (opts && opts.sources) || RAG_SOURCES_;
   var skip = {};
   ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
   var pool = b.chunks.filter(function (ch) { return sources.indexOf(ch.doc.source) >= 0 && !skip[ch.doc.source + ':' + ch.doc.id]; });
   var qTerms = distinct_(tokens(text)).slice(0, 64);
+  var tq = Date.now();
   var q = pool.length ? this.c.embedder.embed([text])[0] : null;
+  var tEmbed = Date.now() - tq;
+  var qSet = Object.create(null);
+  qTerms.forEach(function (t) { qSet[t] = true; });
   var tfs = pool.map(function (ch) {
-    var tf = {};
-    ch.terms.forEach(function (t) { if (qTerms.indexOf(t) >= 0) tf[t] = (tf[t] || 0) + 1; });
+    var tf = {}, terms = ch.terms;
+    for (var i = 0; i < terms.length; i++) { var t = terms[i]; if (qSet[t]) tf[t] = (tf[t] || 0) + 1; }
     return tf;
   });
   var df = {};
@@ -90,7 +94,9 @@ MemoryRetriever.prototype.search = function (text, opts) {
       title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
   });
   rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name };
+  var timing = { chunks: b.chunks.length, build: tBuilt - tAll, embed: tEmbed, score: Date.now() - tBuilt - tEmbed };
+  Object.keys(b.timing || {}).forEach(function (k) { if (k !== 'build') timing[k] = b.timing[k]; });
+  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung). */
@@ -119,7 +125,8 @@ StoreRetriever.prototype.constructor = StoreRetriever;
 
 StoreRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var store = this.c.store, meta = store.meta(), docs = [], chunks = [];
+  var store = this.c.store, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
+  var tTerms = 0, tVec = 0;
   RAG_SOURCES_.forEach(function (src) {
     for (var n = 0; n < STORE_SHARDS_[src]; n++) {
       var sh = store.shard(src, n);
@@ -140,8 +147,10 @@ StoreRetriever.prototype.build_ = function () {
             texts.push(mark + text);
           }
           lastHeading = heading;
+          var t1 = Date.now(), terms = termsOf_(embedText), t2 = Date.now(), vec = row[3] ? unpackVector_(row[3]) : null;
+          tTerms += t2 - t1; tVec += Date.now() - t2;
           chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
-            embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
+            embed_text: embedText, terms: terms, vec: vec });
         });
         d.body = texts.join('\n\n');
         docs.push(d);
@@ -155,6 +164,7 @@ StoreRetriever.prototype.build_ = function () {
     chunks.forEach(function (ch, i) { ch.vec = vecs[i]; });
   }
   var total = chunks.reduce(function (a, ch) { return a + ch.terms.length; }, 0);
-  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1 };
+  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1,
+    timing: { drive: PERF_.driveMs - drive0, files: PERF_.driveFiles, mb: Math.round(PERF_.driveBytes / 1e5) / 10, terms: tTerms, vectors: tVec, build: Date.now() - t0 } };
   return this.built;
 };

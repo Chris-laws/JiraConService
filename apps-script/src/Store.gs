@@ -101,12 +101,17 @@ DriveStore.prototype.file_ = function (name) {
 DriveStore.prototype.read_ = function (name) {
   assertStoreFile_(name);
   if (!(name in this.data)) {
-    var f = this.file_(name), value = null;
+    var t0 = Date.now(), f = this.file_(name), value = null;
     if (f) {
-      try { value = JSON.parse(f.getBlob().getDataAsString('UTF-8')); } catch (e) {
+      try {
+        var raw = f.getBlob().getDataAsString('UTF-8');
+        PERF_.driveFiles += 1; PERF_.driveBytes += raw.length;
+        value = JSON.parse(raw);
+      } catch (e) {
         throw new SourceUnavailable('Speicherdatei ' + name + ' ist nicht lesbar. Im Editor abgleichVoll ausführen.');
       }
     }
+    PERF_.driveMs += Date.now() - t0;
     this.data[name] = value;
   }
   return this.data[name];

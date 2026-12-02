@@ -428,7 +428,8 @@ var SUFFIXES_ = ['ungen', 'ung', 'en', 'er', 'es', 'e', 'n', 's'];
 function normalizeText(text) {
   text = String(text).toLowerCase().replace(/ß/g, 'ss');
   text = text.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue');
-  return text.normalize('NFKD').replace(/[^\x00-\x7f]/g, '');
+  // Fast alle Texte sind nach den Umlauten reines ASCII: dann ist nichts mehr zu tun (spart die teure Zerlegung).
+  return /[^\x00-\x7f]/.test(text) ? text.normalize('NFKD').replace(/[^\x00-\x7f]/g, '') : text;
 }
 
 var STOP_SET_ = null;
@@ -449,10 +450,21 @@ function stem_(word) {
 }
 
 /** Wortstämme eines Textes ohne Füllwörter (für Offline-Embedder, Schlüsselwort-Abgleich, Antwortauswahl). */
+var TOKEN_MEMO_ = {}, TOKEN_MEMO_N_ = 0;
 function tokens(text) {
   var stop = stopSet_();
-  var words = normalizeText(text).match(/[a-z0-9]+/g) || [];
-  return words.filter(function (w) { return !stop[w] && w.length > 1; }).map(stem_);
+  var words = normalizeText(text).match(/[a-z0-9]+/g) || [], out = [];
+  // Wörter wiederholen sich über tausende Abschnitte: jeden Wortstamm nur einmal ausrechnen ('' = Füllwort oder zu kurz).
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i], t = TOKEN_MEMO_[w];
+    if (t === undefined || typeof t !== 'string') {
+      t = !stop[w] && w.length > 1 ? stem_(w) : '';
+      if (TOKEN_MEMO_N_ > 300000) { TOKEN_MEMO_ = {}; TOKEN_MEMO_N_ = 0; }
+      TOKEN_MEMO_[w] = t; TOKEN_MEMO_N_ += 1;
+    }
+    if (t) out.push(t);
+  }
+  return out;
 }
 
 function tokenSet(text) {
@@ -544,8 +556,8 @@ function upper(s) { return String(s || '').toUpperCase(); }
 
 // ---------- Messwerte je Aufruf (für ?perf=1 und das Ausführungsprotokoll) ----------
 
-var PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0 };
-function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0 }; }
+var PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 };
+function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 }; }
 
 // ======================================================= Adapters.gs
 
@@ -1676,8 +1688,35 @@ function packVector_(vec) {
   var bytes = vec.map(function (v) { return max ? Math.round(v / max * 127) : 0; });
   return Utilities.base64Encode(bytes);
 }
+var B64_ = null;
+/**
+ * Liest einen gepackten Vektor: Base64 direkt im Skript entschlüsseln (ein Aufruf von Utilities je Abschnitt wäre bei
+ * tausenden Abschnitten der langsamste Teil der Suche), als 8-Bit-Werte mit Vorzeichen lesen und normieren.
+ */
 function unpackVector_(text) {
-  return l2_(Utilities.base64Decode(text).map(function (b) { return b; }));
+  if (!B64_) {
+    B64_ = {};
+    var abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    for (var a = 0; a < abc.length; a++) B64_[abc.charCodeAt(a)] = a;
+    B64_[45] = 62; B64_[95] = 63; // websichere Schreibweise
+  }
+  var s = String(text), len = s.length;
+  while (len > 0 && s.charCodeAt(len - 1) === 61) len--;
+  var n = Math.floor(len * 3 / 4), out = new Array(n), buf = 0, bits = 0, k = 0, sum = 0;
+  for (var i = 0; i < len; i++) {
+    buf = ((buf << 6) | (B64_[s.charCodeAt(i)] || 0)) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      var b = (buf >> bits) & 0xff;
+      if (b > 127) b -= 256;
+      out[k++] = b;
+      sum += b * b;
+    }
+  }
+  var norm = Math.sqrt(sum) || 1;
+  for (var j = 0; j < n; j++) out[j] = out[j] / norm;
+  return out;
 }
 
 VertexEmbedder.prototype.embed = function (texts) {
@@ -1891,16 +1930,20 @@ MemoryRetriever.prototype.build_ = function () {
 };
 
 MemoryRetriever.prototype.search = function (text, opts) {
-  var b = this.build_();
+  var tAll = Date.now(), b = this.build_(), tBuilt = Date.now();
   var sources = (opts && opts.sources) || RAG_SOURCES_;
   var skip = {};
   ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
   var pool = b.chunks.filter(function (ch) { return sources.indexOf(ch.doc.source) >= 0 && !skip[ch.doc.source + ':' + ch.doc.id]; });
   var qTerms = distinct_(tokens(text)).slice(0, 64);
+  var tq = Date.now();
   var q = pool.length ? this.c.embedder.embed([text])[0] : null;
+  var tEmbed = Date.now() - tq;
+  var qSet = Object.create(null);
+  qTerms.forEach(function (t) { qSet[t] = true; });
   var tfs = pool.map(function (ch) {
-    var tf = {};
-    ch.terms.forEach(function (t) { if (qTerms.indexOf(t) >= 0) tf[t] = (tf[t] || 0) + 1; });
+    var tf = {}, terms = ch.terms;
+    for (var i = 0; i < terms.length; i++) { var t = terms[i]; if (qSet[t]) tf[t] = (tf[t] || 0) + 1; }
     return tf;
   });
   var df = {};
@@ -1926,7 +1969,9 @@ MemoryRetriever.prototype.search = function (text, opts) {
       title: d.title, url: d.url, status: d.status, stream: d.stream, epic: d.epic, space: d.space, updated: d.updated };
   });
   rows = sortBy(rows, function (r) { return [-r.rrf, r.chunk_id]; }).slice(0, RAG_RERANK_);
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name };
+  var timing = { chunks: b.chunks.length, build: tBuilt - tAll, embed: tEmbed, score: Date.now() - tBuilt - tEmbed };
+  Object.keys(b.timing || {}).forEach(function (k) { if (k !== 'build') timing[k] = b.timing[k]; });
+  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung). */
@@ -1955,7 +2000,8 @@ StoreRetriever.prototype.constructor = StoreRetriever;
 
 StoreRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var store = this.c.store, meta = store.meta(), docs = [], chunks = [];
+  var store = this.c.store, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
+  var tTerms = 0, tVec = 0;
   RAG_SOURCES_.forEach(function (src) {
     for (var n = 0; n < STORE_SHARDS_[src]; n++) {
       var sh = store.shard(src, n);
@@ -1976,8 +2022,10 @@ StoreRetriever.prototype.build_ = function () {
             texts.push(mark + text);
           }
           lastHeading = heading;
+          var t1 = Date.now(), terms = termsOf_(embedText), t2 = Date.now(), vec = row[3] ? unpackVector_(row[3]) : null;
+          tTerms += t2 - t1; tVec += Date.now() - t2;
           chunks.push({ chunk_id: src + ':' + id + '#' + row[0], doc: d, chunk_no: row[0], heading: heading, text: text,
-            embed_text: embedText, terms: termsOf_(embedText), vec: row[3] ? unpackVector_(row[3]) : null });
+            embed_text: embedText, terms: terms, vec: vec });
         });
         d.body = texts.join('\n\n');
         docs.push(d);
@@ -1991,7 +2039,8 @@ StoreRetriever.prototype.build_ = function () {
     chunks.forEach(function (ch, i) { ch.vec = vecs[i]; });
   }
   var total = chunks.reduce(function (a, ch) { return a + ch.terms.length; }, 0);
-  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1 };
+  this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1,
+    timing: { drive: PERF_.driveMs - drive0, files: PERF_.driveFiles, mb: Math.round(PERF_.driveBytes / 1e5) / 10, terms: tTerms, vectors: tVec, build: Date.now() - t0 } };
   return this.built;
 };
 
@@ -2224,7 +2273,10 @@ function ragAnalyse_(c, text, modus, opts) {
   var sources = (opts.sources || []).filter(function (x) { return RAG_SOURCES_.indexOf(x) >= 0; });
   if (!sources.length) sources = RAG_SOURCES_;
   var found = c.retriever.search(text, { sources: sources });
+  var tRank = Date.now();
   var rr = rerank_(c, text, found.rows);
+  var timing = found.timing || {};
+  timing.rerank = Date.now() - tRank;
   var th = thresholdsFor(found.vector ? found.embedder : 'default');
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
@@ -2256,6 +2308,8 @@ function ragAnalyse_(c, text, modus, opts) {
       markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points) };
   }
   out.search.ms = Date.now() - started;
+  timing.rest = Math.max(0, out.search.ms - (timing.build || 0) - (timing.embed || 0) - (timing.score || 0) - timing.rerank);
+  out.search.timing = timing;
   return out;
 }
 
@@ -2416,6 +2470,12 @@ function sucheTesten() {
   var r = ragAnalyse_(c, 'Bestellvorschlag soll Feiertage je Land berücksichtigen', 'pruefen', {});
   var lines = ['Suche: Stichwörter ' + (r.search.lexical ? 'ja' : 'nein') + ', Vektoren ' + (r.search.vector ? 'ja' : 'nein') +
     ', Reranker ' + r.search.reranker + (r.search.note ? ' (' + r.search.note + ')' : '') + ', ' + r.search.passages + ' Abschnitte, ' + r.search.ms + ' ms'];
+  var t = r.search.timing || {};
+  if (t.chunks !== undefined) {
+    lines.push('Zeiten in ms: Speicher laden ' + (t.drive || 0) + ' (' + (t.files || 0) + ' Dateien, ' + (t.mb || 0) + ' MB), Stichwörter vorbereiten ' + (t.terms || 0) +
+      ', Vektoren lesen ' + (t.vectors || 0) + ', Anfrage einbetten ' + (t.embed || 0) + ', vergleichen ' + (t.score || 0) + ', Reranker ' + (t.rerank || 0) +
+      ', Rest ' + (t.rest || 0) + '; ' + t.chunks + ' Abschnitte im Speicher');
+  }
   r.hits.forEach(function (h) { lines.push(h.level + ' ' + h.score + ' %  ' + h.id + '  ' + h.title); });
   c.notices.forEach(function (x) { lines.push('Hinweis: ' + x); });
   Logger.log(lines.join('\n'));
@@ -2814,12 +2874,17 @@ DriveStore.prototype.file_ = function (name) {
 DriveStore.prototype.read_ = function (name) {
   assertStoreFile_(name);
   if (!(name in this.data)) {
-    var f = this.file_(name), value = null;
+    var t0 = Date.now(), f = this.file_(name), value = null;
     if (f) {
-      try { value = JSON.parse(f.getBlob().getDataAsString('UTF-8')); } catch (e) {
+      try {
+        var raw = f.getBlob().getDataAsString('UTF-8');
+        PERF_.driveFiles += 1; PERF_.driveBytes += raw.length;
+        value = JSON.parse(raw);
+      } catch (e) {
         throw new SourceUnavailable('Speicherdatei ' + name + ' ist nicht lesbar. Im Editor abgleichVoll ausführen.');
       }
     }
+    PERF_.driveMs += Date.now() - t0;
     this.data[name] = value;
   }
   return this.data[name];

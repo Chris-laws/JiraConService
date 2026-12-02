@@ -33,8 +33,35 @@ function packVector_(vec) {
   var bytes = vec.map(function (v) { return max ? Math.round(v / max * 127) : 0; });
   return Utilities.base64Encode(bytes);
 }
+var B64_ = null;
+/**
+ * Liest einen gepackten Vektor: Base64 direkt im Skript entschlüsseln (ein Aufruf von Utilities je Abschnitt wäre bei
+ * tausenden Abschnitten der langsamste Teil der Suche), als 8-Bit-Werte mit Vorzeichen lesen und normieren.
+ */
 function unpackVector_(text) {
-  return l2_(Utilities.base64Decode(text).map(function (b) { return b; }));
+  if (!B64_) {
+    B64_ = {};
+    var abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    for (var a = 0; a < abc.length; a++) B64_[abc.charCodeAt(a)] = a;
+    B64_[45] = 62; B64_[95] = 63; // websichere Schreibweise
+  }
+  var s = String(text), len = s.length;
+  while (len > 0 && s.charCodeAt(len - 1) === 61) len--;
+  var n = Math.floor(len * 3 / 4), out = new Array(n), buf = 0, bits = 0, k = 0, sum = 0;
+  for (var i = 0; i < len; i++) {
+    buf = ((buf << 6) | (B64_[s.charCodeAt(i)] || 0)) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      var b = (buf >> bits) & 0xff;
+      if (b > 127) b -= 256;
+      out[k++] = b;
+      sum += b * b;
+    }
+  }
+  var norm = Math.sqrt(sum) || 1;
+  for (var j = 0; j < n; j++) out[j] = out[j] / norm;
+  return out;
 }
 
 VertexEmbedder.prototype.embed = function (texts) {

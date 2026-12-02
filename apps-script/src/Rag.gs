@@ -146,7 +146,10 @@ function ragAnalyse_(c, text, modus, opts) {
   var sources = (opts.sources || []).filter(function (x) { return RAG_SOURCES_.indexOf(x) >= 0; });
   if (!sources.length) sources = RAG_SOURCES_;
   var found = c.retriever.search(text, { sources: sources });
+  var tRank = Date.now();
   var rr = rerank_(c, text, found.rows);
+  var timing = found.timing || {};
+  timing.rerank = Date.now() - tRank;
   var th = thresholdsFor(found.vector ? found.embedder : 'default');
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
@@ -178,6 +181,8 @@ function ragAnalyse_(c, text, modus, opts) {
       markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points) };
   }
   out.search.ms = Date.now() - started;
+  timing.rest = Math.max(0, out.search.ms - (timing.build || 0) - (timing.embed || 0) - (timing.score || 0) - timing.rerank);
+  out.search.timing = timing;
   return out;
 }
 
@@ -338,6 +343,12 @@ function sucheTesten() {
   var r = ragAnalyse_(c, 'Bestellvorschlag soll Feiertage je Land berücksichtigen', 'pruefen', {});
   var lines = ['Suche: Stichwörter ' + (r.search.lexical ? 'ja' : 'nein') + ', Vektoren ' + (r.search.vector ? 'ja' : 'nein') +
     ', Reranker ' + r.search.reranker + (r.search.note ? ' (' + r.search.note + ')' : '') + ', ' + r.search.passages + ' Abschnitte, ' + r.search.ms + ' ms'];
+  var t = r.search.timing || {};
+  if (t.chunks !== undefined) {
+    lines.push('Zeiten in ms: Speicher laden ' + (t.drive || 0) + ' (' + (t.files || 0) + ' Dateien, ' + (t.mb || 0) + ' MB), Stichwörter vorbereiten ' + (t.terms || 0) +
+      ', Vektoren lesen ' + (t.vectors || 0) + ', Anfrage einbetten ' + (t.embed || 0) + ', vergleichen ' + (t.score || 0) + ', Reranker ' + (t.rerank || 0) +
+      ', Rest ' + (t.rest || 0) + '; ' + t.chunks + ' Abschnitte im Speicher');
+  }
   r.hits.forEach(function (h) { lines.push(h.level + ' ' + h.score + ' %  ' + h.id + '  ' + h.title); });
   c.notices.forEach(function (x) { lines.push('Hinweis: ' + x); });
   Logger.log(lines.join('\n'));
