@@ -1214,6 +1214,41 @@ test('Größe messen: zählt Jira und Confluence, rechnet hoch, liest nur und sc
   assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
 });
 
+test('Stream-Felder messen: findet Epic Link und Functionally Responsible, zählt Füllgrad und Werte, nur GET, keine Personen im Protokoll', () => {
+  const issues = [];
+  for (let i = 1; i <= 620; i++) {
+    issues.push({ key: 'ABC-' + i, fields: {
+      components: i % 100 === 0 ? [{ name: 'Disposition' }] : [], labels: i % 2 ? ['pilot'] : [],
+      customfield_11111: i % 10 === 0 ? null : (i % 3 ? 'ABC-9001' : 'ABC-9002'),
+      customfield_22222: i % 4 === 0 ? null : (i % 5 === 0 ? { displayName: 'Erika Musterfrau', key: 'emuster', emailAddress: 'erika@example.test' } : { value: i % 2 ? 'Team Logistik' : 'Team Stammdaten' }) } });
+  }
+  const w = storeWorld({ fetch: (url, req) => {
+    w.log.push({ url, req });
+    if (/\/rest\/api\/2\/field$/.test(url)) return { code: 200, text: JSON.stringify([{ id: 'summary', name: 'Summary' }, { id: 'customfield_11111', name: 'Epic Link' }, { id: 'customfield_22222', name: 'Functionally Responsible' }, { id: 'customfield_3', name: 'Sprint' }]) };
+    if (/key%20in|key\+in|key in/.test(decodeURIComponent(url))) return { code: 200, text: JSON.stringify({ total: 2, issues: [{ key: 'ABC-9001', fields: { summary: 'Bestellvorschlag' } }, { key: 'ABC-9002', fields: { summary: 'Leergut' } }] }) };
+    if (url.indexOf('/rest/api/2/search') >= 0) {
+      const start = +((/startAt=(\d+)/.exec(url) || [])[1] || 0);
+      assert.ok(/customfield_11111/.test(decodeURIComponent(url)) && /customfield_22222/.test(decodeURIComponent(url)) && !/customfield_3\b/.test(decodeURIComponent(url)), url);
+      return { code: 200, text: JSON.stringify({ total: issues.length, issues: issues.slice(start, start + 500) }) };
+    }
+    return { code: 404, text: '{}' };
+  } });
+  const res = w.rt.streamFelderMessen();
+  const text = res.lines.join('\n');
+  assert.strictEqual(res.seen, 620);
+  const by = {}; res.fields.forEach((f) => { by[f.name] = f; });
+  assert.strictEqual(by['Komponente'].filled, 6);
+  assert.strictEqual(by['Epic Link'].filled, 558);
+  assert.strictEqual(by['Functionally Responsible'].filled, 465);
+  assert.strictEqual(by['Functionally Responsible'].people, 1);
+  assert.ok(/Epic Link \(customfield_11111\): gefüllt bei 558 von 620 Tickets \(90 %\)/.test(text), text);
+  assert.ok(/ABC-9001 „Bestellvorschlag“ \d+/.test(text) && /Team Logistik \d+/.test(text), text);
+  assert.ok(!/Erika|emuster|example\.test/.test(text + w.rt.__logs.join('\n')), 'keine Person im Protokoll');
+  assert.ok(w.log.every((l) => String(l.req.method).toLowerCase() === 'get'), 'nur GET');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(!/pat-j|geheim/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
 test('Portal testen: erkennt fehlendes /rest/api und nennt die richtige Adresse', () => {
   const w = storeWorld({ scriptProperties: Object.assign({}, STORE, { CONFLUENCE_API_BASE: PORTAL.replace(/\/rest\/api$/, '') }) });
   const res = w.rt.portalTesten();

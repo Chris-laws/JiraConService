@@ -2795,6 +2795,70 @@ function groesseMessen() {
   return out;
 }
 
+// ---------- Woran erkennt man den Stream? ----------
+
+var STREAM_FELD_NAMEN_ = /epic link|functionally responsible/i;
+
+/** Ein Feldwert als kurzer Text. Personen werden nicht beim Namen genannt (das Protokoll wird weitergegeben). */
+function streamFeldWert_(v) {
+  if (v === null || v === undefined || v === '') return [];
+  if (Array.isArray(v)) return v.reduce(function (a, x) { return a.concat(streamFeldWert_(x)); }, []);
+  if (typeof v !== 'object') return [String(v)];
+  if (v.emailAddress !== undefined || v.accountId !== undefined || (v.displayName !== undefined && v.key !== undefined)) return ['\u0000person:' + (v.key || v.name || v.displayName)];
+  return [String(v.value || v.name || v.key || v.id || '?')];
+}
+
+/**
+ * Im Editor ausführen: zeigt, in welchem Jira-Feld der Stream eines Tickets steht. Zählt für Komponente, Labels, Epic
+ * Link und „Functionally Responsible“, wie viele Tickets das Feld gefüllt haben und welche Werte am häufigsten sind.
+ * Liest nur (GET), schreibt nichts, nennt keine Personen.
+ */
+function streamFelderMessen() {
+  var s = loadSettings(), base = requireUrl_(s.jiraUrl, 'JIRA_URL'), auth = { headers: bearer_(s.jiraPat) }, lines = [], out = { fields: [] };
+  var all = requestJson('GET', base + '/rest/api/2/field', auth);
+  var cands = [{ id: 'components', name: 'Komponente' }, { id: 'labels', name: 'Labels' }];
+  (Array.isArray(all) ? all : []).forEach(function (f) { if (f && f.id && STREAM_FELD_NAMEN_.test(String(f.name))) cands.push({ id: String(f.id), name: String(f.name) }); });
+  if (cands.length === 2) lines.push('Hinweis: Jira kennt kein Feld mit „Epic Link“ oder „Functionally Responsible“ im Namen.');
+  var stats = cands.map(function (c) { return { id: c.id, name: c.name, filled: 0, values: {}, people: {} }; });
+  var total = 0, seen = 0, params = { jql: s.jiraJql, maxResults: 500, fields: cands.map(function (c) { return c.id; }).join(',') };
+  for (var start = 0; start < 5000; start += 500) {
+    params.startAt = start;
+    var data = requestJson('GET', base + '/rest/api/2/search', { headers: auth.headers, params: params });
+    var rows = (data && data.issues) || [];
+    total = parseInt(data && data.total, 10) || 0;
+    rows.forEach(function (r) {
+      seen += 1;
+      stats.forEach(function (st) {
+        var vals = streamFeldWert_((r.fields || {})[st.id]);
+        if (!vals.length) return;
+        st.filled += 1;
+        vals.forEach(function (v) { if (v.charAt(0) === '\u0000') st.people[v] = (st.people[v] || 0) + 1; else st.values[v] = (st.values[v] || 0) + 1; });
+      });
+    });
+    if (!rows.length || seen >= total) break;
+  }
+  // Epics beim Namen nennen: der Schlüssel allein sagt nichts über den Stream.
+  var epicNames = {};
+  stats.forEach(function (st) {
+    if (!/epic link/i.test(st.name)) return;
+    var keys = sortBy(Object.keys(st.values), function (k) { return [-st.values[k], k]; }).slice(0, 25).filter(function (k) { return /^[A-Z][A-Z0-9_]*-\d+$/.test(k); });
+    if (!keys.length) return;
+    var d = requestJson('GET', base + '/rest/api/2/search', { headers: auth.headers, params: { jql: 'key in (' + keys.join(',') + ')', maxResults: 50, fields: 'summary' } });
+    ((d && d.issues) || []).forEach(function (r) { epicNames[r.key] = String((r.fields || {}).summary || ''); });
+  });
+  lines.unshift('Stream-Felder: ' + seen + ' von ' + total + ' Tickets gelesen (' + s.jiraJql + ').');
+  stats.forEach(function (st) {
+    var keys = sortBy(Object.keys(st.values), function (k) { return [-st.values[k], k]; }), people = Object.keys(st.people).length;
+    var top = keys.slice(0, 25).map(function (k) { return (epicNames[k] ? k + ' „' + epicNames[k].slice(0, 60) + '“' : k.slice(0, 60)) + ' ' + st.values[k]; });
+    out.fields.push({ id: st.id, name: st.name, filled: st.filled, distinct: keys.length + people, people: people });
+    lines.push(st.name + ' (' + st.id + '): gefüllt bei ' + st.filled + ' von ' + seen + ' Tickets (' + (seen ? Math.round(100 * st.filled / seen) : 0) + ' %), ' +
+      (keys.length + people) + ' verschiedene Werte' + (people ? ', davon ' + people + ' Personen (nicht genannt)' : '') + (top.length ? '\n  ' + top.join('\n  ') : ''));
+  });
+  Logger.log(lines.join('\n'));
+  out.lines = lines; out.seen = seen; out.total = total;
+  return out;
+}
+
 // ======================================================= Store.gs
 
 /**
