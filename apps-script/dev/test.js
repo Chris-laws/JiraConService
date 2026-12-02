@@ -1055,7 +1055,7 @@ test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-ba
   const { run } = runEval();
   const base = readBaseline();
   assert.ok(base, 'dev/eval-baseline.json fehlt');
-  assert.ok(run.dup_cases >= 10 && run.stream_cases >= 20, JSON.stringify(run));
+  assert.ok(run.wish_cases >= 10 && run.dup_cases >= 10 && run.stream_cases >= 20, JSON.stringify(run));
   KEYS.forEach((k) => assert.ok(run.metrics[k] >= base.metrics[k] - 1e-9, k + ': ' + run.metrics[k] + ' < Baseline ' + base.metrics[k]));
 });
 
@@ -1091,6 +1091,80 @@ test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speiche
   assert.ok(/Recall@5: \d/.test(w.rt.__logs.join('\n')));
   const nb = w.rt.bewertenNeueBaseline();
   assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
+});
+
+test('Prüffälle erzeugen: Gemini schreibt Wünsche zu einer festen Stichprobe, nur die eigene Datei wird geschrieben, Jira und Confluence bleiben unberührt', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld({ noWishes: true });
+  w.rt.GOLD_MIN_CHARS_ = 60;
+  const inner = w.rt.buildContainer, prompts = [];
+  let n = 0;
+  w.rt.redact = (t) => '[geschwärzt] ' + t;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    c.llm = { available: true, generate: (prompt, json, opts) => {
+      prompts.push({ prompt, json, opts });
+      n += 1;
+      const key = /ADF-\d+/.exec(prompt);
+      if (n === 2) return 'kein JSON';
+      if (n === 3) return JSON.stringify({ wunsch: 'Bitte so umsetzen wie in ' + (key ? key[0] : 'ADF-1') + ' beschrieben, das wäre für uns im Land sehr hilfreich.' });
+      if (n === 4) return JSON.stringify({ wunsch: 'zu kurz' });
+      return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung,   die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+    } };
+    return c;
+  };
+  const before = w.drive['eval-ordner-0001'].map((f) => f.name);
+  w.log.length = 0;
+  const a = w.rt.goldErzeugen();
+  assert.ok(a.made >= 10 && a.made === a.total, JSON.stringify(a));
+  assert.ok(a.failed >= 2, 'kaputte, zu kurze und verräterische Antworten zählen nicht: ' + JSON.stringify(a));
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  assert.ok(prompts.every((p) => p.json === true && p.opts && p.opts.fast && /\[geschwärzt\]/.test(p.prompt)), 'JSON, ohne Nachdenken, geschwärzter Text');
+  const names = w.drive['eval-ordner-0001'].map((f) => f.name);
+  assert.deepStrictEqual(names.filter((x) => before.indexOf(x) < 0), ['reqalign-gold.json']);
+  const file = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text);
+  assert.strictEqual(file.cases.length, a.total);
+  assert.ok(file.cases.every((g) => /^W-ADF-\d+$/.test(g.id) && g.id === 'W-' + g.from && g.query.indexOf(g.from) < 0 && !/\s{2}/.test(g.query) && g.made === 'gemini'));
+  assert.strictEqual(new Set(file.cases.map((g) => g.from)).size, file.cases.length, 'jedes Ticket höchstens einmal');
+  assert.ok(/Prüffälle: \d+ neu, \d+ insgesamt in reqalign-gold\.json/.test(w.rt.__logs.join('\n')));
+  // Zweiter Lauf: ergänzt nur Tickets, die noch keinen Prüffall haben.
+  const b = w.rt.goldErzeugen();
+  assert.strictEqual(b.total, a.total + b.made);
+  const again = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text);
+  assert.strictEqual(new Set(again.cases.map((g) => g.from)).size, again.cases.length);
+  // Ohne Gemini: klare Meldung, nichts geschrieben.
+  w.rt.buildContainer = inner;
+  assert.throws(() => w.rt.goldErzeugen(), /Gemini/);
+});
+
+test('Bewertung mit Wünschen: das Ticket selbst wird gesucht, der Stream kommt aus den anderen Treffern, eigene Kennzahlen', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld({ noWishes: true });
+  const c0 = w.rt.buildContainer();
+  const doc = c0.retriever.build_().docs.find((d) => d.id === 'ADF-107');
+  c0.store.write_('reqalign-gold.json', { v: 1, cases: [
+    { id: 'W-ADF-107', from: 'ADF-107', query: doc.title + '\n' + doc.body },
+    { id: 'W-weg', from: 'ADF-999', query: 'Dieses Ticket gibt es nicht mehr im Speicher.' },
+    { id: 'W-leer', from: 'ADF-108', query: '' },
+  ] });
+  c0.store.save();
+  const inner = w.rt.neighbourVote_, votes = [];
+  w.rt.neighbourVote_ = (hits, field) => { votes.push(hits.map((h) => h.id)); return inner(hits, field); };
+  const run = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false });
+  assert.strictEqual(run.wish_cases, 1, 'Fälle ohne Ticket im Speicher oder ohne Text entfallen');
+  assert.strictEqual(run.metrics.wish1, 1);
+  assert.strictEqual(run.metrics.wish_mrr, 1);
+  assert.deepStrictEqual([...run.wish_misses], []);
+  assert.ok(run.metrics.wish_stream1 !== null, 'Stream des Wunsches kommt aus dem Ticket im Speicher');
+  assert.ok(votes[0].indexOf('ADF-107') < 0, 'das Ticket selbst stimmt beim Stream nicht mit');
+  assert.ok(run.dup_cases >= 10, 'die übrigen Fälle laufen weiter mit');
+  const text = w.rt.evalText_(run, { runs: [run] });
+  assert.ok(/1 Wünsche/.test(text) && /Wunsch@1: 1\.000/.test(text) && !/goldErzeugen/.test(text), text);
+  // Ohne Prüffälle: Hinweis auf goldErzeugen, alte Kennzahlen unverändert.
+  const plain = evalWorld({ noWishes: true });
+  const r2 = plain.rt.evalRun_(plain.rt.buildContainer(), { max: 1000, save: false });
+  assert.strictEqual(r2.metrics.wish1, null);
+  assert.ok(/goldErzeugen/.test(plain.rt.evalText_(r2, { runs: [r2] })));
 });
 
 test('Abgleich hält Duplikat-Links, Seitenpfad, Labels und genannte Tickets fest; Datenanalyse zeigt den Confluence-Aufbau', () => {

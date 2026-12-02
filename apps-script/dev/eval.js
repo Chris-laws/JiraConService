@@ -1,5 +1,5 @@
 // Bewertungs-Pipeline im Repo: spielt den Prüfdatensatz (dev/eval-data.js) durch den echten Abgleich und die echte
-// Suche (src/*.gs, ohne Netz, Offline-Embedder) und misst Recall, MRR, nDCG und Stream-Treffer wie Eval.gs.
+// Suche (src/*.gs, ohne Netz, Offline-Embedder) und misst Wunsch-Treffer, Recall, MRR, nDCG und Stream-Treffer wie Eval.gs.
 //
 //   node apps-script/dev/eval.js              Kennzahlen zeigen und mit dev/eval-baseline.json vergleichen
 //   node apps-script/dev/eval.js --baseline   Baseline anheben (nur Werte, die besser geworden sind)
@@ -9,11 +9,11 @@
 const fs = require('fs');
 const path = require('path');
 const { createRuntime } = require('./runtime');
-const { tickets, pages } = require('./eval-data');
+const { tickets, pages, wishes } = require('./eval-data');
 
 const BASELINE = path.join(__dirname, 'eval-baseline.json');
 const PORTAL = 'https://api.example.test/confluence/v1';
-const KEYS = ['recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+const KEYS = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
 
 function issue(t) {
   return { key: t.key, fields: {
@@ -52,6 +52,11 @@ function evalWorld(extra) {
   }, (extra && extra.scriptProperties) || {});
   const rt = createRuntime({ scriptProperties: props, fetch, email: 'a@example.test', drive });
   rt.abgleichEinrichten();
+  if (!(extra && extra.noWishes)) {
+    const store = rt.buildContainer().store;
+    store.write_('reqalign-gold.json', { v: 1, cases: wishes });
+    store.save();
+  }
   return { rt, log, drive };
 }
 
@@ -69,10 +74,10 @@ function readBaseline() {
 if (require.main === module) {
   const { run } = runEval();
   const base = readBaseline();
-  console.log('Fälle: ' + run.cases + ' (' + run.dup_cases + ' Duplikat, ' + run.stream_cases + ' Stream), Embedder ' + run.config.embedder + ', Reranker ' + run.config.reranker);
+  console.log('Fälle: ' + run.cases + ' (' + run.wish_cases + ' Wunsch, ' + run.dup_cases + ' Duplikat, ' + run.stream_cases + ' Stream), Embedder ' + run.config.embedder + ', Reranker ' + run.config.reranker);
   KEYS.forEach((k) => {
     const v = run.metrics[k], b = base && base.metrics[k];
-    console.log(k.padEnd(9) + ' ' + v.toFixed(3) + (b !== undefined && b !== null ? '   Baseline ' + b.toFixed(3) + '   ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) : ''));
+    console.log(k.padEnd(13) + ' ' + v.toFixed(3) + (b !== undefined && b !== null ? '   Baseline ' + b.toFixed(3) + '   ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) : ''));
   });
   if (process.argv.includes('--baseline')) {
     const next = { note: 'Untergrenzen für dev/test.js. Nur mit node apps-script/dev/eval.js --baseline anheben, nie von Hand senken.', metrics: {} };

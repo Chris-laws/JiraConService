@@ -54,4 +54,23 @@ const pages = [
     html: '<p>Stores receive an advance notice with pallet count and arrival time before the truck arrives (ADF-201).</p>' },
 ];
 
-module.exports = { tickets, pages };
+// Wünsche in anderen Worten (wie sie goldErzeugen im echten Bestand von Gemini schreiben lässt). Erwartet wird das Ticket in „from“.
+const W = (from, query) => ({ id: 'W-' + from, from, query, stream: null, made: 'hand' });
+const wishes = [
+  W('ADF-101', 'Rund um gesetzliche freie Tage steht bei uns zu wenig im Regal. Die automatische Mengenplanung sollte wissen, an welchen Tagen nicht geliefert wird.'),
+  W('ADF-103', 'Jeder Markt sollte selbst festlegen können, wie viel von einem Produkt mindestens vorrätig sein muss, und das System soll danach nachbestellen.'),
+  W('ADF-107', 'An heißen Tagen geht uns das Mineralwasser aus. Kann die Vorhersage der Verkäufe die Temperaturaussichten einbeziehen?'),
+  W('ADF-108', 'Wir werfen zu viel Obst und Gemüse weg. Die Nachbestellung sollte aus dem Verderb der vergangenen Wochen lernen.'),
+  W('ADF-201', 'Unsere Kollegen im Markt wüssten gern vorher, wann der Lastwagen eintrifft und wie viele Paletten er bringt.'),
+  W('ADF-205', 'Ist eine Strecke nicht befahrbar, soll die Route automatisch umgeplant werden, damit trotzdem jeder Markt beliefert wird.'),
+  W('ADF-207', 'Wird es im gekühlten Laderaum zu warm, müssen Fahrer und Lager sofort eine Warnung bekommen.'),
+  W('ADF-208', 'Produkte, die sich schnell verkaufen, sollten im Lager dicht an der Verladung stehen, damit die Wege kürzer werden.'),
+  W('ADF-303', 'Das System soll verhindern, dass derselbe Strichcode bei zwei verschiedenen Produkten eingetragen wird.'),
+  W('ADF-305', 'Wir möchten künftige Einkaufskonditionen schon heute eintragen, sie sollen aber erst ab einem bestimmten Tag wirken.'),
+  W('ADF-306', 'Bei Nahrungsmitteln fehlt uns die Angabe, welche Stoffe Unverträglichkeiten auslösen können. Das gehört zu den Produktdaten.'),
+  W('ADF-403', 'Wir brauchen eine Übersicht, wie zuverlässig unsere Lieferanten die bestellte Ware tatsächlich liefern.'),
+  W('ADF-404', 'Die täglichen Erlöse pro Markt hätten wir gern als Tabelle zum Herunterladen für die Tabellenkalkulation.'),
+  W('ADF-406', 'Der Markt möchte am nächsten Morgen sehen, welche Produkte am Vortag vergriffen waren und für wie viele Stunden.'),
+];
+
+module.exports = { tickets, pages, wishes };

@@ -176,6 +176,14 @@ Im Editor: `datenanalyse()` schreibt die Auswertung ins Protokoll, `sucheTesten(
 ob Stichwörter, Vektoren und Reranker arbeiten. Nach einer neuen Chunk-Größe `abgleichVoll()` ausführen; große
 Bestände verteilen sich auf mehrere Läufe (2.500 Chunks je Lauf).
 
+**Bewertung** (`Eval.gs`): `bewerten()` misst die Suche am eigenen Bestand und vergleicht mit der Baseline
+(`bewertenNeueBaseline()` setzt sie neu), `bewertenDiagnose()` zeigt je Duplikat-Fall, auf welchem Suchweg das
+erwartete Ticket verloren geht. Drei Arten von Fällen: Wünsche in anderen Worten (`goldErzeugen()` lässt Gemini zu
+einer festen Stichprobe von Tickets je einen kurzen Wunsch schreiben; erwartet wird dieses Ticket und sein Stream;
+die Fälle liegen in `reqalign-gold.json` im Speicher-Ordner und lassen sich von Hand korrigieren und ergänzen), in
+Jira verlinkte Duplikate und Tickets mit Stream. Im Repo spielt `node apps-script/dev/eval.js` einen erfundenen
+Prüfdatensatz durch dieselbe Suche; `dev/test.js` lässt keine Kennzahl unter `dev/eval-baseline.json` fallen.
+
 Die früheren Seiten (Übersicht, Tickets, Bugs, Wissen …) sind aus der Oberfläche entfernt; ihr Server-Code bleibt
 vorerst, damit sie sich wieder einschalten lassen.
 

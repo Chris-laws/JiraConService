@@ -6,9 +6,13 @@
  *     werden muss Ticket B (Gewicht 2). Andere Links von A zählen als „passt auch“ (Gewicht 1).
  *   - Streams: Tickets mit bekanntem Stream. Anfrage = das Ticket, erwartet = sein eigener Stream.
  *   Das Ticket selbst wird bei seiner eigenen Suche ausgeblendet.
+ *   - Wünsche (reqalign-gold.json, erzeugt mit goldErzeugen oder von Hand ergänzt): ein kurzer Wunsch in anderen Worten,
+ *     gefunden werden muss das Ticket, aus dem er stammt. Das prüft den Abgleich nach Bedeutung, so wie ein Land fragt.
+ *     Der Stream wird dabei aus den ANDEREN Treffern abgeleitet (das Ticket selbst stimmt nicht mit ab).
  *
  * Kennzahlen (Mittelwert über alle Fälle):
- *   Recall@5 / Recall@10   Anteil der erwarteten Treffer unter den ersten 5 bzw. 10
+ *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 steht
+ *   Recall@5 / Recall@10   Duplikate: Anteil der erwarteten Treffer unter den ersten 5 bzw. 10
  *   MRR@10                 1 / Rang des ersten erwarteten Treffers (0, wenn nicht unter den ersten 10)
  *   nDCG@10                Reihenfolge-Güte mit Gewichten (1 = perfekt)
  *   Stream@1 / Stream@3    erwarteter Stream an erster Stelle bzw. unter den ersten drei Vorschlägen
@@ -24,7 +28,16 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
+var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+  mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
+var GOLD_FILE_ = 'reqalign-gold.json';
+var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
+var GOLD_MAX_ = 200;           // so viele Prüffälle insgesamt
+var GOLD_MIN_CHARS_ = 250;     // Tickets mit weniger Text taugen nicht als Vorlage
+var GOLD_PROMPT_ = 'Unten steht ein vorhandenes Ticket. Schreibe den Wunsch dahinter so, wie ihn eine Fachperson aus einem Land in zwei bis drei ' +
+  'Sätzen an die Zentrale schreiben würde, die das Ticket NICHT kennt. Benutze andere Worte als das Ticket, keine Überschriften, keine ' +
+  'Ticketnummern, keine Namen. Schreibe in der Sprache des Tickets. Antworte als JSON: {"wunsch": "..."}\n\nTicket:\n{text}';
 
 /** Im Editor ausführen: bewertet die Suche, speichert den Lauf und schreibt den Vergleich ins Protokoll. */
 function bewerten() {
@@ -151,6 +164,62 @@ function evalCases_(meta, built, max) {
   return picked.map(function (c) { var d = have[c.id]; c.text = (d.title + '\n' + d.body).slice(0, EVAL_QUERY_CHARS_); return c; });
 }
 
+// ---------- Prüffälle „Wunsch“ ----------
+
+function goldRead_(store) {
+  var g = store.read_(GOLD_FILE_);
+  return g && Array.isArray(g.cases) ? g : { v: 1, cases: [] };
+}
+
+/** Prüffälle, deren Ticket (noch) im Speicher liegt, in der Form der übrigen Fälle. */
+function goldCases_(store, meta, built) {
+  var have = {};
+  built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
+  var jira = meta.docs.jira || {};
+  return goldRead_(store).cases.filter(function (g) { return g && g.query && have[g.from]; }).map(function (g) {
+    var m = jira[g.from] || {}, gold = {};
+    gold['jira:' + g.from] = 2;
+    (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; }); // das verlinkte Duplikat zählt als „passt auch“
+    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: g.stream || m.sr || null };
+  });
+}
+
+/**
+ * Im Editor ausführen: erzeugt Prüffälle für den Abgleich nach Bedeutung. Gemini schreibt zu einer festen Stichprobe
+ * vorhandener Tickets je einen kurzen Wunsch in anderen Worten; erwartet wird dann genau dieses Ticket. Die Fälle
+ * liegen in reqalign-gold.json im Speicher-Ordner (ansehen, korrigieren, eigene ergänzen). Mehrmals ausführen ergänzt
+ * weitere Fälle. Jira und Confluence werden nicht gefragt.
+ */
+function goldErzeugen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
+  var started = Date.now(), built = c.retriever.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
+  file.cases.forEach(function (g) { used[g.from] = true; });
+  var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
+  docs = docs.sort(function (a, b) { return storeHash_('gold' + a.id) - storeHash_('gold' + b.id) || (a.id < b.id ? -1 : 1); });
+  for (var i = 0; i < docs.length && made < GOLD_PER_RUN_ && file.cases.length < GOLD_MAX_; i++) {
+    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    var d = docs[i];
+    try {
+      var data = JSON.parse(c.llm.generate(GOLD_PROMPT_.replace('{text}', redact(d.title + '\n' + d.body).slice(0, 3000)), true, { fast: true }));
+      var wish = String((data && data.wunsch) || '').replace(/\s+/g, ' ').trim();
+      if (wish.length < 40 || wish.indexOf(d.id) >= 0) { failed += 1; continue; }
+      file.cases.push({ id: 'W-' + d.id, from: d.id, query: wish.slice(0, 800), stream: (meta.docs.jira[d.id] || {}).sr || null, made: 'gemini', at: new Date().toISOString() });
+      made += 1;
+    } catch (exc) {
+      if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
+      failed += 1;
+      if (failed >= 5 && !made) break; // Gemini nicht erreichbar oder Tageslimit: nicht weiter probieren
+    }
+  }
+  if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); }
+  var text = 'Prüffälle: ' + made + ' neu, ' + file.cases.length + ' insgesamt in ' + GOLD_FILE_ + (failed ? ' (' + failed + ' ohne brauchbare Antwort)' : '') +
+    '. Als Nächstes bewertenNeueBaseline ausführen.' + (made ? '\nBeispiel: ' + file.cases[file.cases.length - 1].from + ' → „' + file.cases[file.cases.length - 1].query.slice(0, 200) + '“' : '');
+  Logger.log(text);
+  return { made: made, total: file.cases.length, failed: failed };
+}
+
 // ---------- Lauf ----------
 
 function evalConfig_(c, found, rerankUsed) {
@@ -167,34 +236,53 @@ function evalRun_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
   var built = c.retriever.build_();
-  var cases = evalCases_(c.store.meta(), built, opts.max || EVAL_CASES_);
+  var max = opts.max || EVAL_CASES_;
+  var wishes = goldCases_(c.store, c.store.meta(), built).slice(0, Math.ceil(max / 2)), rest = evalCases_(c.store.meta(), built, max - wishes.length);
+  // Abwechselnd Wünsche und die übrigen Fälle: bricht der Lauf an der Zeitgrenze ab, ist von beidem etwas gemessen.
+  var cases = [];
+  for (var n = 0; n < Math.max(wishes.length, rest.length); n++) {
+    if (n < wishes.length) cases.push(wishes[n]);
+    if (n < rest.length) cases.push(rest[n]);
+  }
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
-  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [];
+  var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [];
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() > deadline) break;
     var cs = cases[i], t0 = Date.now();
-    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: ['jira:' + cs.id] });
+    var found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
     var rr = rerank_(c, cs.text, found.rows);
     var th = thresholdsFor(found.vector ? found.embedder : 'default');
     var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
     times.push(Date.now() - t0);
     lastFound = found;
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
-    if (cs.gold) {
-      var m = evalRanking_(hits.map(function (h) { return h.source + ':' + h.id; }), cs.gold);
-      add(m);
-      if (m && m.mrr10 === 0 && misses.length < 10) misses.push(cs.id);
+    var ranked = hits.map(function (h) { return h.source + ':' + h.id; });
+    if (cs.wish) {
+      var pos = ranked.indexOf('jira:' + cs.from) + 1;
+      add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
+      if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
+      // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
+      if (cs.stream) {
+        var sv = evalStream_(neighbourVote_(hits.filter(function (h) { return !(h.source === 'jira' && h.id === cs.from); }), 'stream'), cs.stream);
+        add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3 });
+      }
+    } else {
+      if (cs.gold) {
+        var m = evalRanking_(ranked, cs.gold);
+        add(m);
+        if (m && m.mrr10 === 0 && misses.length < 10) misses.push(cs.id);
+      }
+      if (cs.stream) add(evalStream_(neighbourVote_(hits, 'stream'), cs.stream));
     }
-    if (cs.stream) add(evalStream_(neighbourVote_(hits, 'stream'), cs.stream));
     done += 1;
   }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
-  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, dup_cases: counts.recall5, stream_cases: counts.stream1,
+  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {
@@ -232,16 +320,18 @@ function evalSummary_(store) {
 
 function evalText_(run, hist) {
   var base = evalBaseline_(hist);
-  var name = { recall5: 'Recall@5', recall10: 'Recall@10', mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
-  var lines = ['Bewertung: ' + run.cases + ' Fälle (' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
+  var name = EVAL_NAMES_;
+  var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen (' + (run.wish_cases || 0) + ' Wünsche, ' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
     'Laufzeit je Anfrage p50 ' + run.metrics.ms_p50 + ' ms, p95 ' + run.metrics.ms_p95 + ' ms.'];
   EVAL_KEYS_.forEach(function (k) {
     var v = run.metrics[k];
-    if (v === null) return;
+    if (v === null || v === undefined) return;
     var b = base && base !== run ? base.metrics[k] : null;
     lines.push(name[k] + ': ' + v.toFixed(3) + (b !== null && b !== undefined ? ' (Baseline ' + b.toFixed(3) + ', ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) + ')' : ''));
   });
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
+  if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
+  if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));
   if (run.misses.length) lines.push('Nicht gefunden (Duplikat fehlte unter den ersten 10): ' + run.misses.join(', '));
   return lines.join('\n');
 }
