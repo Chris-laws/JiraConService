@@ -179,3 +179,105 @@ function datenanalyse() {
   Logger.log(text);
   return text;
 }
+
+// ---------- Größe messen, bevor der Speicher gebaut wird ----------
+
+var MESS_LIMIT_ = 200;        // Seiten je Zähl-Anfrage (ohne Text, deshalb leicht)
+var MESS_SAMPLE_ = 25;        // Seiten je Stichprobe mit Text
+var MESS_CALLS_MAX_ = 60;     // höchstens so viele Anfragen an das Portal je Bereich
+
+/** Zählt die Seiten eines Bereichs ohne Text und holt drei kleine Stichproben mit Text (Anfang, Mitte, Ende). Nur GET. */
+function messConfluence_(s, space) {
+  var rest = new ConfluenceRest(s), auth = confluenceAuth_(s), calls = 0;
+  var get = function (start, limit, body) {
+    var q = { spaceKey: space, type: 'page', start: start, limit: limit };
+    if (body) q.expand = 'body.storage';
+    Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
+    calls += 1;
+    var data = requestJson('GET', rest.rest_() + '/content', { headers: auth.headers, params: q });
+    if (!data || !Array.isArray(data.results)) throw new SourceUnavailable('Confluence-Antwort unerwartet');
+    return data;
+  };
+  // Weiterblättern, solange Confluence eine nächste Seite anbietet; die Schrittweite ist, was wirklich kommt.
+  var count = 0, open = false;
+  for (;;) {
+    if (calls >= MESS_CALLS_MAX_) { open = true; break; }
+    var data = get(count, MESS_LIMIT_, false);
+    count += data.results.length;
+    if (!data.results.length || !(data._links && data._links.next)) break;
+  }
+  var sample = [], seen = {};
+  [0, Math.max(0, Math.floor(count / 2) - 12), Math.max(0, count - MESS_SAMPLE_)].forEach(function (at) {
+    if (seen[at]) return;
+    seen[at] = true;
+    get(at, MESS_SAMPLE_, true).results.forEach(function (r) {
+      var text = r.body && r.body.storage ? htmlToText_(r.body.storage.value).slice(0, RAG_PAGE_CHARS_) : '';
+      sample.push({ source: 'confluence', title: r.title, body: text });
+    });
+  });
+  return { count: count, open: open, sample: sample, calls: calls };
+}
+
+/** Abschnitte und Speicherbedarf einer Liste von Texten. */
+function messChunks_(docs, cfg) {
+  var chunks = 0, bytes = 0, pending = 0;
+  docs.forEach(function (d) {
+    var list = chunkDoc_(d, cfg);
+    chunks += list.length;
+    list.forEach(function (ch) { bytes += utf8Len_(ch.text) + utf8Len_(ch.heading || '') + 380; }); // 380: Vektor (256 Werte als Base64) und Klammern
+    pending += utf8Len_(String(d.body || '')) + utf8Len_(String(d.title || '')) + 80;
+  });
+  return { docs: docs.length, chunks: chunks, bytes: bytes, pending: pending };
+}
+
+/**
+ * Im Editor ausführen, BEVOR der Speicher gebaut wird: misst, wie groß Jira und Confluence wirklich sind, und rechnet
+ * hoch, ob der Speicher im Drive dafür reicht. Liest nur (GET), schreibt nichts, bettet nichts ein. Jira wird ganz
+ * gelesen (das geht schnell), Confluence wird gezählt und über Stichproben hochgerechnet.
+ */
+function groesseMessen() {
+  var s = loadSettings(), cfg = chunkConfig_(s), lines = [], total = { chunks: 0, bytes: 0 }, out = { sources: [] };
+  var fmt = function (n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
+  var mb = function (b) { return (b / 1e6).toFixed(1).replace('.', ',') + ' MB'; };
+  try {
+    var issues = jiraSyncRows_(new JiraRestReader(s));
+    var j = messChunks_(issues.map(function (i) { return { source: 'jira', title: i.summary, body: i.description }; }), cfg);
+    total.chunks += j.chunks; total.bytes += j.bytes;
+    out.sources.push({ source: 'jira', docs: j.docs, chunks: j.chunks, bytes: j.bytes, exact: true });
+    lines.push('Jira: ' + fmt(j.docs) + ' Tickets, ' + fmt(j.chunks) + ' Abschnitte, ' + mb(j.bytes) + ' im Speicher (genau gezählt)');
+  } catch (exc) {
+    lines.push('Jira: nicht messbar (' + safeFetchMessage_(exc) + ')');
+  }
+  var fullCalls = 0;
+  if (s.confluenceApiBase || (s.confluenceUrl && s.confluencePat)) {
+    s.confluenceSpaces.forEach(function (space) {
+      try {
+        var m = messConfluence_(s, space), c = messChunks_(m.sample, cfg);
+        if (!c.docs) { lines.push('Confluence ' + space + ': ' + fmt(m.count) + ' Seiten, keine Stichprobe lesbar'); return; }
+        var f = m.count / c.docs, chunks = c.chunks * f, bytes = c.bytes * f;
+        total.chunks += chunks; total.bytes += bytes;
+        fullCalls += Math.ceil(m.count / 50);
+        out.sources.push({ source: 'confluence', space: space, docs: m.count, chunks: Math.round(chunks), bytes: Math.round(bytes), exact: false, open: m.open, calls: m.calls });
+        lines.push('Confluence ' + space + ': ' + (m.open ? 'mehr als ' : '') + fmt(m.count) + ' Seiten, rund ' + fmt(chunks) + ' Abschnitte, rund ' + mb(bytes) +
+          ' im Speicher (hochgerechnet aus ' + c.docs + ' Seiten, im Schnitt ' + (c.chunks / c.docs).toFixed(1).replace('.', ',') + ' Abschnitte je Seite; ' + m.calls + ' Anfragen ans Portal)');
+      } catch (exc) {
+        lines.push('Confluence ' + space + ': nicht messbar (' + safeFetchMessage_(exc) + ')');
+      }
+    });
+  } else {
+    lines.push('Confluence: kein Zugang eingerichtet, nicht gemessen');
+  }
+  var runs = Math.max(1, Math.ceil(total.chunks / STORE_EMBED_PER_RUN_));
+  out.chunks = Math.round(total.chunks); out.bytes = Math.round(total.bytes); out.runs = runs;
+  out.verdict = total.chunks <= 30000 ? 'passt' : total.chunks <= 80000 ? 'knapp' : 'zu_gross';
+  lines.push('Zusammen: rund ' + fmt(total.chunks) + ' Abschnitte, rund ' + mb(total.bytes) + ' in etwa ' + Math.max(1, Math.ceil(total.bytes / STORE_FILE_FILL_)) + ' Dateien');
+  lines.push('Aufbau: etwa ' + runs + ' Läufe (je bis zu ' + fmt(STORE_EMBED_PER_RUN_) + ' Abschnitte), also grob ' + fmt(runs * 5) + ' Minuten, läuft von selbst weiter');
+  if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit täglichem Vollabgleich und Teilabgleich alle 15 Minuten etwa ' +
+    fmt(fullCalls * 30 + 96 * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));
+  lines.push(out.verdict === 'passt' ? 'ERGEBNIS: Das passt gut in den Drive-Speicher.'
+    : out.verdict === 'knapp' ? 'ERGEBNIS: Das geht noch, aber jede Suche muss viel laden und wird spürbar langsamer. Bereiche eingrenzen oder später eine Vektor-Datenbank.'
+      : 'ERGEBNIS: Das ist zu groß für den Drive-Speicher. Bereiche eingrenzen oder eine Vektor-Datenbank nehmen.');
+  lines.forEach(function (l) { Logger.log(l); });
+  out.lines = lines;
+  return out;
+}

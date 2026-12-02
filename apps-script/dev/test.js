@@ -931,7 +931,11 @@ function storeWorld(extra) {
         const ids = Object.keys(pages).filter((id) => pages[id].changed);
         return { code: 200, text: JSON.stringify({ results: ids.map(toRow), _links: {} }) };
       }
-      if (url.startsWith(PORTAL + '/content?')) return { code: 200, text: JSON.stringify({ results: Object.keys(pages).map(toRow), _links: {} }) };
+      if (url.startsWith(PORTAL + '/content?')) {
+        const start = +((/[?&]start=(\d+)/.exec(url) || [])[1] || 0), limit = +((/[?&]limit=(\d+)/.exec(url) || [])[1] || 50);
+        const ids = Object.keys(pages), part = ids.slice(start, start + Math.min(limit, 50)); // der Server liefert höchstens 50 je Anfrage
+        return { code: 200, text: JSON.stringify({ results: part.map(toRow), _links: start + part.length < ids.length ? { next: '/content?start=' + (start + part.length) } : {} }) };
+      }
       return { code: 404, text: '{}' };
     }
     return systems(url, req);
@@ -1078,6 +1082,21 @@ test('Portal testen: genau ein Lesezugriff, nichts geschrieben, kein Schlüssel 
   assert.strictEqual(calls[0].req.headers.apikey, 'geheim-k');
   assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
   assert.ok(/Leergut|Feiertag/.test(res.lines.join('\n')));
+  assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
+});
+
+test('Größe messen: zählt Jira und Confluence, rechnet hoch, liest nur und schreibt nichts', () => {
+  const w = storeWorld();
+  for (let i = 100; i < 160; i++) w.pages[i] = { title: 'Seite ' + i, html: '<h2>Ziel</h2><p>' + 'Feiertage je Land im Bestellvorschlag. '.repeat(80) + '</p>' };
+  const res = w.rt.groesseMessen();
+  const conf = res.sources.find((x) => x.source === 'confluence'), jira = res.sources.find((x) => x.source === 'jira');
+  assert.strictEqual(conf.docs, 62);
+  assert.ok(jira.exact && jira.docs === 1 && jira.chunks >= 1);
+  assert.ok(conf.chunks >= 62 && res.chunks === conf.chunks + jira.chunks && res.verdict === 'passt', JSON.stringify(res));
+  assert.ok(/ERGEBNIS: Das passt gut/.test(res.lines.join('\n')) && /Confluence ADINT: 62 Seiten/.test(res.lines.join('\n')), res.lines.join('\n'));
+  assert.ok(w.log.every((l) => String(l.req.method).toLowerCase() === 'get'), 'nur GET');
+  assert.strictEqual(w.drive['speicher-ordner-1'].length, 0, 'nichts in Drive geschrieben');
+  assert.ok(!w.log.some((l) => /:predict/.test(l.url)), 'nichts eingebettet');
   assert.ok(!/geheim-k|pat-c/.test(w.rt.__logs.join('\n')), 'kein Geheimnis im Protokoll');
 });
 
