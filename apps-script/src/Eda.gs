@@ -91,7 +91,7 @@ var EDA_SAMPLE_ = { jira: 300, confluence: 60 };
 function edaReport_(c) {
   var cfg = chunkConfig_(c.settings);
   var sources = [], samples = {}, groups = [], chunkState = [];
-  var built = c.retriever.build_();
+  var built = c.corpus.build_();
   RAG_SOURCES_.forEach(function (src) {
     var docs = built.docs.filter(function (d) { return d.source === src; });
     var counts = edaCounts_(docs);

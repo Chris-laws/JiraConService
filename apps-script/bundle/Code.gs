@@ -151,7 +151,8 @@ var PROPERTY_DEFAULTS = {
   VERTEX_PROJECT_ID: 'PLATZHALTER-gcp-projekt-id',
   VERTEX_LOCATION: 'global',
   GEMINI_MODEL: 'gemini-2.5-flash',
-  VERTEX_EMBEDDING_MODEL: 'text-multilingual-embedding-002',
+  VERTEX_EMBEDDING_MODEL: 'text-multilingual-embedding-002', // embeddingWaehlen prüft gemini-embedding-001 und stellt um, wenn es verfügbar ist
+  EMBEDDING_DIMS: '768',               // Vektorlänge im Index (768 empfohlen; 256 nur, wenn Messungen es rechtfertigen)
   EMBEDDINGS: 'auto',                  // auto = Vertex, wenn eine Projekt-ID gesetzt ist, sonst offline
   JIRA_URL: 'PLATZHALTER-https://jira.example.com',
   JIRA_PAT: 'PLATZHALTER-jira-pat',
@@ -258,6 +259,7 @@ function loadSettings(props) {
     geminiModel: prop_(props, 'GEMINI_MODEL') || 'gemini-2.5-flash',
     llmDailyLimit: Math.max(0, parseInt(prop_(props, 'LLM_DAILY_LIMIT') || '200', 10) || 0),
     vertexEmbeddingModel: prop_(props, 'VERTEX_EMBEDDING_MODEL') || 'text-multilingual-embedding-002',
+    embeddingDims: embDims_(prop_(props, 'VERTEX_EMBEDDING_MODEL') || 'text-multilingual-embedding-002', parseInt(prop_(props, 'EMBEDDING_DIMS') || '768', 10)),
     embeddings: embeddings,
     jiraUrl: baseUrl_(prop_(props, 'JIRA_URL')),
     jiraPat: prop_(props, 'JIRA_PAT'),
@@ -1089,6 +1091,42 @@ CachedConfluence.prototype.pages = function () {
   return cachedList_('confluence:pages', function () { return inner.pages(); }, []);
 };
 
+// ---------- Drive (nur lesen) ----------
+
+/**
+ * Liest Dateien aus Drive. Erst gleichzeitig über die Drive-API (UrlFetchApp.fetchAll, GET mit dem Token des
+ * Skripts); ist sie im Projekt nicht freigeschaltet, merkt sich das der Cache 6 Stunden und es geht einzeln über DriveApp.
+ */
+function driveReadFiles_(ids) {
+  var cache = CacheService.getScriptCache(), out = ids.map(function () { return null; }), t0 = Date.now();
+  var api = !cache.get('ix:noapi');
+  if (api) {
+    try {
+      var token = ScriptApp.getOAuthToken();
+      var reqs = ids.map(function (id) {
+        var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media';
+        assertReadOnly_('GET', url);
+        return { url: url, method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true };
+      });
+      for (var i = 0; i < reqs.length; i += 40) {
+        UrlFetchApp.fetchAll(reqs.slice(i, i + 40)).forEach(function (r, k) {
+          if (r.getResponseCode() === 200) out[i + k] = r.getContentText('UTF-8');
+          else if (r.getResponseCode() === 403 || r.getResponseCode() === 401) api = false;
+        });
+        if (!api) break;
+      }
+    } catch (exc) { api = false; }
+    if (!api) { try { cache.put('ix:noapi', '1', 21600); } catch (e) { /* egal */ } }
+  }
+  ids.forEach(function (id, k) {
+    if (out[k] !== null) return;
+    try { out[k] = DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'); } catch (exc) { out[k] = null; }
+  });
+  PERF_.driveMs += Date.now() - t0;
+  PERF_.driveFiles += ids.length;
+  return out;
+}
+
 // ======================================================= Llm.gs
 
 /**
@@ -1360,27 +1398,70 @@ function distinct_(list) {
  * VertexEmbedder   Vertex AI (multilingual), für die Suche nach Bedeutung
  * HashingEmbedder  ohne Netz (Wortstämme und Zeichen-4-Gramme), für Testdaten und als Rückfall
  * FallbackEmbedder Vertex mit Rückfall auf den Offline-Embedder, wenn Vertex nicht erreichbar ist
+ *
+ * Aufgabentyp: Vertex bettet Suchanfragen (RETRIEVAL_QUERY) und Dokumente (RETRIEVAL_DOCUMENT) unterschiedlich ein.
+ * Eine kurze Anfrage und ein langer Abschnitt sind keine gleichartigen Texte; ohne Aufgabentyp liegen die Ähnlichkeiten
+ * eng beieinander (am echten Bestand 0,68 bis 0,91). Jeder Aufruf nennt deshalb seinen Aufgabentyp.
+ *
+ * Version: Modell, Länge und Aufgabentyp bilden zusammen die Embedding-Version (embeddingVersion_). Vektoren
+ * verschiedener Versionen werden nie gemischt: der Index merkt sich seine Version, die Anfrage wird mit genau dieser
+ * Version eingebettet (Index.gs).
  */
 
 /**
- * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets). Damit nicht jede Seite alle Tickets neu
- * einbettet, liegen die Vektoren 6 Stunden im Script-Cache. Der Cache hält höchstens 1.000 Einträge für alle
- * Nutzer zusammen; deshalb steckt nicht jeder Vektor in einem eigenen Eintrag, sondern alle in 128 Fächern
- * (je Fach ein Eintrag), kompakt als 8-Bit-Werte. 5.000 Texte brauchen so etwa 40 KB je Fach.
+ * Bekannte Modelle über Vertex AI. batch: Texte je Anfrage; dims: erlaubte Längen (Matryoshka, Vertex kürzt und
+ * normiert); chars: so viel Text geht höchstens hinein (Modellgrenze 2.048 Token, deutsch etwa 3 Zeichen je Token,
+ * mit Reserve). Unbekannte Modelle laufen mit vorsichtigen Werten.
+ */
+var EMB_MODELS_ = {
+  'gemini-embedding-001': { batch: 1, dims: [768, 1536, 3072], chars: 6000, tasks: true },
+  'text-multilingual-embedding-002': { batch: 50, dims: [256, 512, 768], chars: 6000, tasks: true },
+  'text-embedding-005': { batch: 50, dims: [256, 512, 768], chars: 6000, tasks: true }
+};
+var EMB_DEFAULT_DIMS_ = 768;
+var EMB_TASK_QUERY_ = 'RETRIEVAL_QUERY';
+var EMB_TASK_DOC_ = 'RETRIEVAL_DOCUMENT';
+
+function embProfile_(model) {
+  if (EMB_MODELS_[model]) return EMB_MODELS_[model];
+  // Unbekanntes Modell: Gemini-Embeddings nehmen einen Text je Anfrage, die text-…-Modelle bis zu 250
+  return /^gemini-embedding/.test(String(model)) ? { batch: 1, dims: [], chars: 6000, tasks: true } : { batch: 50, dims: [], chars: 6000, tasks: true };
+}
+
+/** Erlaubte Länge für ein Modell: gewünscht, sonst die nächstkleinere erlaubte, sonst die Standardlänge des Modells. */
+function embDims_(model, wanted) {
+  var allowed = embProfile_(model).dims, w = Number(wanted) || EMB_DEFAULT_DIMS_;
+  if (!allowed.length) return w;
+  var fit = allowed.filter(function (d) { return d <= w; });
+  return fit.length ? fit[fit.length - 1] : allowed[0];
+}
+
+/** Kennung der Embedding-Version: Modell, Länge, Aufgabentypen. Ändert sich eine davon, wird neu eingebettet. */
+function embeddingVersion_(model, dims) { return String(model) + '@' + dims + '/qd1'; }
+
+/**
+ * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets und englische Seiten). Damit nicht jede
+ * Anfrage neu eingebettet wird, liegen die Vektoren 6 Stunden im Script-Cache. Der Cache hält höchstens 1.000
+ * Einträge für alle Nutzer zusammen; deshalb steckt nicht jeder Vektor in einem eigenen Eintrag, sondern alle in
+ * 128 Fächern (je Fach ein Eintrag), kompakt als 8-Bit-Werte.
  */
 var EMB_SHARDS_ = 128;
 var EMB_SHARD_MAX_ = 98000; // Zeichen je Fach (Base64, also Bytes), unter der Grenze von 100 KB je Cache-Eintrag
 var EMB_SECONDS_ = 21600;
 
 function VertexEmbedder(project, location, model, dims) {
+  var prof = embProfile_(model);
   this.name = 'vertex';
   this.project = project;
   this.location = location;
   this.model = model;
-  this.dims = dims || null; // kürzere Vektoren (outputDimensionality), z. B. für den Drive-Speicher
-  this.batch = 50;
-  this.parallel = 6;
+  this.dims = dims ? embDims_(model, dims) : null; // null = Standardlänge des Modells
+  this.batch = prof.batch;
+  this.chars = prof.chars;
+  this.tasks = prof.tasks;
+  this.parallel = prof.batch === 1 ? 20 : 6; // Modelle mit einem Text je Anfrage: mehr Anfragen gleichzeitig
 }
+VertexEmbedder.prototype.version = function () { return embeddingVersion_(this.model, this.dims || 0); };
 
 /** Vektor als 8-Bit-Werte (Base64). Beim Lesen wird wieder normiert, die Skalierung fällt dabei heraus. */
 function packVector_(vec) {
@@ -1420,12 +1501,19 @@ function unpackVector_(text) {
   return out;
 }
 
-VertexEmbedder.prototype.embed = function (texts) {
+/**
+ * Bettet Texte ein. task: RETRIEVAL_QUERY für Suchanfragen, RETRIEVAL_DOCUMENT (Standard) für alles, was im Index liegt.
+ * Zu lange Texte werden an einer Wortgrenze gekürzt, bevor Vertex sie still abschneidet.
+ */
+VertexEmbedder.prototype.embed = function (texts, task) {
   var cache = CacheService.getScriptCache();
   var self = this;
-  var prefix = 'embs:' + this.model.replace(/[^\w.-]/g, '') + (this.dims ? '@' + this.dims : '') + ':';
+  task = task === EMB_TASK_QUERY_ ? EMB_TASK_QUERY_ : EMB_TASK_DOC_;
+  texts = texts.map(function (t) { return embClip_(t, self.chars); });
+  var tag = this.model.replace(/[^\w.-]/g, '') + (this.dims ? '@' + this.dims : '') + (this.tasks ? '/' + task.charAt(10) : '');
+  var prefix = 'embs:' + tag + ':';
   var ids = texts.map(function (t) {
-    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, self.model + (self.dims ? '@' + self.dims : '') + '\n' + (t || ' '), Utilities.Charset.UTF_8);
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, tag + '\n' + (t || ' '), Utilities.Charset.UTF_8);
     return { shard: prefix + (((digest[0] % EMB_SHARDS_) + EMB_SHARDS_) % EMB_SHARDS_), hash: Utilities.base64EncodeWebSafe(digest.slice(1, 13)) };
   });
   var shardKeys = ids.map(function (x) { return x.shard; }).filter(function (k, i, all) { return all.indexOf(k) === i; });
@@ -1451,9 +1539,7 @@ VertexEmbedder.prototype.embed = function (texts) {
   var request = function (chunk) {
     assertReadOnly_('POST', url);
     return { url: url, method: 'post', headers: vertexHeaders(self.project), contentType: 'application/json', muteHttpExceptions: true,
-      payload: JSON.stringify(self.dims
-        ? { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }), parameters: { outputDimensionality: self.dims } }
-        : { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }) }) };
+      payload: JSON.stringify(embBody_(chunk.map(function (i) { return texts[i]; }), self.tasks ? task : null, self.dims)) };
   };
   var send = function (group) {
     try {
@@ -1510,6 +1596,21 @@ VertexEmbedder.prototype.embed = function (texts) {
   return vectors;
 };
 
+/** Anfrage an Vertex :predict. Aufgabentyp je Text, Länge als Parameter (Vertex kürzt und normiert). */
+function embBody_(texts, task, dims) {
+  var body = { instances: texts.map(function (t) { var x = { content: t || ' ' }; if (task) x.task_type = task; return x; }) };
+  if (dims) body.parameters = { outputDimensionality: dims };
+  return body;
+}
+
+/** Kürzt an einer Wortgrenze auf höchstens max Zeichen. */
+function embClip_(text, max) {
+  var t = String(text || '');
+  if (t.length <= max) return t;
+  var cut = t.lastIndexOf(' ', max);
+  return t.slice(0, cut > max * 0.8 ? cut : max);
+}
+
 /** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
 function HashingEmbedder(dim, ngram, ngramWeight) {
   this.name = 'hashing';
@@ -1517,6 +1618,7 @@ function HashingEmbedder(dim, ngram, ngramWeight) {
   this.ngram = ngram || 4;
   this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
 }
+HashingEmbedder.prototype.version = function () { return 'hashing@' + this.dim; };
 HashingEmbedder.prototype.embed = function (texts) {
   var self = this;
   return texts.map(function (text) {
@@ -1557,7 +1659,7 @@ FallbackEmbedder.prototype.check_ = function () {
   if (this.checked) return;
   this.checked = true;
   try {
-    this.primary.embed(['Verbindungstest']);
+    this.primary.embed(['Verbindungstest'], EMB_TASK_QUERY_);
   } catch (exc) {
     if (!(exc instanceof LlmUnavailable)) throw exc;
     this.useFallback_(exc);
@@ -1567,33 +1669,23 @@ FallbackEmbedder.prototype.useFallback_ = function (exc) {
   this.failed = true;
   this.notices.push('Vertex Embeddings nicht erreichbar (' + exc.message + '). Ähnlichkeiten werden offline berechnet.');
 };
-FallbackEmbedder.prototype.embed = function (texts) {
+FallbackEmbedder.prototype.embed = function (texts, task) {
   this.check_();
-  return (this.failed ? this.fallback : this.primary).embed(texts);
+  return (this.failed ? this.fallback : this.primary).embed(texts, task);
 };
+FallbackEmbedder.prototype.version = function () { this.check_(); return (this.failed ? this.fallback : this.primary).version(); };
 
 // ======================================================= Retrieval.gs
 
 /**
- * Retrieval: die Suche in den Abschnitten auf zwei Wegen, Stichwörter (BM25) und Bedeutung (Vektor), zusammengeführt
- * je Ticket/Seite mit gewichteter Reciprocal Rank Fusion. Gerechnet wird im Speicher des Skripts.
+ * Bestand laden: alle Tickets/Seiten mit ihren Abschnitten, für Arbeiten über den ganzen Bestand (Karten schreiben,
+ * Datenanalyse, Bewertung) und als Grundlage des Index im Speicher. Die Suche selbst läuft auf dem Index (Search.gs).
  *
- * MemoryRetriever  Abschnitte direkt aus den Quellen (Testdaten, ohne Drive-Speicher)
- * StoreRetriever   Abschnitte und Vektoren aus dem Drive-Speicher (Store.gs); pro Suche wird nur die Anfrage eingebettet
+ * MemoryRetriever  Abschnitte direkt aus den Quellen (Testdaten, ohne Drive-Speicher), eingebettet als Dokumente
+ * StoreRetriever   Abschnitte und Vektoren aus dem Drive-Speicher (Store.gs)
  */
 
-var RAG_POOL_ = 60;              // Kandidaten (Tickets/Seiten) je Suchweg
-var RAG_RERANK_ = 40;            // so viele Tickets/Seiten gehen an den Reranker (je bis zu zwei Abschnitte)
-var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
-var RAG_LEX_WEIGHT_ = 1;         // Gewicht der Stichwörter beim Zusammenführen
-var RAG_VEC_WEIGHT_ = 2;         // Gewicht der Bedeutung: am echten Bestand findet sie deutlich mehr als die Stichwörter
-
-/** Reciprocal Rank Fusion zweier Ränge (0 = nicht unter den Kandidaten dieses Suchwegs). */
-function ragFuse_(lexRank, vecRank, wl, wv) {
-  return (lexRank ? wl / (RAG_RRF_K_ + lexRank) : 0) + (vecRank ? wv / (RAG_RRF_K_ + vecRank) : 0);
-}
-
-// ---------- Suche im Speicher ----------
+// ---------- Bestand aus den Quellen ----------
 
 function MemoryRetriever(c) { this.c = c; this.built = null; }
 
@@ -1637,87 +1729,6 @@ MemoryRetriever.prototype.build_ = function () {
   return this.built;
 };
 
-MemoryRetriever.prototype.search = function (text, opts) {
-  var tAll = Date.now(), b = this.build_(), tBuilt = Date.now();
-  var sources = (opts && opts.sources) || RAG_SOURCES_;
-  var skip = {};
-  ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
-  var pool = b.chunks.filter(function (ch) { return sources.indexOf(ch.doc.source) >= 0 && !skip[ch.doc.source + ':' + ch.doc.id]; });
-  var qTerms = distinct_(tokens(text)).slice(0, 64);
-  var tq = Date.now();
-  var q = pool.length ? this.c.embedder.embed([text])[0] : null;
-  var tEmbed = Date.now() - tq;
-  var qSet = Object.create(null);
-  qTerms.forEach(function (t) { qSet[t] = true; });
-  var tfs = pool.map(function (ch) {
-    var tf = Object.create(null), terms = ch.terms;
-    for (var i = 0; i < terms.length; i++) { var t = terms[i]; if (qSet[t]) tf[t] = (tf[t] || 0) + 1; }
-    return tf;
-  });
-  var df = Object.create(null);
-  tfs.forEach(function (tf) { Object.keys(tf).forEach(function (t) { df[t] = (df[t] || 0) + 1; }); });
-  var n = pool.length, avgdl = b.avgdl;
-  var scored = pool.map(function (ch, i) {
-    var tf = tfs[i], lex = 0, matched = Object.keys(tf);
-    matched.forEach(function (t) {
-      lex += Math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) * tf[t] * 2.2 / (tf[t] + 1.2 * (0.25 + 0.75 * ch.terms.length / avgdl));
-    });
-    return { ch: ch, lex: matched.length ? lex : null, cov: qTerms.length ? matched.length / qTerms.length : 0, vec: q && ch.vec ? dot(q, ch.vec) : null };
-  });
-  // Je Ticket/Seite zählt der beste Abschnitt je Suchweg. Zusammengeführt wird auf dieser Ebene (nicht je Abschnitt):
-  // so belegt ein langes Ticket mit vielen Abschnitten nur einen Platz unter den Kandidaten.
-  var byDoc = {}, docs = [];
-  scored.forEach(function (r) {
-    var id = r.ch.doc.source + ':' + r.ch.doc.id, d = byDoc[id];
-    if (!d) { d = byDoc[id] = { id: id, lex: null, vec: null, lexRank: 0, vecRank: 0 }; docs.push(d); }
-    if (r.lex !== null && (!d.lex || r.lex > d.lex.lex || (r.lex === d.lex.lex && r.ch.chunk_id < d.lex.ch.chunk_id))) d.lex = r;
-    if (r.vec !== null && (!d.vec || r.vec > d.vec.vec || (r.vec === d.vec.vec && r.ch.chunk_id < d.vec.ch.chunk_id))) d.vec = r;
-  });
-  ['lex', 'vec'].forEach(function (key) {
-    sortBy(docs.filter(function (d) { return d[key]; }), function (d) { return [-d[key][key], d.id]; }).slice(0, RAG_POOL_)
-      .forEach(function (d, i) { d[key + 'Rank'] = i + 1; });
-  });
-  var top = sortBy(docs.filter(function (d) { return d.lexRank || d.vecRank; }).map(function (d) {
-    d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_);
-    return d;
-  }), function (d) { return [-d.rrf, d.id]; }).slice(0, RAG_RERANK_);
-  var rows = [];
-  top.forEach(function (d) {
-    // Bis zu zwei Abschnitte je Ticket/Seite: der nach Bedeutung beste und, wenn es ein anderer ist, der nach Stichwörtern beste.
-    var first = d.vecRank ? d.vec : d.lex, second = d.vecRank && d.lexRank && d.lex !== d.vec ? d.lex : null;
-    [first, second].forEach(function (r, n) {
-      if (!r) return;
-      var doc = r.ch.doc;
-      rows.push({ chunk_id: r.ch.chunk_id, source: doc.source, doc_id: doc.id, chunk_no: r.ch.chunk_no, heading: r.ch.heading, text: r.ch.text,
-        rrf: d.rrf, lead: n === 0, lex: d.lexRank ? r.lex : null, cov: d.lexRank ? r.cov : 0, vec: r.vec,
-        title: doc.title, url: doc.url, status: doc.status, stream: doc.stream, epic: doc.epic, space: doc.space, updated: doc.updated });
-    });
-  });
-  // Für die Diagnose der Bewertung: Rang jedes Tickets/jeder Seite je Suchweg über ALLE Abschnitte, nicht nur die besten 60.
-  var trace = null;
-  if (opts && opts.trace) {
-    trace = {};
-    ['lex', 'vec'].forEach(function (key) {
-      var seen = {}, n = 0;
-      scored.filter(function (r) { return r[key] !== null; }).sort(function (a, b) { return b[key] - a[key]; }).forEach(function (r) {
-        var id = r.ch.doc.source + ':' + r.ch.doc.id;
-        if (!seen[id]) { n += 1; seen[id] = { rank: n, score: r[key] }; }
-      });
-      trace[key] = seen;
-    });
-  }
-  var timing = { chunks: b.chunks.length, build: tBuilt - tAll, embed: tEmbed, score: Date.now() - tBuilt - tEmbed };
-  Object.keys(b.timing || {}).forEach(function (k) { if (k !== 'build') timing[k] = b.timing[k]; });
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: this.c.embedder.name, timing: timing, trace: trace };
-};
-
-/** Volle Texte einzelner Tickets (Vorbilder für die Formulierung). */
-MemoryRetriever.prototype.issueTexts = function (keys) {
-  return this.build_().docs.filter(function (d) { return d.source === 'jira' && keys.indexOf(d.id) >= 0; })
-    .map(function (d) { return { id: d.id, title: d.title, body: d.body || '' }; });
-};
-
-// ---------- Suche ----------
 
 /** Setzt vor die Überschriften-Zeilen eines Stücks wieder die Markierung der Quelle (Jira „h3. “, Confluence „## “). */
 function storeMarkHeadings_(text, heads, source) {
@@ -1779,6 +1790,980 @@ StoreRetriever.prototype.build_ = function () {
   this.built = { docs: docs, chunks: chunks, avgdl: chunks.length ? total / chunks.length || 1 : 1,
     timing: { drive: PERF_.driveMs - drive0, files: PERF_.driveFiles, mb: Math.round(PERF_.driveBytes / 1e5) / 10, terms: tTerms, vectors: tVec, build: Date.now() - t0 } };
   return this.built;
+};
+
+// ======================================================= Index.gs
+
+/**
+ * Index: die Lesefassung für die Suche, getrennt vom Speicher des Abgleichs (Store.gs).
+ *
+ * Warum: Früher lud jede Anfrage den ganzen Speicher (rund 19 MB, etwa 6 Sekunden) und rechnete Stichwörter und
+ * Vektoren für alle Abschnitte neu. Der Index wird stattdessen einmal nach dem Abgleich gebaut und in kleine,
+ * unveränderliche Teile zerlegt. Eine Anfrage lädt nur, was sie braucht:
+ *
+ *   meta-<n>    Verzeichnis der Tickets/Seiten (Titel, Status, Stream, Karte, Länge für BM25), immer
+ *   cent        Mittelpunkte der Vektor-Gruppen (IVF), immer
+ *   part-<n>    Vektoren einer Gruppe (Abschnitte und Karten, 8 Bit), nur die Gruppen nahe der Anfrage
+ *   lex-<n>     Stichwort-Index (BM25, je Wortstamm die Tickets/Seiten), nur die Teile der Wörter der Anfrage
+ *   cont-<n>    Originaltexte der Abschnitte, nur für die Kandidaten
+ *
+ * Unveränderlich und versioniert: Jeder Teil liegt in einer Datei reqalign-ix-<fingerabdruck>.json. Gleicher Inhalt
+ * ergibt denselben Namen, unveränderte Teile werden also wiederverwendet. Ein Manifest nennt alle Teile einer
+ * Fassung; reqalign-ix-active.json zeigt auf das aktive Manifest. Umschalten ist ein einziger Schreibvorgang, eine
+ * Suche sieht immer eine vollständige Fassung. Zurück: indexZurueck. Ein abgebrochener Aufbau hinterlässt nur
+ * Dateien, auf die nichts zeigt; der nächste Lauf macht weiter (gleicher Inhalt, gleiche Namen).
+ *
+ * Gebaut wird nur aus einem vollständigen Speicher (nichts wartet aufs Einbetten, alle Abschnitte mit derselben
+ * Embedding-Version). Bis dahin bleibt die alte Fassung aktiv: Vektoren verschiedener Modelle mischen sich nie.
+ *
+ * Vektoren: IVF-Flat. Die Vektoren sind in Gruppen geteilt (sphärisches k-Means); eine Anfrage vergleicht genau
+ * innerhalb der Gruppen, deren Mittelpunkt ihr am nächsten liegt. Bei wenigen Vektoren gibt es nur eine Gruppe
+ * (genaue Suche). Ob IVF hier schneller ist bei vernachlässigbarem Verlust, misst indexMessen.
+ *
+ * Laden: erst der Script-Cache (Inhalt unveränderlich, also nie veraltet), dann Drive. Ein Cache-Fehlgriff ist nur
+ * langsamer, nie falsch.
+ */
+
+var IX_FORMAT_ = 1;
+var IX_ACTIVE_ = 'reqalign-ix-active.json';
+var IX_META_DOCS_ = 2000;        // so viele Tickets/Seiten je Verzeichnis-Teil
+var IX_LEX_SHARDS_ = 128;        // Teile des Stichwort-Index
+var IX_CONT_SHARDS_ = 128;       // Teile der Originaltexte
+var IX_EXACT_BELOW_ = 3000;      // unter so vielen Vektoren: eine Gruppe, genaue Suche
+var IX_NPROBE_ = 12;             // so viele Gruppen durchsucht eine Anfrage mindestens
+var IX_MIN_SCAN_ = 0.12;         // und mindestens dieser Anteil aller Vektoren
+var IX_KMEANS_SAMPLE_ = 3000;    // Stichprobe für die Mittelpunkte (Rechenzeit im Abgleich)
+var IX_KMEANS_ITER_ = 6;
+var IX_RECLUSTER_DAYS_ = 7;      // Mittelpunkte spätestens so oft neu
+var IX_RECLUSTER_GROWTH_ = 0.25; // oder wenn sich die Zahl der Vektoren so stark ändert
+var IX_PIECE_ = 95000;           // Zeichen je Cache-Eintrag (Grenze 100 KB)
+var IX_CACHE_SECONDS_ = 21600;
+var IX_ACTIVE_SECONDS_ = 60;     // so lange gilt der Zeiger auf die aktive Fassung im Cache
+var IX_KEEP_ = 2;                // so viele Fassungen bleiben erhalten (aktive und eine zum Zurückschalten)
+var IX_CARD_NO_ = 1023;          // Platz der Karte in der Kennung eines Vektors (Abschnitte haben 0 bis 80)
+var IX_TITLE_W_ = 3, IX_CARD_W_ = 2, IX_BODY_W_ = 1, IX_BODY_TERMS_ = 1500, IX_SPLIT_W_ = 0.5;
+var IX_BM25_K1_ = 1.2, IX_BM25_B_ = 0.75;
+
+// ---------- Zahlen ----------
+
+/** Vektor als 8-Bit-Werte in ein Int8Array schreiben (normiert auf den größten Betrag). */
+function ixQuantize_(vec, out, at) {
+  var max = 0, n = vec.length;
+  for (var i = 0; i < n; i++) { var a = vec[i] < 0 ? -vec[i] : vec[i]; if (a > max) max = a; }
+  for (var j = 0; j < n; j++) out[at + j] = max ? Math.round(vec[j] / max * 127) : 0;
+}
+/** Int8Array → Base64 (eigene Umsetzung: kein Umweg über Utilities, gleich schnell in Node und Apps Script). */
+var IX_B64_ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function ixB64Encode_(bytes) {
+  var out = [], n = bytes.length, i = 0, s = '';
+  for (; i + 2 < n; i += 3) {
+    var x = ((bytes[i] & 255) << 16) | ((bytes[i + 1] & 255) << 8) | (bytes[i + 2] & 255);
+    s += IX_B64_.charAt(x >> 18) + IX_B64_.charAt((x >> 12) & 63) + IX_B64_.charAt((x >> 6) & 63) + IX_B64_.charAt(x & 63);
+    if (s.length > 8000) { out.push(s); s = ''; }
+  }
+  if (i < n) {
+    var y = (bytes[i] & 255) << 16 | (i + 1 < n ? (bytes[i + 1] & 255) << 8 : 0);
+    s += IX_B64_.charAt(y >> 18) + IX_B64_.charAt((y >> 12) & 63) + (i + 1 < n ? IX_B64_.charAt((y >> 6) & 63) : '=') + '=';
+  }
+  out.push(s);
+  return out.join('');
+}
+var IX_B64_DEC_ = null;
+function ixB64Decode_(text) {
+  if (!IX_B64_DEC_) { IX_B64_DEC_ = new Int16Array(128); for (var a = 0; a < 64; a++) IX_B64_DEC_[IX_B64_.charCodeAt(a)] = a; IX_B64_DEC_[45] = 62; IX_B64_DEC_[95] = 63; }
+  var s = String(text), len = s.length;
+  while (len > 0 && s.charCodeAt(len - 1) === 61) len--;
+  var out = new Int8Array(Math.floor(len * 3 / 4)), buf = 0, bits = 0, k = 0;
+  for (var i = 0; i < len; i++) {
+    buf = ((buf << 6) | IX_B64_DEC_[s.charCodeAt(i) & 127]) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out[k++] = (buf >> bits) & 0xff; }
+  }
+  return out;
+}
+/** Int8-Vektoren (hintereinander) → Float32Array, jeder Vektor auf Länge 1 normiert. */
+function ixFloat_(bytes, dims) {
+  var n = Math.floor(bytes.length / dims), out = new Float32Array(n * dims);
+  for (var v = 0; v < n; v++) {
+    var o = v * dims, sum = 0;
+    for (var i = 0; i < dims; i++) sum += bytes[o + i] * bytes[o + i];
+    var inv = sum ? 1 / Math.sqrt(sum) : 0;
+    for (var j = 0; j < dims; j++) out[o + j] = bytes[o + j] * inv;
+  }
+  return out;
+}
+function ixNormalize_(vec) {
+  var out = new Float32Array(vec.length), sum = 0;
+  for (var i = 0; i < vec.length; i++) sum += vec[i] * vec[i];
+  var inv = sum ? 1 / Math.sqrt(sum) : 0;
+  for (var j = 0; j < vec.length; j++) out[j] = vec[j] * inv;
+  return out;
+}
+function ixDot_(a, ao, b, bo, dims) {
+  var s = 0;
+  for (var i = 0; i < dims; i++) s += a[ao + i] * b[bo + i];
+  return s;
+}
+/** Kleiner Zufallsgenerator mit festem Startwert: derselbe Bestand ergibt dieselben Gruppen (Wiederverwendung der Dateien). */
+function ixRandom_(seed) {
+  var x = seed >>> 0 || 1;
+  return function () { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 4294967296; };
+}
+
+// ---------- Gruppen (sphärisches k-Means) ----------
+
+/** Mittelpunkte für n Vektoren (Float32Array, normiert). Liefert Float32Array(k * dims), k = Zahl der Gruppen. */
+function ixKMeans_(vecs, n, dims, k, seed) {
+  if (k <= 1) return ixMeanCentroid_(vecs, n, dims);
+  var rnd = ixRandom_(seed), sample = [], i;
+  for (i = 0; i < n; i++) sample.push(i);
+  for (i = sample.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)), t = sample[i]; sample[i] = sample[j]; sample[j] = t; }
+  sample = sample.slice(0, Math.min(n, IX_KMEANS_SAMPLE_));
+  var cent = new Float32Array(k * dims);
+  for (var c0 = 0; c0 < k; c0++) cent.set(vecs.subarray(sample[c0 % sample.length] * dims, sample[c0 % sample.length] * dims + dims), c0 * dims);
+  var assign = new Int32Array(sample.length);
+  for (var it = 0; it < IX_KMEANS_ITER_; it++) {
+    var sums = new Float32Array(k * dims), counts = new Int32Array(k);
+    for (var s = 0; s < sample.length; s++) {
+      var best = ixNearest_(cent, k, dims, vecs, sample[s] * dims);
+      assign[s] = best; counts[best] += 1;
+      var o = sample[s] * dims, bo = best * dims;
+      for (var d = 0; d < dims; d++) sums[bo + d] += vecs[o + d];
+    }
+    for (var c = 0; c < k; c++) {
+      if (!counts[c]) { // leere Gruppe: neu mit einem zufälligen Vektor besetzen
+        var r = sample[Math.floor(rnd() * sample.length)];
+        cent.set(vecs.subarray(r * dims, r * dims + dims), c * dims);
+        continue;
+      }
+      var norm = 0;
+      for (var e = 0; e < dims; e++) norm += sums[c * dims + e] * sums[c * dims + e];
+      var inv = norm ? 1 / Math.sqrt(norm) : 0;
+      for (var f = 0; f < dims; f++) cent[c * dims + f] = sums[c * dims + f] * inv;
+    }
+  }
+  return cent;
+}
+function ixMeanCentroid_(vecs, n, dims) {
+  var sum = new Float32Array(dims);
+  for (var v = 0; v < n; v++) for (var d = 0; d < dims; d++) sum[d] += vecs[v * dims + d];
+  return ixNormalize_(sum);
+}
+function ixNearest_(cent, k, dims, vecs, o) {
+  var best = 0, bestS = -Infinity;
+  for (var c = 0; c < k; c++) {
+    var s = ixDot_(cent, c * dims, vecs, o, dims);
+    if (s > bestS) { bestS = s; best = c; }
+  }
+  return best;
+}
+function ixGroups_(n) { return n < IX_EXACT_BELOW_ ? 1 : Math.max(8, Math.min(256, Math.round(Math.sqrt(n)))); }
+
+// ---------- Stichwörter ----------
+
+/** Wortstämme eines Textes mit Gewicht (Titel und Karte zählen mehr als der Fließtext). */
+function ixAddTerms_(tf, text, weight, limit) {
+  var t = tokens(text);
+  if (limit) t = t.slice(0, limit);
+  for (var i = 0; i < t.length; i++) tf[t[i]] = (tf[t[i]] || 0) + weight;
+  return t.length * weight;
+}
+/**
+ * Zerlegt ein langes Wort in zwei bekannte Teile (deutsche Komposita: „Bestellvorschlag“ → „bestell“, „vorschlag“),
+ * auch mit Fugen-s. known(term) sagt, ob ein Teil im Bestand vorkommt. Liefert [] oder [links, rechts].
+ */
+function ixSplit_(term, known) {
+  if (term.length < 9 || /\d/.test(term)) return [];
+  for (var i = term.length - 4; i >= 4; i--) {
+    var right = term.slice(i), left = term.slice(0, i);
+    if (!known(right)) continue;
+    if (known(left)) return [left, right];
+    if (left.charAt(left.length - 1) === 's' && known(left.slice(0, -1)) && left.length > 4) return [left.slice(0, -1), right];
+  }
+  return [];
+}
+function ixLexShard_(term, n) { return storeHash_(term) % (n || IX_LEX_SHARDS_); }
+function ixContShard_(key, n) { return storeHash_(key) % (n || IX_CONT_SHARDS_); }
+/** Fingerabdruck dessen, was der Index von einem Ticket/einer Seite hält: ändert er sich, gehört es ins Delta. */
+function ixDocSig_(d) {
+  return storeHash_(JSON.stringify([d.title, d.url, d.status, d.res, d.stream, d.epic, d.space, d.updated, d.h || '', d.card ? cardSummary_(d.card) : '', !!d.cardVec, d.dl, d.jk])) + ':' + (d.chunks || []).length;
+}
+
+// ---------- Aufbau ----------
+
+/**
+ * Baut den Index aus Dokumenten: [{source, id, title, url, status, stream, epic, space, updated, res, card, cardVec,
+ * dl, jk, chunks: [{no, heading, text, vec}]}]. Vektoren als Zahlenlisten (normiert oder nicht). prev: altes Manifest
+ * (Mittelpunkte werden wiederverwendet, solange der Bestand ähnlich bleibt). Liefert {files: {name: inhalt}, manifest}.
+ */
+function ixAssemble_(docs, opts) {
+  opts = opts || {};
+  var lexN = opts.lexShards || IX_LEX_SHARDS_, contN = opts.contShards || IX_CONT_SHARDS_, metaN = opts.metaDocs || IX_META_DOCS_;
+  var dims = 0, items = [], vecList = [];
+  docs.forEach(function (d) { (d.chunks || []).forEach(function (ch) { if (ch.vec && !dims) dims = ch.vec.length; }); if (d.cardVec && !dims) dims = d.cardVec.length; });
+  // Verzeichnis
+  var meta = { key: [], src: [], id: [], title: [], url: [], st: [], res: [], sr: [], ep: [], sp: [], up: [], card: [], len: [], dl: [], jk: [], nch: [], sg: [] };
+  var tfs = [], vocab = {};
+  docs.forEach(function (d, i) {
+    meta.key.push(d.source + ':' + d.id); meta.src.push(d.source); meta.id.push(String(d.id)); meta.title.push(d.title || '');
+    meta.url.push(d.url || ''); meta.st.push(d.status || null); meta.res.push(d.res || null); meta.sr.push(d.stream || null);
+    meta.ep.push(d.epic || null); meta.sp.push(d.space || null); meta.up.push(d.updated ? new Date(d.updated).toISOString() : null);
+    meta.card.push(d.card ? cardSummary_(d.card) : ''); meta.dl.push(d.dl && d.dl.length ? d.dl : null); meta.jk.push(d.jk && d.jk.length ? d.jk : null);
+    meta.nch.push((d.chunks || []).length); meta.sg.push(d.sg || ixDocSig_(d));
+    var tf = {}, len = 0;
+    len += ixAddTerms_(tf, d.title || '', IX_TITLE_W_);
+    if (d.card) len += ixAddTerms_(tf, cardText_('', d.card), IX_CARD_W_);
+    if (d.terms) { // schon zerlegt (Index im Speicher): nicht noch einmal
+      var bt = d.terms.length > IX_BODY_TERMS_ ? d.terms.slice(0, IX_BODY_TERMS_) : d.terms;
+      for (var bi = 0; bi < bt.length; bi++) tf[bt[bi]] = (tf[bt[bi]] || 0) + IX_BODY_W_;
+      len += bt.length * IX_BODY_W_;
+    } else len += ixAddTerms_(tf, (d.chunks || []).map(function (ch) { return (ch.heading ? ch.heading + '\n' : '') + ch.text; }).join('\n'), IX_BODY_W_, IX_BODY_TERMS_);
+    meta.len.push(Math.round(len));
+    tfs.push(tf);
+    Object.keys(tf).forEach(function (t) { vocab[t] = (vocab[t] || 0) + 1; });
+    (d.chunks || []).forEach(function (ch) { if (ch.vec) { items.push(i * 1024 + ch.no); vecList.push(ch.vec); } });
+    if (d.cardVec) { items.push(i * 1024 + IX_CARD_NO_); vecList.push(d.cardVec); }
+  });
+  // Komposita: Teile zusätzlich (schwächer) aufnehmen, wenn beide Teile im Bestand vorkommen
+  var known = function (t) { return (vocab[t] || 0) >= 2; };
+  tfs.forEach(function (tf) {
+    Object.keys(tf).forEach(function (t) {
+      ixSplit_(t, known).forEach(function (part) { tf[part] = (tf[part] || 0) + tf[t] * IX_SPLIT_W_; });
+    });
+  });
+  var lex = [];
+  for (var s = 0; s < lexN; s++) lex.push({});
+  tfs.forEach(function (tf, i) {
+    Object.keys(tf).forEach(function (t) {
+      var sh = lex[ixLexShard_(t, lexN)];
+      sh[t] = (sh[t] ? sh[t] + ' ' : '') + i + ':' + (Math.round(tf[t] * 10) / 10);
+    });
+  });
+  var totalLen = meta.len.reduce(function (a, b) { return a + b; }, 0);
+  // Vektoren: normiert, 8 Bit, in Gruppen
+  var n = items.length, flat = new Float32Array(n * dims);
+  vecList.forEach(function (v, k) { var nv = ixNormalize_(v); flat.set(nv, k * dims); });
+  var prev = opts.prev || null, groups = opts.groups || ixGroups_(n), cent = null, clustered = opts.now || new Date().toISOString();
+  var reuse = prev && prev.dims === dims && prev.ver === opts.ver && prev.groups === groups && prev.cent_n &&
+    Math.abs(n - prev.cent_n) <= prev.cent_n * IX_RECLUSTER_GROWTH_ && prev.clustered &&
+    (new Date(opts.now || Date.now()) - new Date(prev.clustered)) < IX_RECLUSTER_DAYS_ * 86400000 && opts.prevCent;
+  if (reuse) { cent = opts.prevCent; clustered = prev.clustered; } else if (n) cent = ixKMeans_(flat, n, dims, groups, 12345 + n);
+  var parts = [];
+  for (var g = 0; g < groups; g++) parts.push([]);
+  for (var it = 0; it < n; it++) parts[groups > 1 ? ixNearest_(cent, groups, dims, flat, it * dims) : 0].push(it);
+  var files = {}, add = function (name, value) { files[name] = value; };
+  // Eine Gruppe kann auf mehrere Dateien verteilt sein (ungleich große Gruppen, lange Vektoren): part-<g>, part-<g>-1 …
+  var per = Math.max(50, Math.floor(STORE_FILE_FILL_ / 2 / ((dims || 1) * 4 / 3 + 12))), pieces = [];
+  parts.forEach(function (list, g) {
+    var count = Math.max(1, Math.ceil(list.length / per));
+    pieces.push(count);
+    for (var pc = 0; pc < count; pc++) {
+      var slice = list.slice(pc * per, (pc + 1) * per), ids = [];
+      if (opts.raw) { // Index im Speicher: normierte Vektoren direkt, ohne 8 Bit und Base64
+        var fl = new Float32Array(slice.length * dims);
+        slice.forEach(function (it, k) { fl.set(flat.subarray(it * dims, it * dims + dims), k * dims); ids.push(items[it]); });
+        add('part-' + g + (pc ? '-' + pc : ''), { ids: ids, f: fl });
+        continue;
+      }
+      var bytes = new Int8Array(slice.length * dims);
+      slice.forEach(function (it, k) { ixQuantize_(vecList[it], bytes, k * dims); ids.push(items[it]); });
+      add('part-' + g + (pc ? '-' + pc : ''), { ids: ids, v: ixB64Encode_(bytes) });
+    }
+  });
+  if (n) { var cb = new Int8Array(groups * dims); for (var c = 0; c < groups; c++) ixQuantize_(cent.subarray(c * dims, c * dims + dims), cb, c * dims); add('cent', { v: ixB64Encode_(cb) }); }
+  lex.forEach(function (sh, k) { add('lex-' + k, sh); });
+  // Originaltexte
+  var cont = [];
+  for (var q = 0; q < contN; q++) cont.push({});
+  docs.forEach(function (d) {
+    cont[ixContShard_(d.source + ':' + d.id, contN)][d.source + ':' + d.id] = (d.chunks || []).map(function (ch) {
+      return ch.heads && ch.heads.length ? [ch.no, ch.heading || '', ch.text || '', ch.heads] : [ch.no, ch.heading || '', ch.text || ''];
+    });
+  });
+  cont.forEach(function (sh, k) { add('cont-' + k, sh); });
+  var metaParts = Math.max(1, Math.ceil(docs.length / metaN));
+  for (var m = 0; m < metaParts; m++) {
+    var piece = {};
+    Object.keys(meta).forEach(function (f) { piece[f] = meta[f].slice(m * metaN, (m + 1) * metaN); });
+    add('meta-' + m, piece);
+  }
+  var manifest = { format: IX_FORMAT_, ver: opts.ver || '', emb: opts.emb || '', dims: dims, lex_shards: lexN, cont_shards: contN, groups: groups, items: n, docs: docs.length,
+    meta_parts: metaParts, avgdl: docs.length ? totalLen / docs.length : 1, clustered: clustered, cent_n: reuse ? prev.cent_n : n,
+    sizes: parts.map(function (l) { return l.length; }), pieces: pieces, store_fp: opts.storeFp || '', built: opts.now || new Date().toISOString() };
+  return { files: files, manifest: manifest };
+}
+
+/** Kurze Zeile aus der Karte für Verzeichnis und Reranker. */
+function cardSummary_(card) {
+  return [card.r, card.o ? 'Objekt: ' + card.o : '', card.p ? 'Prozess: ' + card.p : '', card.ch ? 'Änderung: ' + card.ch : '']
+    .filter(String).join(' · ').slice(0, 400);
+}
+
+// ---------- Lesen ----------
+
+/**
+ * Lesesicht auf eine Fassung. source liefert die Teile: memory (alles schon da) oder drive (Manifest mit Datei-IDs,
+ * Laden über Cache und Drive). Merkt sich innerhalb einer Ausführung alles, was schon geladen ist.
+ */
+function IxView(manifest, source) {
+  this.m = manifest;
+  this.src = source;
+  this.memo = {};
+  this.parts = {};
+  this.timing = { load: 0, parse: 0, files: 0, cache_hits: 0 };
+}
+IxView.prototype.get_ = function (names) {
+  var self = this, want = names.filter(function (n) { return !(n in self.memo); });
+  if (want.length) {
+    var t0 = Date.now(), got = this.src.load(want, this.timing);
+    want.forEach(function (n) { self.memo[n] = got[n] === undefined ? null : got[n]; });
+    this.timing.load += Date.now() - t0;
+  }
+  var out = {};
+  names.forEach(function (n) { out[n] = self.memo[n]; });
+  return out;
+};
+/** Verzeichnis aller Tickets/Seiten (zusammengesetzt aus seinen Teilen). */
+IxView.prototype.meta = function () {
+  if (this.metaAll) return this.metaAll;
+  var names = [];
+  for (var m = 0; m < (this.m.meta_parts || 1); m++) names.push('meta-' + m);
+  var got = this.get_(names), all = null;
+  names.forEach(function (n) {
+    var p = got[n];
+    if (!p) throw new SourceUnavailable('Index unvollständig (' + n + ' fehlt). Im Editor indexAktualisieren ausführen.');
+    if (!all) { all = {}; Object.keys(p).forEach(function (f) { all[f] = []; }); }
+    Object.keys(p).forEach(function (f) { Array.prototype.push.apply(all[f], p[f]); });
+  });
+  all.pos = {};
+  all.key.forEach(function (k, i) { all.pos[k] = i; });
+  this.metaAll = all;
+  return all;
+};
+IxView.prototype.centroids = function () {
+  if (this.cent !== undefined) return this.cent;
+  var c = this.get_(['cent']).cent;
+  this.cent = c ? ixFloat_(ixB64Decode_(c.v), this.m.dims) : null;
+  return this.cent;
+};
+/** Vektoren einer Gruppe: {ids, vecs: Float32Array}. */
+IxView.prototype.partitions = function (list) {
+  var self = this, want = list.filter(function (g) { return !self.parts[g]; }), names = [];
+  want.forEach(function (g) {
+    for (var pc = 0; pc < ((self.m.pieces || [])[g] || 1); pc++) names.push('part-' + g + (pc ? '-' + pc : ''));
+  });
+  if (names.length) {
+    var got = this.get_(names), t0 = Date.now();
+    want.forEach(function (g) {
+      var ids = [], chunks = [], total = 0;
+      for (var pc = 0; pc < ((self.m.pieces || [])[g] || 1); pc++) {
+        var p = got['part-' + g + (pc ? '-' + pc : '')];
+        if (!p) continue;
+        Array.prototype.push.apply(ids, p.ids);
+        var v = p.f || ixFloat_(ixB64Decode_(p.v), self.m.dims);
+        chunks.push(v); total += v.length;
+      }
+      var vecs = chunks.length === 1 ? chunks[0] : new Float32Array(total), at = 0;
+      if (chunks.length > 1) chunks.forEach(function (v) { vecs.set(v, at); at += v.length; });
+      self.parts[g] = { ids: ids, vecs: chunks.length ? vecs : new Float32Array(0) };
+    });
+    this.timing.parse += Date.now() - t0;
+  }
+  return list.map(function (g) { return self.parts[g]; });
+};
+IxView.prototype.lex = function (terms) {
+  var shards = {}, names = [];
+  var n = this.m.lex_shards;
+  terms.forEach(function (t) { var s = ixLexShard_(t, n); if (!shards[s]) { shards[s] = true; names.push('lex-' + s); } });
+  var got = this.get_(names), out = {};
+  terms.forEach(function (t) { var sh = got['lex-' + ixLexShard_(t, n)]; out[t] = sh && Object.prototype.hasOwnProperty.call(sh, t) ? sh[t] : ''; });
+  return out;
+};
+/** Abschnitte von Tickets/Seiten: {key: [[no, überschrift, text, überschriften?]]}. */
+IxView.prototype.content = function (keys) {
+  var names = [], seen = {}, cn = this.m.cont_shards;
+  keys.forEach(function (k) { var n = 'cont-' + ixContShard_(k, cn); if (!seen[n]) { seen[n] = true; names.push(n); } });
+  var got = this.get_(names), out = {};
+  keys.forEach(function (k) { var sh = got['cont-' + ixContShard_(k, cn)]; out[k] = (sh && sh[k]) || []; });
+  return out;
+};
+
+/** Quelle für einen Index, der schon ganz im Speicher liegt (Testdaten, Live ohne Drive-Speicher). */
+function IxMemorySource(files) { this.files = files; }
+IxMemorySource.prototype.load = function (names) {
+  var self = this, out = {};
+  names.forEach(function (n) { out[n] = self.files[n] === undefined ? null : self.files[n]; });
+  return out;
+};
+
+/**
+ * Quelle für den Index im Drive: Teile über Cache (unveränderlicher Inhalt, Schlüssel = Fingerabdruck), sonst aus
+ * Drive, mehrere Dateien gleichzeitig über die Drive-API (nur lesend, GET), ersatzweise einzeln über DriveApp.
+ */
+function IxDriveSource(manifest) { this.m = manifest; }
+IxDriveSource.prototype.load = function (names, timing) {
+  var self = this, cache = CacheService.getScriptCache(), refs = {}, keys = [];
+  names.forEach(function (n) {
+    var f = self.m.files[n];
+    if (!f) return;
+    refs[n] = f;
+    for (var p = 0; p < (f.pieces || 1); p++) keys.push('ix:' + f.hash + ':' + p);
+  });
+  var hit = {};
+  for (var i = 0; i < keys.length; i += 100) {
+    try { var part = cache.getAll(keys.slice(i, i + 100)); Object.keys(part).forEach(function (k) { hit[k] = part[k]; }); } catch (e) { /* Cache nicht verfügbar: Drive */ }
+  }
+  var out = {}, missing = [];
+  Object.keys(refs).forEach(function (n) {
+    var f = refs[n], text = '';
+    for (var p = 0; p < (f.pieces || 1); p++) {
+      var piece = hit['ix:' + f.hash + ':' + p];
+      if (piece === undefined || piece === null) { text = null; break; }
+      text += piece;
+    }
+    if (text === null) missing.push(n); else { out[n] = text; timing.cache_hits += 1; }
+  });
+  if (missing.length) {
+    var texts = driveReadFiles_(missing.map(function (n) { return refs[n].id; }));
+    var put = {};
+    missing.forEach(function (n, k) {
+      var text = texts[k], f = refs[n];
+      if (text === null) return;
+      if (textHash_(text) !== f.hash) throw new SourceUnavailable('Indexdatei ' + n + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
+      out[n] = text;
+      for (var p = 0; p * IX_PIECE_ < text.length || p === 0; p++) put['ix:' + f.hash + ':' + p] = text.slice(p * IX_PIECE_, (p + 1) * IX_PIECE_);
+    });
+    timing.files += missing.length;
+    try { ixCachePut_(cache, put); } catch (e) { /* Cache voll: nur langsamer */ }
+  }
+  var parsed = {};
+  Object.keys(out).forEach(function (n) { parsed[n] = JSON.parse(out[n]); });
+  return parsed;
+};
+function ixCachePut_(cache, put) {
+  var keys = Object.keys(put), batch = {}, size = 0;
+  keys.forEach(function (k) {
+    batch[k] = put[k]; size += put[k].length;
+    if (size > 900000) { cache.putAll(batch, IX_CACHE_SECONDS_); batch = {}; size = 0; }
+  });
+  if (Object.keys(batch).length) cache.putAll(batch, IX_CACHE_SECONDS_);
+}
+
+
+/**
+ * Die aktive Fassung: {main: manifest, delta: {manifest, files} oder null, gone: [schlüssel]} oder null, wenn noch
+ * kein Index gebaut ist. Der Zeiger liegt eine Minute im Cache; Manifest und Delta sind unveränderlich (Fingerabdruck).
+ */
+function ixActive_(store) {
+  var cache = CacheService.getScriptCache(), raw = null;
+  try { raw = cache.get('ix:active'); } catch (e) { raw = null; }
+  var ptr = raw ? JSON.parse(raw) : store.read_(IX_ACTIVE_);
+  if (!ptr || !ptr.main) return null;
+  if (!raw) { try { cache.put('ix:active', JSON.stringify(ptr), IX_ACTIVE_SECONDS_); } catch (e) { /* egal */ } }
+  return ixLoadPointer_(ptr);
+}
+/** Manifest und Delta zu einem Zeiger {main, delta, gone} laden. */
+function ixLoadPointer_(ptr) {
+  var files = { main: ptr.main };
+  if (ptr.delta) files.delta = ptr.delta;
+  var got = new IxDriveSource({ files: files }).load(Object.keys(files), { cache_hits: 0, files: 0 });
+  if (!got.main) throw new SourceUnavailable('Suchindex nicht lesbar. Im Editor indexAktualisieren ausführen.');
+  return { main: got.main, delta: got.delta || null, gone: ptr.gone || [], at: ptr.at || null };
+}
+
+// ======================================================= IndexBuild.gs
+
+/**
+ * Aufbau des Suchindex (Index.gs) aus dem Speicher des Abgleichs (Store.gs). Läuft am Ende jedes Abgleichs, wenn
+ * Zeit bleibt, und im Editor mit indexAktualisieren.
+ *
+ * Zwei Teile, wie bei Suchmaschinen üblich:
+ *   Haupt-Index  alle Tickets/Seiten, in viele kleine Dateien geteilt. Neu gebaut nach einem Vollabgleich, einmal am
+ *                Tag, bei neuer Embedding-Version oder wenn das Delta zu groß wird.
+ *   Delta        was sich seit dem Haupt-Index geändert hat (höchstens IX_DELTA_MAX_ Tickets/Seiten), eine Datei.
+ *                Es ersetzt die gleichnamigen Einträge des Haupt-Index; gone nennt, was es nicht mehr gibt.
+ * So kostet ein Abgleich alle 15 Minuten nur eine Datei, und Änderungen sind trotzdem sofort auffindbar.
+ *
+ * Sicherheit der Daten: Ein Haupt-Index wird erst aktiv, wenn alle seine Dateien geschrieben sind (ein Schreibvorgang
+ * auf den Zeiger). Läuft die Zeit ab, bleibt die alte Fassung aktiv und der nächste Lauf macht weiter (gleicher
+ * Inhalt, gleiche Dateinamen). Eine neue Embedding-Version wird erst aktiv, wenn alles neu eingebettet ist.
+ * Der Zeiger behält die vorige Fassung (indexZurueck); Dateien, auf die keine der beiden zeigt, kommen in den Papierkorb.
+ */
+
+var IX_DELTA_MAX_ = 300;         // so viele geänderte Tickets/Seiten fasst das Delta, sonst neuer Haupt-Index
+var IX_MAIN_HOURS_ = 24;         // spätestens so oft ein neuer Haupt-Index
+var IX_BUILD_SECONDS_ = 300;     // Zeitrahmen im Editor (6-Minuten-Grenze von Apps Script)
+var IX_CARD_EMBED_ = 1500;       // so viele Karten-Vektoren je Lauf höchstens
+var IX_DELTA_BYTES_ = 3000000;   // so groß darf das Delta werden (es wird bei jeder Suche geladen)
+
+/**
+ * Tickets/Seiten aus dem Speicher, wie der Index sie braucht. Nur, was mit der aktuellen Einstellung zerlegt und
+ * eingebettet ist; der Rest zählt als wartend. Karten-Vektoren werden mit Version geführt und fehlende nachgerechnet.
+ * Ohne Vertex (emb „hashing@…“) rechnet der Offline-Embedder alle Vektoren beim Aufbau, nicht bei jeder Suche.
+ */
+function ixStoreDocs_(c, emb, deadline) {
+  var store = c.store, s = c.settings, meta = store.meta(), marker = storeMarker_(s), cards = cardsRead_(store), offline = /^hashing@/.test(emb);
+  var out = { list: [], waiting: 0, waitingKeys: {}, total: 0, cardsMade: 0, cardsOpen: 0 }, needCard = [];
+  RAG_SOURCES_.forEach(function (src) {
+    for (var n = 0; n < STORE_SHARDS_[src]; n++) {
+      var sh = store.shard(src, n);
+      Object.keys(sh.docs).forEach(function (id) {
+        var m = meta.docs[src][id], key = src + ':' + id;
+        if (!m) return; // Rest eines abgebrochenen Laufs
+        out.total += 1;
+        var rows = sh.docs[id], ok = m.m === marker;
+        var chunks = rows.map(function (row) {
+          if (!offline && !row[3]) ok = false;
+          var ch = { no: row[0], heading: row[1] || '', text: row[2] || '', vec: !offline && row[3] ? ixB64Decode_(row[3]) : null, heads: row[4] || null };
+          if (offline) { ch.vec = null; ch.embedText = (m.t + (ch.heading ? ' › ' + ch.heading : '') + '\n' + ch.text).trim(); }
+          return ch;
+        });
+        if (!ok) { out.waiting += 1; out.waitingKeys[key] = true; return; }
+        var card = src === 'jira' ? cards.cards[id] : null;
+        if (card && !card.r) card = null;
+        var d = { source: src, id: id, title: m.t || '', url: m.u || '', status: m.st || null, res: m.rs || null, stream: m.sr || null,
+          epic: m.ep || null, space: m.sp || null, updated: m.up || null, dl: m.dl || null, jk: m.jk || null, h: m.h || '',
+          card: card, cardVec: null, chunks: chunks };
+        if (card && !offline) {
+          if (card.vec && card.ev === emb) d.cardVec = ixB64Decode_(card.vec); else needCard.push(d);
+        }
+        out.list.push(d);
+      });
+    }
+  });
+  if (offline) {
+    // Ohne Vertex: Vektoren mit dem Offline-Embedder (ohne Netz, schnell); die Suche nutzt dann denselben.
+    var hashing = new HashingEmbedder(), texts = [], at = [];
+    out.list.forEach(function (d) {
+      d.chunks.forEach(function (ch) { texts.push(ch.embedText); at.push(ch); delete ch.embedText; });
+      if (d.card) { texts.push(cardText_(d.title, d.card)); at.push(d); }
+    });
+    hashing.embed(texts).forEach(function (v, k) { if (at[k].chunks) at[k].cardVec = v; else at[k].vec = v; });
+  }
+  if (needCard.length) {
+    var embedder = storeSyncEmbedder_(c), todo = needCard.slice(0, IX_CARD_EMBED_);
+    for (var i = 0; embedder && i < todo.length; i += 50) {
+      if (Date.now() > deadline - 60000) break;
+      var part = todo.slice(i, i + 50);
+      try {
+        var vecs = embedder.embed(part.map(function (d) { return cardText_(d.title, d.card); }), EMB_TASK_DOC_);
+        part.forEach(function (d, k) { d.card.vec = packVector_(vecs[k]); d.card.ev = emb; d.cardVec = ixB64Decode_(d.card.vec); out.cardsMade += 1; });
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable)) throw exc;
+        break; // ohne Karten-Vektor weiter; der nächste Lauf versucht es wieder
+      }
+    }
+    if (out.cardsMade) store.write_(CARDS_FILE_, cards);
+    out.cardsOpen = needCard.length - out.cardsMade;
+  }
+  out.list.forEach(function (d) { d.sg = ixDocSig_(d); });
+  return out;
+}
+
+/** Aktualisiert den Index. opts: {full: Haupt-Index erzwingen, deadline: Zeitpunkt in ms}. Liefert einen Bericht. */
+function indexBuild_(c, opts) {
+  opts = opts || {};
+  var store = c.store, s = c.settings, t0 = Date.now(), deadline = opts.deadline || t0 + IX_BUILD_SECONDS_ * 1000;
+  var ver = storeMarker_(s), emb = s.embeddings === 'vertex' ? embeddingVersion_(s.vertexEmbeddingModel, s.embeddingDims) : new HashingEmbedder().version();
+  var ptr = store.read_(IX_ACTIVE_), cur = null, now = new Date().toISOString();
+  if (ptr && ptr.main) {
+    try { cur = ixLoadPointer_(ptr); } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; cur = null; }
+  }
+  var docs = ixStoreDocs_(c, emb, deadline);
+  var res = { state: '', docs: docs.list.length, waiting: docs.waiting, cards: docs.cardsMade, cards_open: docs.cardsOpen, written: 0, trashed: 0, ms: 0 };
+  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; if (docs.cardsMade) store.save(); return res; };
+  if (cur && cur.main.ver !== ver && docs.waiting > 0) {
+    return done('wartet', 'Neue Einstellung: ' + docs.waiting + ' von ' + docs.total + ' Tickets/Seiten werden noch eingebettet, bis dahin bleibt der alte Index aktiv');
+  }
+  if (!docs.list.length) return done('leer', 'Im Speicher ist noch nichts fertig eingebettet');
+  var age = cur ? Date.now() - new Date(cur.main.built).getTime() : Infinity;
+  var needMain = opts.full || !cur || cur.main.ver !== ver || cur.main.format !== IX_FORMAT_ || age > IX_MAIN_HOURS_ * 3600000;
+  if (!needMain) {
+    var mm = new IxView(cur.main, new IxDriveSource(cur.main)).meta(), present = {}, changed = [];
+    docs.list.forEach(function (d) {
+      var key = d.source + ':' + d.id, i = mm.pos[key];
+      present[key] = true;
+      if (i === undefined || mm.sg[i] !== d.sg) changed.push(d);
+    });
+    // Was es im Speicher nicht mehr gibt (Vollabgleich hat es entfernt). Wartendes bleibt mit dem alten Stand sichtbar.
+    var gone = mm.key.filter(function (k) { return !present[k] && !docs.waitingKeys[k]; });
+    var deltaRef = null;
+    if (changed.length > IX_DELTA_MAX_) changed = null;
+    else if (changed.length) {
+      var d = ixAssemble_(changed, { ver: ver, emb: emb, lexShards: 1, contShards: 1, metaDocs: 1e9, groups: 1, now: now });
+      var deltaText = JSON.stringify({ manifest: d.manifest, files: d.files });
+      // Das Delta wird bei jeder Suche ganz geladen: wird es zu groß, lieber einen neuen Haupt-Index
+      if (utf8Len_(deltaText) <= Math.min(IX_DELTA_BYTES_, STORE_FILE_FILL_)) deltaRef = store.putIndexFile_(deltaText); else changed = null;
+    }
+    if (changed) {
+      var same = (deltaRef ? deltaRef.hash : '') === (ptr.delta ? ptr.delta.hash : '') && JSON.stringify(gone) === JSON.stringify(ptr.gone || []);
+      if (same) return done('aktuell', 'Keine Änderung seit dem letzten Lauf');
+      ixSwitch_(store, { main: ptr.main, delta: deltaRef, gone: gone }, ptr);
+      return done('delta', changed.length + ' geändert, ' + gone.length + ' entfernt seit dem Haupt-Index');
+    }
+  }
+  var prevCent = null;
+  if (cur && cur.main.ver === ver && cur.main.items) {
+    try { prevCent = new IxView(cur.main, new IxDriveSource(cur.main)).centroids(); } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; }
+  }
+  var a = ixAssemble_(docs.list, { prev: cur ? cur.main : null, prevCent: prevCent, ver: ver, emb: emb, now: now });
+  var names = Object.keys(a.files), refs = {};
+  for (var i = 0; i < names.length; i++) {
+    if (Date.now() > deadline) {
+      return done('teilweise', (i) + ' von ' + names.length + ' Dateien geschrieben; der nächste Lauf macht weiter, bis dahin bleibt der alte Index aktiv');
+    }
+    refs[names[i]] = store.putIndexFile_(JSON.stringify(a.files[names[i]]));
+  }
+  a.manifest.files = refs;
+  var mainRef = store.putIndexFile_(JSON.stringify(a.manifest));
+  var next = ixSwitch_(store, { main: mainRef, delta: null, gone: [] }, ptr);
+  res.trashed = ixGc_(store, next, deadline);
+  return done('neu', 'Haupt-Index mit ' + a.manifest.docs + ' Tickets/Seiten, ' + a.manifest.items + ' Vektoren in ' + a.manifest.groups + ' Gruppen');
+}
+
+/** Schaltet auf die neue Fassung um (ein Schreibvorgang) und merkt sich die vorige. */
+function ixSwitch_(store, next, ptr) {
+  next.v = 1;
+  next.at = new Date().toISOString();
+  next.prev = ptr && ptr.main ? { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: ptr.at || null } : null;
+  store.write_(IX_ACTIVE_, next);
+  store.save();
+  try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach einer Minute ab */ }
+  return next;
+}
+
+/** Dateien, auf die weder die aktive noch die vorige Fassung zeigt, in den Papierkorb. Liefert die Anzahl. */
+function ixGc_(store, ptr, deadline) {
+  var keep = {};
+  [ptr, ptr.prev].forEach(function (p) {
+    if (!p || !p.main) return;
+    keep[p.main.hash] = true;
+    if (p.delta) keep[p.delta.hash] = true;
+    var m = ixLoadPointer_(p).main;
+    Object.keys(m.files || {}).forEach(function (n) { keep[m.files[n].hash] = true; });
+  });
+  var n = 0;
+  store.indexFileNames_().forEach(function (name) {
+    var hash = name.slice('reqalign-ix-'.length, -'.json'.length);
+    if (keep[hash] || Date.now() > deadline) return;
+    store.trashIndexFile_(name);
+    n += 1;
+  });
+  return n;
+}
+
+function indexSummary_(r) {
+  return 'Index ' + r.state + (r.note ? ': ' + r.note : '') + '. ' + r.docs + ' Tickets/Seiten' + (r.waiting ? ', ' + r.waiting + ' warten aufs Einbetten' : '') +
+    (r.cards ? ', ' + r.cards + ' Karten-Vektoren neu' : '') + (r.cards_open ? ', ' + r.cards_open + ' Karten-Vektoren offen' : '') +
+    ', ' + r.written + ' Dateien geschrieben' + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
+}
+
+/** Im Editor ausführen: baut den Haupt-Index neu (läuft auch automatisch nach dem Abgleich). */
+function indexAktualisieren() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { skipped: true }; }
+  try {
+    var r = indexBuild_(c, { full: true });
+    Logger.log(indexSummary_(r) + (r.state === 'teilweise' ? ' Bitte indexAktualisieren noch einmal ausführen.' : ''));
+    return r;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Im Editor ausführen: schaltet auf die vorige Fassung des Index zurück (und mit einem zweiten Aufruf wieder vor). */
+function indexZurueck() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { skipped: true }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.prev) { Logger.log('Es gibt keine vorige Fassung.'); return { switched: false }; }
+    ixSwitch_(c.store, { main: ptr.prev.main, delta: ptr.prev.delta, gone: ptr.prev.gone || [] }, ptr);
+    Logger.log('Zurückgeschaltet auf die Fassung vom ' + (ptr.prev.at || 'unbekannt') + '.');
+    return { switched: true, at: ptr.prev.at };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ======================================================= Search.gs
+
+/**
+ * Suche auf dem Index (Index.gs). Vier Wege, jeder findet Kandidaten (Tickets/Seiten):
+ *
+ *   Bedeutung    Vektor der Anfrage (Aufgabentyp RETRIEVAL_QUERY) gegen die Abschnitte, nur in den nächsten Gruppen (IVF)
+ *   Karte        derselbe Vektor gegen die Karten (Kurzfassung des Anliegens je Ticket)
+ *   Stichwörter  BM25 über Titel, Karte und Text je Ticket/Seite, deutsche Komposita auch in Teilen
+ *   Schlüssel    Ticket-Schlüssel in der Anfrage (ABC-123): das Ticket selbst und Seiten, die es nennen
+ *
+ * Zusammenführen: Jeder Weg behält seine besten Kandidaten sicher (geschützte Plätze), der Rest wird nach
+ * Reciprocal Rank Fusion aufgefüllt. So verdrängt ein starker Weg die Funde eines anderen nicht. Je Ticket/Seite
+ * zählt ein Platz; mitgegeben werden der beste Abschnitt nach Bedeutung und der beste nach Stichwörtern.
+ *
+ * Der Vektor der Anfrage passt nur zu einem Index derselben Embedding-Version. Fällt Vertex aus oder passt die
+ * Version nicht, sucht nur der Weg über die Stichwörter, mit Hinweis; falsche Vergleiche gibt es nicht.
+ *
+ * Ergebnis wie bisher: {rows: [{chunk_id, source, doc_id, chunk_no, heading, text, rrf, lead, lex, cov, vec, card,
+ * card_sim, title, url, status, stream, epic, space, updated}], vector, lexical, terms, embedder, timing, trace}.
+ */
+
+var RAG_POOL_ = 60;              // so weit zählt der Rang je Weg
+var RAG_RERANK_ = 60;            // so viele Tickets/Seiten gehen an den Reranker
+var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
+var RAG_LEX_WEIGHT_ = 1;         // Gewichte beim Auffüllen
+var RAG_VEC_WEIGHT_ = 2;
+var RAG_CARD_WEIGHT_ = 1.5;
+var RAG_PROTECT_ = { vec: 30, card: 20, lex: 10, lexShort: 20 }; // sichere Plätze je Weg (kurze Stichwort-Anfragen: mehr für Stichwörter)
+var RAG_SHORT_TERMS_ = 4;        // bis zu so vielen Wörtern gilt eine Anfrage als kurz
+var RAG_TERM_SHARE_MAX_ = 0.4;   // Wörter in mehr als diesem Anteil aller Tickets/Seiten tragen nichts bei
+var RAG_KEY_ = /\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g;
+
+/** Reciprocal Rank Fusion (0 = nicht unter den Kandidaten dieses Wegs). */
+function ragFuse_(lexRank, vecRank, wl, wv, cardRank, wc) {
+  var f = function (rank, w) { return rank ? w / (RAG_RRF_K_ + rank) : 0; };
+  return f(lexRank, wl) + f(vecRank, wv) + f(cardRank || 0, wc || 0);
+}
+
+function IndexRetriever(c) { this.c = c; this.segs = null; }
+
+/** Haupt-Index und Delta (Drive) oder ein Index im Speicher (Testdaten, Live ohne Drive-Speicher). */
+IndexRetriever.prototype.segments_ = function () {
+  if (this.segs) return this.segs;
+  var c = this.c, t0 = Date.now(), segs = [];
+  if (c.store) {
+    var act = ixActive_(c.store);
+    if (!act) throw new SourceUnavailable('Der Suchindex ist noch nicht gebaut. Er entsteht beim nächsten Abgleich, sofort im Editor mit indexAktualisieren.');
+    segs.push({ m: act.main, view: new IxView(act.main, new IxDriveSource(act.main)), mask: {} });
+    if (act.delta) segs.push({ m: act.delta.manifest, view: new IxView(act.delta.manifest, new IxMemorySource(act.delta.files)), mask: {} });
+    var hide = {};
+    act.gone.forEach(function (k) { hide[k] = true; });
+    if (act.delta) segs[1].view.meta().key.forEach(function (k) { hide[k] = true; });
+    segs[0].mask = hide; // im Haupt-Index verdeckt: geändert (steht im Delta) oder entfernt
+  } else {
+    var b = new MemoryRetriever(c).build_(), byKey = {}, docs = [];
+    b.chunks.forEach(function (ch) {
+      var key = ch.doc.source + ':' + ch.doc.id, d = byKey[key];
+      if (!d) {
+        d = byKey[key] = { source: ch.doc.source, id: ch.doc.id, title: ch.doc.title, url: ch.doc.url, status: ch.doc.status, stream: ch.doc.stream,
+          epic: ch.doc.epic, space: ch.doc.space, updated: ch.doc.updated, chunks: [], terms: [] };
+        docs.push(d);
+      }
+      d.chunks.push({ no: ch.chunk_no, heading: ch.heading, text: ch.text, vec: ch.vec });
+      Array.prototype.push.apply(d.terms, ch.terms);
+    });
+    var a = ixAssemble_(docs, { ver: 'memory', emb: c.embedder.version(), lexShards: 8, contShards: 8, raw: true });
+    segs.push({ m: a.manifest, view: new IxView(a.manifest, new IxMemorySource(a.files)), mask: {} });
+  }
+  this.loadMs = Date.now() - t0;
+  this.segs = segs;
+  return segs;
+};
+
+IndexRetriever.prototype.search = function (text, opts) {
+  opts = opts || {};
+  var c = this.c, t0 = Date.now(), segs = this.segments_(), tSeg = Date.now();
+  var sources = opts.sources || RAG_SOURCES_, skip = {};
+  (opts.exclude || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
+  var qTerms = distinct_(tokens(text)).slice(0, 64);
+  var main = segs[0].m, notes = [];
+  // Vektor der Anfrage, nur wenn er zum Index passt
+  var q = null, tq = Date.now();
+  if (main.dims && main.emb && main.emb === c.embedder.version()) {
+    try {
+      var raw = c.embedder.embed([String(text)], EMB_TASK_QUERY_)[0];
+      if (c.embedder.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
+    } catch (exc) {
+      if (!(exc instanceof LlmUnavailable)) throw exc;
+    }
+  }
+  if (main.dims && !q) notes.push('Suche nach Bedeutung gerade nicht möglich, nur nach Stichwörtern.');
+  var tEmbed = Date.now() - tq;
+  var cand = {}, list = [];
+  var get = function (seg, i) {
+    var meta = seg.view.meta(), key = meta.key[i], d = cand[key];
+    if (!d) { d = cand[key] = { key: key, seg: seg, i: i, lex: null, cov: 0, vec: null, vecNo: null, card: null, meta: false }; list.push(d); }
+    return d;
+  };
+  var allowed = function (seg, i) {
+    var meta = seg.view.meta(), key = meta.key[i];
+    return sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
+  };
+  // Stichwörter: BM25 je Ticket/Seite
+  var tl = Date.now(), N = 0;
+  segs.forEach(function (seg) { N += seg.m.docs; });
+  var post = segs.map(function (seg) { return seg.view.lex(qTerms); }), df = {};
+  qTerms.forEach(function (t) {
+    df[t] = 0;
+    post.forEach(function (p) { if (p[t]) df[t] += p[t].split(' ').length; });
+  });
+  var useTerms = qTerms.filter(function (t) { return df[t] > 0 && df[t] <= Math.max(3, N * RAG_TERM_SHARE_MAX_); });
+  segs.forEach(function (seg, si) {
+    var meta = seg.view.meta(), avgdl = main.avgdl || 1, hits = {};
+    useTerms.forEach(function (t) {
+      if (!post[si][t]) return;
+      var idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
+      post[si][t].split(' ').forEach(function (p) {
+        var c2 = p.indexOf(':'), i = Number(p.slice(0, c2)), tf = Number(p.slice(c2 + 1));
+        if (!allowed(seg, i)) return;
+        var h = hits[i] || (hits[i] = { s: 0, n: 0 });
+        h.s += idf * tf * (IX_BM25_K1_ + 1) / (tf + IX_BM25_K1_ * (1 - IX_BM25_B_ + IX_BM25_B_ * meta.len[i] / avgdl));
+        h.n += 1;
+      });
+    });
+    Object.keys(hits).forEach(function (i) {
+      var d = get(seg, Number(i));
+      d.lex = hits[i].s;
+      d.cov = qTerms.length ? hits[i].n / qTerms.length : 0;
+    });
+  });
+  var tLex = Date.now() - tl;
+  // Bedeutung: Abschnitte und Karten in den Gruppen nahe der Anfrage
+  var td = Date.now(), scanned = 0;
+  if (q) {
+    segs.forEach(function (seg) {
+      var m = seg.m;
+      if (!m.items) return;
+      var order = [0];
+      if (m.groups > 1) {
+        var cent = seg.view.centroids(), gs = [];
+        for (var g = 0; g < m.groups; g++) gs.push([ixDot_(cent, g * m.dims, q, 0, m.dims), g]);
+        gs.sort(function (a, b) { return b[0] - a[0]; });
+        order = gs.map(function (x) { return x[1]; });
+      }
+      var at = 0, seen = 0, docsHit = {}, nDocs = 0;
+      var scan = function (count) {
+        var take = order.slice(at, at + count);
+        at += take.length;
+        seg.view.partitions(take).forEach(function (p) {
+          for (var k = 0; k < p.ids.length; k++) {
+            var id = p.ids[k], i = Math.floor(id / 1024), no = id % 1024;
+            if (!allowed(seg, i)) continue;
+            var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = get(seg, i);
+            if (no === IX_CARD_NO_) { if (d.card === null || sim > d.card) d.card = sim; }
+            else if (d.vec === null || sim > d.vec || (sim === d.vec && no < d.vecNo)) { d.vec = sim; d.vecNo = no; }
+            if (!docsHit[i]) { docsHit[i] = true; nDocs += 1; }
+          }
+          seen += p.ids.length;
+        });
+      };
+      // mindestens IX_NPROBE_ Gruppen und IX_MIN_SCAN_ aller Vektoren; reicht es nicht für genug Kandidaten, weitere Gruppen
+      var first = 0, sum = 0;
+      while (first < order.length && (first < IX_NPROBE_ || sum < m.items * IX_MIN_SCAN_)) { sum += (m.sizes || [])[order[first]] || 0; first += 1; }
+      scan(Math.max(1, first));
+      while (at < order.length && nDocs < RAG_POOL_ * 2) scan(4);
+      scanned += seen;
+    });
+  }
+  var tDense = Date.now() - td;
+  // Ticket-Schlüssel in der Anfrage
+  var keys = distinct_(String(text).match(RAG_KEY_) || []);
+  if (keys.length) {
+    segs.forEach(function (seg) {
+      var meta = seg.view.meta();
+      for (var i = 0; i < meta.key.length; i++) {
+        if (!allowed(seg, i)) continue;
+        if ((meta.src[i] === 'jira' && keys.indexOf(meta.id[i]) >= 0) || (meta.jk[i] && meta.jk[i].some(function (k) { return keys.indexOf(k) >= 0; }))) get(seg, i).meta = true;
+      }
+    });
+  }
+  // Zusammenführen: Rang je Weg, geschützte Plätze, Rest nach RRF
+  var tf0 = Date.now(), ranks = {};
+  ['lex', 'vec', 'card'].forEach(function (route) {
+    var r = sortBy(list.filter(function (d) { return d[route] !== null; }), function (d) { return [-d[route], d.key]; });
+    r.forEach(function (d, n) { d[route + 'Rank'] = n < RAG_POOL_ ? n + 1 : 0; });
+    ranks[route] = r;
+  });
+  list.forEach(function (d) {
+    d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_, d.cardRank, RAG_CARD_WEIGHT_) + (d.meta ? 1 : 0);
+  });
+  var chosen = {}, pick = [];
+  var take = function (d) { if (!chosen[d.key]) { chosen[d.key] = true; pick.push(d); } };
+  list.filter(function (d) { return d.meta; }).forEach(take);
+  var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
+  ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
+  ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
+  ranks.lex.slice(0, lexProtect).forEach(take);
+  sortBy(list.filter(function (d) { return d.rrf > 0; }), function (d) { return [-d.rrf, d.key]; }).forEach(function (d) { if (pick.length < RAG_RERANK_) take(d); });
+  pick = sortBy(pick, function (d) { return [-d.rrf, d.key]; });
+  var tFuse = Date.now() - tf0;
+  // Abschnitte der Kandidaten laden: der beste nach Bedeutung und der beste nach Stichwörtern
+  var tc = Date.now(), qSet = {}, rows = [];
+  qTerms.forEach(function (t) { qSet[t] = true; });
+  var bySeg = segs.map(function () { return []; });
+  pick.forEach(function (d) { bySeg[segs.indexOf(d.seg)].push(d.key); });
+  var content = {};
+  segs.forEach(function (seg, si) { if (bySeg[si].length) { var got = seg.view.content(bySeg[si]); Object.keys(got).forEach(function (k) { content[k] = got[k]; }); } });
+  pick.forEach(function (d) {
+    var meta = d.seg.view.meta(), i = d.i, chunks = content[d.key] || [];
+    var byNo = function (no) { for (var k = 0; k < chunks.length; k++) if (chunks[k][0] === no) return chunks[k]; return null; };
+    var lexBest = null, lexBestN = 0;
+    chunks.forEach(function (ch) {
+      var n = 0, seenT = {};
+      termsOf_((ch[1] ? ch[1] + '\n' : '') + ch[2]).forEach(function (t) { if (qSet[t] && !seenT[t]) { seenT[t] = true; n += 1; } });
+      if (n > lexBestN) { lexBestN = n; lexBest = ch; }
+    });
+    var lead = d.vecNo !== null ? byNo(d.vecNo) : null;
+    if (!lead) lead = lexBest || chunks[0] || null;
+    var second = lexBest && lead && lexBest[0] !== lead[0] ? lexBest : null;
+    var base = { source: meta.src[i], doc_id: meta.id[i], title: meta.title[i], url: meta.url[i], status: meta.st[i], res: meta.res[i],
+      stream: meta.sr[i], epic: meta.ep[i], space: meta.sp[i], updated: meta.up[i] ? new Date(meta.up[i]) : null, card: meta.card[i] || '',
+      card_sim: d.card, rrf: d.rrf, lex: d.lex, cov: d.cov };
+    [lead, second].forEach(function (ch, n) {
+      if (!ch && n > 0) return;
+      var row = {};
+      Object.keys(base).forEach(function (k) { row[k] = base[k]; });
+      row.chunk_id = d.key + '#' + (ch ? ch[0] : 0);
+      row.chunk_no = ch ? ch[0] : 0;
+      row.heading = ch ? ch[1] : '';
+      row.text = ch ? ch[2] : (meta.card[i] || meta.title[i]);
+      row.lead = n === 0;
+      row.vec = ch && d.vecNo !== null && ch[0] === d.vecNo ? d.vec : null;
+      rows.push(row);
+    });
+  });
+  var tContent = Date.now() - tc;
+  // Für die Diagnose: Rang jedes Kandidaten je Weg (über alles Durchsuchte, nicht nur die ersten 60)
+  var trace = null;
+  if (opts.trace) {
+    trace = {};
+    ['lex', 'vec', 'card'].forEach(function (route) {
+      var seen = {};
+      ranks[route].forEach(function (d, n) { seen[d.key] = { rank: n + 1, score: d[route] }; });
+      trace[route] = seen;
+    });
+  }
+  var load = 0, files = 0, hitsC = 0, parse = 0;
+  segs.forEach(function (seg) { load += seg.view.timing.load; files += seg.view.timing.files; hitsC += seg.view.timing.cache_hits; parse += seg.view.timing.parse; });
+  var timing = { docs: N, vectors_scanned: scanned, index: this.loadMs || 0, build: (tSeg - t0) + load, embed: tEmbed, lexical: tLex, dense: tDense,
+    fuse: tFuse, content: tContent, files: files, cache_hits: hitsC, parse: parse };
+  timing.score = Math.max(0, Date.now() - t0 - timing.build - tEmbed);
+  if (notes.length) notes.forEach(function (x) { if (c.notices.indexOf(x) < 0) c.notices.push(x); });
+  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: c.embedder.name, timing: timing, trace: trace,
+    candidates: pick.map(function (d) { return d.key; }) };
+};
+
+/** Volle Texte einzelner Tickets (Vorbilder für die Formulierung), aus den Abschnitten im Index. */
+IndexRetriever.prototype.issueTexts = function (keys) {
+  var segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
+  want.forEach(function (key) {
+    for (var s = segs.length - 1; s >= 0; s--) {
+      var meta = segs[s].view.meta(), i = meta.pos[key];
+      if (i === undefined || segs[s].mask[key]) continue;
+      var chunks = segs[s].view.content([key])[key] || [], last = '';
+      var body = chunks.map(function (ch) {
+        var t = ch[3] && ch[3].length ? storeMarkHeadings_(ch[2], ch[3], 'jira') : (ch[1] && ch[1] !== last ? 'h3. ' + ch[1] + '\n' : '') + ch[2];
+        last = ch[1];
+        return t;
+      }).join('\n\n');
+      out.push({ id: meta.id[i], title: meta.title[i], body: body });
+      break;
+    }
+  });
+  return out;
 };
 
 // ======================================================= Reranker.gs
@@ -2382,7 +3367,7 @@ function kartenErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), file = cardsRead_(c.store);
+  var started = Date.now(), built = c.corpus.build_(), file = cardsRead_(c.store);
   var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
   docs.forEach(function (d) { have[d.id] = true; });
   Object.keys(file.cards).forEach(function (k) { if (!have[k]) { delete file.cards[k]; removed += 1; } });
@@ -2440,7 +3425,7 @@ function kartenErzeugen() {
 /** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
 function cardsIndex_(c) {
   if (c.cardsIndex) return c.cardsIndex;
-  var built = c.retriever.build_(), file = cardsRead_(c.store), rows = [];
+  var built = c.corpus.build_(), file = cardsRead_(c.store), rows = [];
   built.docs.forEach(function (d) {
     var card = d.source === 'jira' ? file.cards[d.id] : null;
     if (!card || !card.r) return; // leere Karte: Ticket ohne erkennbares Anliegen
@@ -2580,7 +3565,7 @@ var EDA_SAMPLE_ = { jira: 300, confluence: 60 };
 function edaReport_(c) {
   var cfg = chunkConfig_(c.settings);
   var sources = [], samples = {}, groups = [], chunkState = [];
-  var built = c.retriever.build_();
+  var built = c.corpus.build_();
   RAG_SOURCES_.forEach(function (src) {
     var docs = built.docs.filter(function (d) { return d.source === src; });
     var counts = edaCounts_(docs);
@@ -2847,16 +3832,17 @@ function streamFelderMessen() {
  *   reqalign-chunks-<quelle>-<n>.json   Abschnitte mit Vektor (8 Bit, Base64), nach Ticket/Seite auf Teile verteilt
  *   reqalign-pending-<quelle>-<n>.json  Texte, die noch eingebettet werden müssen (nächster Lauf), auf Teile verteilt
  *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
+ *   reqalign-ix-<fingerabdruck>.json    Teile des Suchindex (Index.gs, IndexBuild.gs), unveränderlich
+ *   reqalign-ix-active.json             Zeiger auf die aktive Fassung des Suchindex
  * Wird ein Teil zu groß für eine Datei, kommen Folgedateien dazu (…-1.json, …-2.json), siehe flushBucket_.
  *
- * Größe: Vektoren mit 256 statt 768 Werten (Vertex outputDimensionality) und 8 Bit je Wert. 10.000 Abschnitte
- * brauchen so rund 15 MB. Geschrieben werden je Lauf nur die Teile, die sich ändern.
+ * Größe: Vektoren mit EMBEDDING_DIMS Werten (Standard 768) und 8 Bit je Wert. Dieser Speicher ist die Arbeitsfassung
+ * des Abgleichs; die Suche liest ihn nicht, sondern den kompakten Index (Index.gs), der daraus gebaut wird.
  *
  * Sicherheit: Jira und Confluence bleiben nur lesend (assertReadOnly_). Geschrieben wird nur in die eigenen Dateien
  * im Ordner STORE_FOLDER_ID, nie in andere Dateien oder Ordner.
  */
 
-var STORE_DIMS_ = 256;                           // Vektorlänge im Speicher (Vertex kürzt und normiert)
 var STORE_SHARDS_ = { jira: 4, confluence: 8 };  // so viele Teildateien je Quelle
 var STORE_EMBED_PER_RUN_ = 2500;                 // höchstens so viele neue Vektoren je Lauf (6-Minuten-Grenze)
 var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anfangen, Rest im nächsten Lauf
@@ -2865,7 +3851,8 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?)\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
+var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -3127,6 +4114,31 @@ DriveStore.prototype.drop = function (source, ids) {
   if (ids.length) this.touchMeta();
 };
 
+/**
+ * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon, wird nichts
+ * geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ */
+DriveStore.prototype.putIndexFile_ = function (text) {
+  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json';
+  assertStoreFile_(name);
+  if (utf8Len_(text) > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(utf8Len_(text) / 1e6) + ' MB)');
+  var f = this.file_(name);
+  if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
+  return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
+};
+/** Namen aller Indexdateien im Ordner (ohne den Zeiger). */
+DriveStore.prototype.indexFileNames_ = function () {
+  this.file_(STORE_META_);
+  return Object.keys(this.files).filter(function (n) { return STORE_IX_FILE_.test(n); });
+};
+/** Legt eine nicht mehr benutzte Indexdatei in den Papierkorb (nur Indexdateien, nie anderes). */
+DriveStore.prototype.trashIndexFile_ = function (name) {
+  if (!STORE_IX_FILE_.test(String(name))) throw new WriteDisabled('Speicher-Sperre: ' + name + ' ist keine Indexdatei');
+  var f = this.file_(name);
+  if (f) f.setTrashed(true);
+  delete this.files[name];
+};
+
 /** Legt einen neuen Ordner im Drive der ausführenden Person an (für den Speicher) und liefert seine ID. */
 function storeCreateFolder_(name) { return DriveApp.createFolder(String(name)).getId(); }
 
@@ -3194,14 +4206,15 @@ function formatLocal_(date) {
 
 // ---------- Abgleich ----------
 
-function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? STORE_DIMS_ : 0); }
+/** Fingerabdruck der Einstellungen, mit denen ein Abschnitt zerlegt und eingebettet wurde (Zerlegen plus Embedding-Version). */
+function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? embeddingVersion_(s.vertexEmbeddingModel, s.embeddingDims) : 0); }
 
 /** Nur Vertex (die Vektoren müssen zur Suche passen); ohne Vertex wird ohne Vektoren gespeichert. */
 function storeSyncEmbedder_(c) {
   var s = c.settings;
   if (s.embeddings !== 'vertex') return null;
-  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, STORE_DIMS_);
-  e.batch = 12; // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
+  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims);
+  e.batch = Math.min(e.batch, 12); // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
   return e;
 }
 
@@ -3379,11 +4392,28 @@ function runStoreSync_(c, forceFull) {
       store.touchMeta();
       store.save();
     });
-    st.chain = report.pending && !report.embedFailed ? (st.chain || 0) + 1 : 0;
     store.touchMeta();
     store.save();
     if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
-    storeFollowUp_(report.pending && !report.embedFailed && st.chain <= STORE_CHAIN_MAX_, report);
+    // Suchindex (IndexBuild.gs) im selben Lauf, wenn Zeit bleibt. Ein Fehler hier lässt den alten Index aktiv.
+    var started = report.deadline - STORE_RUN_SECONDS_ * 1000, ix = null;
+    if (Date.now() < started + STORE_INDEX_START_SECONDS_ * 1000) {
+      try {
+        ix = indexBuild_(c, { full: full && !report.pending, deadline: started + STORE_INDEX_END_SECONDS_ * 1000 });
+        report.index = ix.state;
+        report.notes.push(indexSummary_(ix));
+      } catch (exc) {
+        if (exc instanceof WriteDisabled || exc instanceof ConfigError) throw exc;
+        report.notes.push('Index nicht aktualisiert (' + safeFetchMessage_(exc) + '), der alte bleibt aktiv');
+      }
+    } else {
+      report.notes.push('Index im nächsten Lauf (Zeit)');
+    }
+    var more = (report.pending && !report.embedFailed) || (ix && ix.state === 'teilweise');
+    st.chain = more ? (st.chain || 0) + 1 : 0;
+    store.touchMeta();
+    store.save();
+    storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report);
     if (full || report.jira) bumpCacheVersion_('jira');
     if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
   } finally {
@@ -3399,6 +4429,8 @@ function runStoreSync_(c, forceFull) {
  * hintereinander; fällt Vertex aus, wird nicht nachgelegt (der normale Auslöser versucht es wieder).
  */
 var STORE_CHAIN_MAX_ = 40;
+var STORE_INDEX_START_SECONDS_ = 240; // Index nur anfangen, wenn der Abgleich bis hier fertig ist
+var STORE_INDEX_END_SECONDS_ = 320;   // und spätestens hier aufhören (6-Minuten-Grenze)
 function storeFollowUp_(again, report) {
   try {
     ScriptApp.getProjectTriggers().forEach(function (tr) {
@@ -3598,7 +4630,7 @@ function diagFusedRank_(trace, golds, wl, wv) {
 function bewertenDiagnose() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), built = c.retriever.build_(), len = {}, meta = c.store.meta();
+  var started = Date.now(), built = c.corpus.build_(), len = {}, meta = c.store.meta();
   built.docs.forEach(function (d) { len[d.source + ':' + d.id] = (d.body || '').length; });
   var groups = [
     { name: 'Wünsche', cases: goldCases_(c.store, meta, built) },
@@ -3669,7 +4701,7 @@ var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche
 function wegeVergleichen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Der Vergleich braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), built = c.retriever.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
+  var started = Date.now(), built = c.corpus.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
   if (!cases.length) throw new ConfigError('Noch keine Wunsch-Prüffälle. Erst goldErzeugen ausführen.');
   if (!idx.rows.length) throw new ConfigError('Noch keine Karten. Erst kartenErzeugen ausführen.');
   var hasCard = {};
@@ -3837,7 +4869,7 @@ function goldErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
+  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
   file.cases.forEach(function (g) { used[g.from] = true; });
   var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
   // Quer durch den Bestand: storeHash_ läge für benachbarte Ticketnummern nah beieinander, der Fingerabdruck streut.
@@ -3871,7 +4903,7 @@ function goldErzeugen() {
 function evalConfig_(c, found, rerankUsed) {
   var cfg = chunkConfig_(c.settings);
   return { chunk_chars: cfg.chars, chunk_overlap: cfg.overlap, chunk_version: CHUNK_VERSION_, embedder: found ? found.embedder : c.embedder.name,
-    dims: STORE_DIMS_, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
+    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
 }
 
 /**
@@ -3881,7 +4913,7 @@ function evalRun_(c, opts) {
   opts = opts || {};
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
-  var built = c.retriever.build_();
+  var built = c.corpus.build_();
   var max = opts.max || EVAL_CASES_;
   var wishes = goldCases_(c.store, c.store.meta(), built).slice(0, Math.ceil(max / 2)), rest = evalCases_(c.store.meta(), built, max - wishes.length);
   // Abwechselnd Wünsche und die übrigen Fälle: bricht der Lauf an der Zeitgrenze ab, ist von beidem etwas gemessen.
@@ -4294,7 +5326,7 @@ function buildContainer(settings) {
 
   c.llm = s.vertexProjectId ? new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel, s.llmDailyLimit) : new OfflineLlm();
   c.embedder = s.embeddings === 'vertex'
-    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, c.store ? STORE_DIMS_ : null), c.notices)
+    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims), c.notices)
     : new HashingEmbedder();
 
   var memo = {};
@@ -4302,7 +5334,9 @@ function buildContainer(settings) {
     Object.defineProperty(c, name, { get: function () { if (!(name in memo)) memo[name] = make(); return memo[name]; } });
   }
   lazy('thresholds', function () { return thresholdsFor(c.embedder.name); });
-  lazy('retriever', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
+  lazy('retriever', function () { return new IndexRetriever(c); });
+  // Ganzer Bestand (Karten, Datenanalyse, Bewertung): nur für Arbeiten im Editor, nie pro Anfrage
+  lazy('corpus', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
   lazy('ticketWriter', function () { return new TicketWriter(c.llm); });
   lazy('classifier', function () { return new StreamClassifier(c.embedder, c.thresholds); });
   return c;

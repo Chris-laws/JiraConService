@@ -99,7 +99,8 @@ var PROPERTY_DEFAULTS = {
   VERTEX_PROJECT_ID: 'PLATZHALTER-gcp-projekt-id',
   VERTEX_LOCATION: 'global',
   GEMINI_MODEL: 'gemini-2.5-flash',
-  VERTEX_EMBEDDING_MODEL: 'text-multilingual-embedding-002',
+  VERTEX_EMBEDDING_MODEL: 'text-multilingual-embedding-002', // embeddingWaehlen prüft gemini-embedding-001 und stellt um, wenn es verfügbar ist
+  EMBEDDING_DIMS: '768',               // Vektorlänge im Index (768 empfohlen; 256 nur, wenn Messungen es rechtfertigen)
   EMBEDDINGS: 'auto',                  // auto = Vertex, wenn eine Projekt-ID gesetzt ist, sonst offline
   JIRA_URL: 'PLATZHALTER-https://jira.example.com',
   JIRA_PAT: 'PLATZHALTER-jira-pat',
@@ -206,6 +207,7 @@ function loadSettings(props) {
     geminiModel: prop_(props, 'GEMINI_MODEL') || 'gemini-2.5-flash',
     llmDailyLimit: Math.max(0, parseInt(prop_(props, 'LLM_DAILY_LIMIT') || '200', 10) || 0),
     vertexEmbeddingModel: prop_(props, 'VERTEX_EMBEDDING_MODEL') || 'text-multilingual-embedding-002',
+    embeddingDims: embDims_(prop_(props, 'VERTEX_EMBEDDING_MODEL') || 'text-multilingual-embedding-002', parseInt(prop_(props, 'EMBEDDING_DIMS') || '768', 10)),
     embeddings: embeddings,
     jiraUrl: baseUrl_(prop_(props, 'JIRA_URL')),
     jiraPat: prop_(props, 'JIRA_PAT'),

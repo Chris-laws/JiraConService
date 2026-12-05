@@ -72,7 +72,7 @@ function diagFusedRank_(trace, golds, wl, wv) {
 function bewertenDiagnose() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), built = c.retriever.build_(), len = {}, meta = c.store.meta();
+  var started = Date.now(), built = c.corpus.build_(), len = {}, meta = c.store.meta();
   built.docs.forEach(function (d) { len[d.source + ':' + d.id] = (d.body || '').length; });
   var groups = [
     { name: 'Wünsche', cases: goldCases_(c.store, meta, built) },
@@ -143,7 +143,7 @@ var WEGE_VORSPRUNG_ = 0.20;     // und so viel muss er besser sein als die Suche
 function wegeVergleichen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Der Vergleich braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), built = c.retriever.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
+  var started = Date.now(), built = c.corpus.build_(), cases = goldCases_(c.store, c.store.meta(), built), idx = cardsIndex_(c);
   if (!cases.length) throw new ConfigError('Noch keine Wunsch-Prüffälle. Erst goldErzeugen ausführen.');
   if (!idx.rows.length) throw new ConfigError('Noch keine Karten. Erst kartenErzeugen ausführen.');
   var hasCard = {};
@@ -311,7 +311,7 @@ function goldErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
+  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
   file.cases.forEach(function (g) { used[g.from] = true; });
   var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
   // Quer durch den Bestand: storeHash_ läge für benachbarte Ticketnummern nah beieinander, der Fingerabdruck streut.
@@ -345,7 +345,7 @@ function goldErzeugen() {
 function evalConfig_(c, found, rerankUsed) {
   var cfg = chunkConfig_(c.settings);
   return { chunk_chars: cfg.chars, chunk_overlap: cfg.overlap, chunk_version: CHUNK_VERSION_, embedder: found ? found.embedder : c.embedder.name,
-    dims: STORE_DIMS_, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
+    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
 }
 
 /**
@@ -355,7 +355,7 @@ function evalRun_(c, opts) {
   opts = opts || {};
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
-  var built = c.retriever.build_();
+  var built = c.corpus.build_();
   var max = opts.max || EVAL_CASES_;
   var wishes = goldCases_(c.store, c.store.meta(), built).slice(0, Math.ceil(max / 2)), rest = evalCases_(c.store.meta(), built, max - wishes.length);
   // Abwechselnd Wünsche und die übrigen Fälle: bricht der Lauf an der Zeitgrenze ab, ist von beidem etwas gemessen.

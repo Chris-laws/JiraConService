@@ -13,16 +13,17 @@
  *   reqalign-chunks-<quelle>-<n>.json   Abschnitte mit Vektor (8 Bit, Base64), nach Ticket/Seite auf Teile verteilt
  *   reqalign-pending-<quelle>-<n>.json  Texte, die noch eingebettet werden müssen (nächster Lauf), auf Teile verteilt
  *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
+ *   reqalign-ix-<fingerabdruck>.json    Teile des Suchindex (Index.gs, IndexBuild.gs), unveränderlich
+ *   reqalign-ix-active.json             Zeiger auf die aktive Fassung des Suchindex
  * Wird ein Teil zu groß für eine Datei, kommen Folgedateien dazu (…-1.json, …-2.json), siehe flushBucket_.
  *
- * Größe: Vektoren mit 256 statt 768 Werten (Vertex outputDimensionality) und 8 Bit je Wert. 10.000 Abschnitte
- * brauchen so rund 15 MB. Geschrieben werden je Lauf nur die Teile, die sich ändern.
+ * Größe: Vektoren mit EMBEDDING_DIMS Werten (Standard 768) und 8 Bit je Wert. Dieser Speicher ist die Arbeitsfassung
+ * des Abgleichs; die Suche liest ihn nicht, sondern den kompakten Index (Index.gs), der daraus gebaut wird.
  *
  * Sicherheit: Jira und Confluence bleiben nur lesend (assertReadOnly_). Geschrieben wird nur in die eigenen Dateien
  * im Ordner STORE_FOLDER_ID, nie in andere Dateien oder Ordner.
  */
 
-var STORE_DIMS_ = 256;                           // Vektorlänge im Speicher (Vertex kürzt und normiert)
 var STORE_SHARDS_ = { jira: 4, confluence: 8 };  // so viele Teildateien je Quelle
 var STORE_EMBED_PER_RUN_ = 2500;                 // höchstens so viele neue Vektoren je Lauf (6-Minuten-Grenze)
 var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anfangen, Rest im nächsten Lauf
@@ -31,7 +32,8 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?)\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
+var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
 
@@ -291,6 +293,31 @@ DriveStore.prototype.drop = function (source, ids) {
     if (pend.docs[source][id]) { delete pend.docs[source][id]; self.touchPending(); }
   });
   if (ids.length) this.touchMeta();
+};
+
+/**
+ * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon, wird nichts
+ * geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ */
+DriveStore.prototype.putIndexFile_ = function (text) {
+  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json';
+  assertStoreFile_(name);
+  if (utf8Len_(text) > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(utf8Len_(text) / 1e6) + ' MB)');
+  var f = this.file_(name);
+  if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
+  return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
+};
+/** Namen aller Indexdateien im Ordner (ohne den Zeiger). */
+DriveStore.prototype.indexFileNames_ = function () {
+  this.file_(STORE_META_);
+  return Object.keys(this.files).filter(function (n) { return STORE_IX_FILE_.test(n); });
+};
+/** Legt eine nicht mehr benutzte Indexdatei in den Papierkorb (nur Indexdateien, nie anderes). */
+DriveStore.prototype.trashIndexFile_ = function (name) {
+  if (!STORE_IX_FILE_.test(String(name))) throw new WriteDisabled('Speicher-Sperre: ' + name + ' ist keine Indexdatei');
+  var f = this.file_(name);
+  if (f) f.setTrashed(true);
+  delete this.files[name];
 };
 
 /** Legt einen neuen Ordner im Drive der ausführenden Person an (für den Speicher) und liefert seine ID. */

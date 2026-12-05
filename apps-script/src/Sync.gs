@@ -60,14 +60,15 @@ function formatLocal_(date) {
 
 // ---------- Abgleich ----------
 
-function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? STORE_DIMS_ : 0); }
+/** Fingerabdruck der Einstellungen, mit denen ein Abschnitt zerlegt und eingebettet wurde (Zerlegen plus Embedding-Version). */
+function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? embeddingVersion_(s.vertexEmbeddingModel, s.embeddingDims) : 0); }
 
 /** Nur Vertex (die Vektoren müssen zur Suche passen); ohne Vertex wird ohne Vektoren gespeichert. */
 function storeSyncEmbedder_(c) {
   var s = c.settings;
   if (s.embeddings !== 'vertex') return null;
-  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, STORE_DIMS_);
-  e.batch = 12; // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
+  var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims);
+  e.batch = Math.min(e.batch, 12); // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
   return e;
 }
 
@@ -245,11 +246,28 @@ function runStoreSync_(c, forceFull) {
       store.touchMeta();
       store.save();
     });
-    st.chain = report.pending && !report.embedFailed ? (st.chain || 0) + 1 : 0;
     store.touchMeta();
     store.save();
     if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
-    storeFollowUp_(report.pending && !report.embedFailed && st.chain <= STORE_CHAIN_MAX_, report);
+    // Suchindex (IndexBuild.gs) im selben Lauf, wenn Zeit bleibt. Ein Fehler hier lässt den alten Index aktiv.
+    var started = report.deadline - STORE_RUN_SECONDS_ * 1000, ix = null;
+    if (Date.now() < started + STORE_INDEX_START_SECONDS_ * 1000) {
+      try {
+        ix = indexBuild_(c, { full: full && !report.pending, deadline: started + STORE_INDEX_END_SECONDS_ * 1000 });
+        report.index = ix.state;
+        report.notes.push(indexSummary_(ix));
+      } catch (exc) {
+        if (exc instanceof WriteDisabled || exc instanceof ConfigError) throw exc;
+        report.notes.push('Index nicht aktualisiert (' + safeFetchMessage_(exc) + '), der alte bleibt aktiv');
+      }
+    } else {
+      report.notes.push('Index im nächsten Lauf (Zeit)');
+    }
+    var more = (report.pending && !report.embedFailed) || (ix && ix.state === 'teilweise');
+    st.chain = more ? (st.chain || 0) + 1 : 0;
+    store.touchMeta();
+    store.save();
+    storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report);
     if (full || report.jira) bumpCacheVersion_('jira');
     if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
   } finally {
@@ -265,6 +283,8 @@ function runStoreSync_(c, forceFull) {
  * hintereinander; fällt Vertex aus, wird nicht nachgelegt (der normale Auslöser versucht es wieder).
  */
 var STORE_CHAIN_MAX_ = 40;
+var STORE_INDEX_START_SECONDS_ = 240; // Index nur anfangen, wenn der Abgleich bis hier fertig ist
+var STORE_INDEX_END_SECONDS_ = 320;   // und spätestens hier aufhören (6-Minuten-Grenze)
 function storeFollowUp_(again, report) {
   try {
     ScriptApp.getProjectTriggers().forEach(function (tr) {

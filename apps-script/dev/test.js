@@ -529,7 +529,7 @@ const RANK_URL = 'https://discoveryengine.googleapis.com/v1/projects/mein-projek
 /** Welt mit Drive-Speicher, mehreren Tickets (Streams/Epics) und einem Reranker nach Wahl. */
 function ragWorld(opts) {
   opts = opts || {};
-  const w = syncWorld({ scriptProperties: Object.assign({}, SYNC, opts.props || {}) });
+  const w = syncWorld(Object.assign({ scriptProperties: Object.assign({}, SYNC, opts.props || {}) }, opts.runtime || {}));
   const mk = (key, summary, description, comp, epic) => ({ key, fields: { summary, description, status: { name: 'NEW REQUIREMENT' },
     reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100', created: '2026-11-01T09:00:00.000+0100', resolutiondate: null,
     components: comp ? [{ name: comp }] : [], issuetype: { name: 'Story' }, customfield_10008: epic || null } });
@@ -746,7 +746,7 @@ test('Sperre: beim Reranker ist nur die Methode rank frei, sonst bleibt alles ge
   assert.throws(() => rt.requestJson('DELETE', RANK_URL, {}), rt.WriteDisabled);
 });
 
-test('Vertex fällt aus: die Suche rechnet die Ähnlichkeit ohne Netz weiter und sagt das', () => {
+test('Vertex fällt aus: die Suche läuft über die Stichwörter weiter (keine Vektoren eines anderen Modells) und sagt das', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   w.rt.abgleichEinrichten();
   const inner = w.rt.UrlFetchApp.fetch;
@@ -754,9 +754,10 @@ test('Vertex fällt aus: die Suche rechnet die Ähnlichkeit ohne Netz weiter und
   w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
   w.rt.__cache.advance(99999);
   const ctx = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx;
-  assert.deepStrictEqual([ctx.result.search.lexical, ctx.result.search.vector], [true, true]);
+  assert.deepStrictEqual([ctx.result.search.lexical, ctx.result.search.vector], [true, false]);
   assert.ok(ctx.result.hits.some((h) => h.id === 'ADFCR-8' && h.by_keyword), JSON.stringify(ctx.result.hits.map((h) => [h.id, h.level])));
   assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)));
+  assert.ok(ctx.notices.some((n) => /nur nach Stichwörtern/.test(n)), JSON.stringify(ctx.notices));
 });
 
 test('Neue Chunk-Einstellung: alles wird neu zerlegt; geänderter Text ersetzt seine alten Chunks; gelöschte Tickets verschwinden', () => {
@@ -868,7 +869,7 @@ function storeWorld(extra) {
   return { rt, log, pages, drive, file, json, meta, chunksOf, pendingCount };
 }
 
-test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit kurzen Vektoren in den eigenen Ordner', () => {
+test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET) mit versionierten Vektoren in den eigenen Ordner', () => {
   const w = storeWorld();
   const report = w.rt.abgleichEinrichten();
   assert.ok(report.ok, JSON.stringify(report));
@@ -876,18 +877,20 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const meta = w.meta();
   assert.deepStrictEqual(Object.keys(meta.docs.jira), ['ADF-1']);
   assert.deepStrictEqual(Object.keys(meta.docs.confluence).sort(), ['7', '8']);
-  assert.ok(meta.docs.confluence['7'].h && /\|256$/.test(meta.docs.confluence['7'].m), JSON.stringify(meta.docs.confluence['7']));
+  assert.ok(meta.docs.confluence['7'].h && /@768\/qd1$/.test(meta.docs.confluence['7'].m), JSON.stringify(meta.docs.confluence['7']));
   assert.strictEqual(meta.docs.confluence['7'].u, 'https://wiki.firma.de/pages/7', 'Links zeigen auf Confluence, nicht aufs Portal');
   const conf = w.chunksOf('confluence');
   assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
   assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
-  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+)\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+|ix-([A-Za-z0-9_-]{22}|active))\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.file('reqalign-ix-active.json'), 'Suchindex gebaut und aktiv');
   const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
   assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
   assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
   assert.ok(w.log.filter((l) => l.url.indexOf('aiplatform') < 0).every((l) => l.req.method === 'get'), 'Jira und Confluence nur GET');
   const pred = w.log.find((l) => /:predict$/.test(l.url));
-  assert.strictEqual(JSON.parse(pred.req.payload).parameters.outputDimensionality, 256);
+  assert.strictEqual(JSON.parse(pred.req.payload).parameters.outputDimensionality, 768);
+  assert.ok(JSON.parse(pred.req.payload).instances.every((x) => x.task_type === 'RETRIEVAL_DOCUMENT'), 'Abschnitte als Dokumente eingebettet');
   assert.ok(!JSON.stringify(w.rt.__logs).includes('geheim-k'), 'Schlüssel nie im Protokoll');
 });
 
@@ -1239,7 +1242,7 @@ test('Bewertung mit Wünschen: das Ticket selbst wird gesucht, der Stream kommt 
   const { evalWorld } = require('./eval');
   const w = evalWorld({ noWishes: true });
   const c0 = w.rt.buildContainer();
-  const doc = c0.retriever.build_().docs.find((d) => d.id === 'ADF-107');
+  const doc = c0.corpus.build_().docs.find((d) => d.id === 'ADF-107');
   c0.store.write_('reqalign-gold.json', { v: 1, cases: [
     { id: 'W-ADF-107', from: 'ADF-107', query: doc.title + '\n' + doc.body },
     { id: 'W-weg', from: 'ADF-999', query: 'Dieses Ticket gibt es nicht mehr im Speicher.' },
@@ -1614,4 +1617,144 @@ test('Antworten auf Rückfragen fließen in den Entwurf, nicht in Suche und Punk
   assert.ok(more.draft.open_questions.length < plain.draft.open_questions.length, JSON.stringify(more.draft.open_questions));
   assert.ok(/Restmengen nachbestellen/.test(more.draft.markup));
   assert.ok(/Teillieferungen/.test(more.draft.title), more.draft.title);
+});
+
+// ---------- Suchindex (Index.gs, IndexBuild.gs, Search.gs) ----------
+
+const ixFiles = (w) => w.drive['speicher-ordner-1'].filter((f) => /^reqalign-ix-/.test(f.name));
+const ixPointer = (w) => JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-active.json').text);
+
+test('Index: Änderung landet als eine Delta-Datei, ist sofort auffindbar; gelöschtes Ticket verschwindet; Zurückschalten geht', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const first = ixPointer(w);
+  assert.ok(first.main && !first.delta, 'erster Lauf: Haupt-Index ohne Delta');
+  const filesBefore = ixFiles(w).length;
+  w.board[2].fields.description = 'Pfandflaschen am Automaten zählen, Quastenflosser im Leergutraum melden';
+  w.board[2].fields.updated = '2026-11-03T09:00:00.000+0100';
+  w.rt.abgleich();
+  const second = ixPointer(w);
+  assert.strictEqual(second.main.hash, first.main.hash, 'Haupt-Index bleibt');
+  assert.ok(second.delta, 'Delta geschrieben');
+  assert.ok(ixFiles(w).length <= filesBefore + 1, 'nur eine neue Datei: ' + (ixFiles(w).length - filesBefore));
+  const hits = call(w.rt, 'POST', '/abgleich', { text: ['Quastenflosser im Leergutraum'] }).ctx.result.hits;
+  assert.strictEqual(hits[0].id, 'ADFCR-9', JSON.stringify(hits.map((h) => h.id)));
+  // gelöscht (der Vollabgleich entfernt es aus dem Speicher): das Delta verdeckt es im Haupt-Index
+  const c = w.rt.buildContainer();
+  c.store.drop('jira', ['ADFCR-7']);
+  c.store.save();
+  assert.strictEqual(w.rt.indexBuild_(w.rt.buildContainer(), {}).state, 'delta');
+  assert.deepStrictEqual(ixPointer(w).gone, ['jira:ADFCR-7']);
+  w.rt.__cache.advance(120);
+  const after = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result.hits;
+  assert.ok(!after.some((h) => h.id === 'ADFCR-7'), JSON.stringify(after.map((h) => h.id)));
+  // zurück auf die vorige Fassung und wieder vor
+  const now = ixPointer(w);
+  assert.ok(w.rt.indexZurueck().switched);
+  assert.strictEqual(ixPointer(w).main.hash, now.prev.main.hash);
+  assert.ok(w.rt.indexZurueck().switched);
+  assert.strictEqual(ixPointer(w).main.hash, now.main.hash);
+});
+
+test('Index: abgebrochener Aufbau lässt den alten Index aktiv und macht beim nächsten Lauf weiter; Aufräumen nur Unbenutztes', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const old = ixPointer(w);
+  const c = w.rt.buildContainer();
+  const r1 = w.rt.indexBuild_(c, { full: true, deadline: Date.now() - 1 });
+  assert.strictEqual(r1.state, 'teilweise');
+  assert.strictEqual(ixPointer(w).main.hash, old.main.hash, 'alter Index bleibt aktiv');
+  w.board[0].fields.summary = 'Feiertage im Bestellvorschlag (neu)';
+  w.rt.abgleich();
+  const r2 = w.rt.indexAktualisieren();
+  assert.strictEqual(r2.state, 'neu');
+  const p = ixPointer(w);
+  assert.notStrictEqual(p.main.hash, old.main.hash);
+  // nur aktive und vorige Fassung bleiben
+  const keep = new Set();
+  [p, p.prev].forEach((x) => {
+    keep.add(x.main.hash); if (x.delta) keep.add(x.delta.hash);
+    const m = JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-' + x.main.hash + '.json').text);
+    Object.values(m.files).forEach((f) => keep.add(f.hash));
+  });
+  const names = ixFiles(w).map((f) => f.name).filter((n) => n !== 'reqalign-ix-active.json');
+  assert.ok(names.every((n) => keep.has(n.slice(12, -5))), 'nichts Unbenutztes übrig');
+});
+
+test('Index: neue Embedding-Einstellung wird erst aktiv, wenn alles neu eingebettet ist', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const old = ixPointer(w);
+  const c = w.rt.buildContainer(Object.assign(w.rt.loadSettings(), { embeddingDims: 512 }));
+  const r = w.rt.indexBuild_(c, {});
+  assert.strictEqual(r.state, 'wartet', JSON.stringify(r));
+  assert.strictEqual(ixPointer(w).main.hash, old.main.hash);
+});
+
+test('Index: Ticket-Schlüssel in der Anfrage findet das Ticket; kurze Stichwort-Anfrage behält ihre Treffer gegen die Bedeutung', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const c = w.rt.buildContainer();
+  const found = c.retriever.search('Wie ist der Stand von ADFCR-9?', { sources: ['jira'] });
+  assert.strictEqual(found.rows[0].doc_id, 'ADFCR-9');
+  const lex = c.retriever.search('Pfandflaschen', { sources: ['jira'] });
+  assert.ok(lex.rows.some((r) => r.doc_id === 'ADFCR-9' && r.lex > 0));
+  assert.strictEqual(lex.timing.docs, 5, JSON.stringify(lex.timing));
+});
+
+test('Index: Gruppen (IVF) finden fast dasselbe wie die genaue Suche und laden nur einen Teil der Vektoren', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const rnd = rt.ixRandom_(7), dims = 32, docs = [];
+  // 40 Themen mit je 100 Abschnitten: Vektoren um einen Themen-Mittelpunkt
+  const topics = Array.from({ length: 40 }, () => Array.from({ length: dims }, () => rnd() - 0.5));
+  for (let i = 0; i < 4000; i++) {
+    const t = topics[i % 40];
+    docs.push({ source: 'jira', id: 'T-' + i, title: 'Ticket ' + i, chunks: [{ no: 0, heading: '', text: 'Text ' + i, vec: t.map((v) => v + (rnd() - 0.5) * 0.3) }] });
+  }
+  const a = rt.ixAssemble_(docs, { ver: 'x', emb: 'e', groups: 40 });
+  assert.strictEqual(a.manifest.groups, 40);
+  const view = new rt.IxView(a.manifest, new rt.IxMemorySource(a.files));
+  const q = rt.ixNormalize_(topics[3].map((v) => v + 0.05));
+  const all = view.partitions(Array.from({ length: 40 }, (_, g) => g));
+  const exact = [];
+  all.forEach((p) => p.ids.forEach((id, k) => exact.push([rt.ixDot_(p.vecs, k * dims, q, 0, dims), id])));
+  exact.sort((x, y) => y[0] - x[0]);
+  const cent = view.centroids(), order = Array.from({ length: 40 }, (_, g) => [rt.ixDot_(cent, g * dims, q, 0, dims), g]).sort((x, y) => y[0] - x[0]).slice(0, 12).map((x) => x[1]);
+  const probed = new Set();
+  view.partitions(order).forEach((p) => p.ids.forEach((id) => probed.add(id)));
+  const top = exact.slice(0, 20).map((x) => x[1]);
+  const recall = top.filter((id) => probed.has(id)).length / top.length;
+  assert.ok(recall >= 0.95, 'Recall der Gruppen ' + recall);
+  assert.ok(probed.size < 4000 * 0.5, 'nur ein Teil geladen: ' + probed.size);
+});
+
+test('Index: Komposita und Base64; Drive-API lädt parallel, ohne API einzeln über DriveApp, beschädigte Datei fällt auf', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const known = (t) => ['bestell', 'vorschlag', 'feiertag', 'regel'].indexOf(t) >= 0;
+  const split = (t) => JSON.stringify(rt.ixSplit_(t, known));
+  assert.strictEqual(split('bestellvorschlag'), '["bestell","vorschlag"]');
+  assert.strictEqual(split('feiertagsregel'), '["feiertag","regel"]');
+  assert.strictEqual(split('vorschlag'), '[]');
+  const bytes = new Int8Array([-128, -1, 0, 1, 127, 5, 9]);
+  assert.deepStrictEqual(Array.from(rt.ixB64Decode_(rt.ixB64Encode_(bytes))), Array.from(bytes));
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  w.rt.__cache.advance(99999);
+  const found = w.rt.buildContainer().retriever.search(WISH, { sources: ['jira'] });
+  assert.ok(found.rows.length > 0 && found.timing.files > 0, JSON.stringify(found.timing));
+  const again = w.rt.buildContainer().retriever.search(WISH, { sources: ['jira'] });
+  assert.strictEqual(again.timing.files, 0, 'zweite Suche ganz aus dem Cache');
+  // beschädigte Datei: Prüfsumme passt nicht
+  w.rt.__cache.advance(99999);
+  const p = ixPointer(w), m = JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-' + p.main.hash + '.json').text);
+  const lex0 = w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-' + m.files['meta-0'].hash + '.json');
+  lex0.text = lex0.text.replace('ADFCR', 'XXXXX');
+  assert.throws(() => w.rt.buildContainer().retriever.search(WISH, {}), (e) => e instanceof w.rt.SourceUnavailable && /beschädigt/.test(e.message));
+  // Drive-API im Projekt nicht freigeschaltet (403): einzeln über DriveApp, gemerkt im Cache
+  const v = ragWorld({ props: { RERANKER: 'none' }, runtime: { driveApi: false } });
+  v.rt.abgleichEinrichten();
+  v.rt.__cache.advance(99999);
+  const viaDriveApp = v.rt.buildContainer().retriever.search(WISH, { sources: ['jira'] });
+  assert.ok(viaDriveApp.rows.length > 0 && viaDriveApp.timing.files > 0);
+  assert.strictEqual(v.rt.__cache.get('ix:noapi'), '1');
 });

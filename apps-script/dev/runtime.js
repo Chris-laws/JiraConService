@@ -72,6 +72,25 @@ function createRuntime(options) {
   const cache = options.cache || memoryCache(options.cacheStats);
   const logs = [];
   const triggers = [];
+  // Drive: Datei über ihre ID finden (alle Ordner), und die Drive-API zum Lesen (GET …/files/<id>?alt=media) nachbilden.
+  // options.driveApi === false: die API ist im Projekt nicht freigeschaltet (403), es bleibt DriveApp.
+  const findFile = (fid) => {
+    for (const folder of Object.keys(options.drive || {})) {
+      const f = options.drive[folder].find((x) => 'id-' + x.name === fid);
+      if (f) return f;
+    }
+    return null;
+  };
+  const driveApi = (url, req, peek) => {
+    const m = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^?]+)\?alt=media$/.exec(String(url));
+    if (!m) return null;
+    if (peek) return true;
+    options.driveApiCalls = (options.driveApiCalls || 0) + 1;
+    if ((req.method || 'get').toLowerCase() !== 'get') throw new Error('Drive-API nur lesend');
+    if (options.driveApi === false) return { code: 403, text: '{"error":"accessNotConfigured"}' };
+    const f = findFile(decodeURIComponent(m[1]));
+    return f ? { code: 200, text: f.text || '' } : { code: 404, text: '' };
+  };
   const sandbox = {
     console: { log: (...a) => logs.push(a.join(' ')), error: (...a) => logs.push(a.join(' ')), warn: () => {} },
     Logger: { log: (m) => logs.push(String(m)) },
@@ -94,16 +113,18 @@ function createRuntime(options) {
     LockService: { getScriptLock: () => ({ tryLock: () => !options.lockBusy, releaseLock: () => {} }) },
     UrlFetchApp: {
       fetch: (url, req) => {
+        const d = driveApi(url, req);
+        if (d) return { getResponseCode: () => d.code, getContentText: () => d.text, getHeaders: () => ({}) };
         if (!options.fetch) throw new Error('Kein Netz in der lokalen Laufzeit: ' + url.split('?')[0]);
         const r = options.fetch(url, req);
         return { getResponseCode: () => r.code, getContentText: () => r.text, getHeaders: () => r.headers || {} };
       },
       // Parallel wie in Apps Script; options.fetch erfährt über das dritte Argument, welche Aufrufe zusammen laufen.
       fetchAll: (requests) => {
-        if (!options.fetch) throw new Error('Kein Netz in der lokalen Laufzeit');
+        if (!options.fetch && !requests.every((r) => driveApi(r.url, r, true))) throw new Error('Kein Netz in der lokalen Laufzeit');
         const batch = { parallel: requests.length, id: Symbol('fetchAll') };
         return requests.map((req) => {
-          const r = options.fetch(req.url, req, batch);
+          const r = driveApi(req.url, req) || options.fetch(req.url, req, batch);
           return { getResponseCode: () => r.code, getContentText: () => r.text };
         });
       },
@@ -129,6 +150,11 @@ function createRuntime(options) {
     },
     HtmlService: {},
     DriveApp: {
+      getFileById: (fid) => {
+        const hit = findFile(fid);
+        if (!hit) throw new Error('Datei nicht gefunden');
+        return { getId: () => fid, getName: () => hit.name, getBlob: () => fakeBlob(hit.name, hit.text || '') };
+      },
       createFolder: (name) => {
         options.drive = options.drive || {};
         const id = 'neuer-ordner-' + (Object.keys(options.drive).length + 1);
@@ -141,7 +167,7 @@ function createRuntime(options) {
         const mkFile = (f) => {
           const blobOf = () => { const b = fakeBlob(f.name, f.text || ''); b._entries = f.entries; return b; };
           return { getName: () => f.name, getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
-            getId: () => 'id-' + f.name, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
+            getId: () => 'id-' + f.name, setTrashed: (on) => { if (on) { const i = options.drive[id].indexOf(f); if (i >= 0) options.drive[id].splice(i, 1); options.trashed = (options.trashed || 0) + 1; } }, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
         };
         return { getFilesByName: (name) => {
           const list = options.drive[id].filter((f) => f.name === name).map(mkFile);

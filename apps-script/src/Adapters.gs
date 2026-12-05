@@ -562,3 +562,39 @@ CachedConfluence.prototype.pages = function () {
   var inner = this.inner;
   return cachedList_('confluence:pages', function () { return inner.pages(); }, []);
 };
+
+// ---------- Drive (nur lesen) ----------
+
+/**
+ * Liest Dateien aus Drive. Erst gleichzeitig über die Drive-API (UrlFetchApp.fetchAll, GET mit dem Token des
+ * Skripts); ist sie im Projekt nicht freigeschaltet, merkt sich das der Cache 6 Stunden und es geht einzeln über DriveApp.
+ */
+function driveReadFiles_(ids) {
+  var cache = CacheService.getScriptCache(), out = ids.map(function () { return null; }), t0 = Date.now();
+  var api = !cache.get('ix:noapi');
+  if (api) {
+    try {
+      var token = ScriptApp.getOAuthToken();
+      var reqs = ids.map(function (id) {
+        var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media';
+        assertReadOnly_('GET', url);
+        return { url: url, method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true };
+      });
+      for (var i = 0; i < reqs.length; i += 40) {
+        UrlFetchApp.fetchAll(reqs.slice(i, i + 40)).forEach(function (r, k) {
+          if (r.getResponseCode() === 200) out[i + k] = r.getContentText('UTF-8');
+          else if (r.getResponseCode() === 403 || r.getResponseCode() === 401) api = false;
+        });
+        if (!api) break;
+      }
+    } catch (exc) { api = false; }
+    if (!api) { try { cache.put('ix:noapi', '1', 21600); } catch (e) { /* egal */ } }
+  }
+  ids.forEach(function (id, k) {
+    if (out[k] !== null) return;
+    try { out[k] = DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'); } catch (exc) { out[k] = null; }
+  });
+  PERF_.driveMs += Date.now() - t0;
+  PERF_.driveFiles += ids.length;
+  return out;
+}

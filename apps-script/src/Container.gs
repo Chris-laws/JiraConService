@@ -21,7 +21,7 @@ function buildContainer(settings) {
 
   c.llm = s.vertexProjectId ? new VertexLlm(s.vertexProjectId, s.vertexLocation, s.geminiModel, s.llmDailyLimit) : new OfflineLlm();
   c.embedder = s.embeddings === 'vertex'
-    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, c.store ? STORE_DIMS_ : null), c.notices)
+    ? new FallbackEmbedder(new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims), c.notices)
     : new HashingEmbedder();
 
   var memo = {};
@@ -29,7 +29,9 @@ function buildContainer(settings) {
     Object.defineProperty(c, name, { get: function () { if (!(name in memo)) memo[name] = make(); return memo[name]; } });
   }
   lazy('thresholds', function () { return thresholdsFor(c.embedder.name); });
-  lazy('retriever', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
+  lazy('retriever', function () { return new IndexRetriever(c); });
+  // Ganzer Bestand (Karten, Datenanalyse, Bewertung): nur für Arbeiten im Editor, nie pro Anfrage
+  lazy('corpus', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
   lazy('ticketWriter', function () { return new TicketWriter(c.llm); });
   lazy('classifier', function () { return new StreamClassifier(c.embedder, c.thresholds); });
   return c;

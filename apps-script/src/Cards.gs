@@ -53,7 +53,7 @@ function kartenErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.retriever.build_(), file = cardsRead_(c.store);
+  var started = Date.now(), built = c.corpus.build_(), file = cardsRead_(c.store);
   var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
   docs.forEach(function (d) { have[d.id] = true; });
   Object.keys(file.cards).forEach(function (k) { if (!have[k]) { delete file.cards[k]; removed += 1; } });
@@ -111,7 +111,7 @@ function kartenErzeugen() {
 /** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
 function cardsIndex_(c) {
   if (c.cardsIndex) return c.cardsIndex;
-  var built = c.retriever.build_(), file = cardsRead_(c.store), rows = [];
+  var built = c.corpus.build_(), file = cardsRead_(c.store), rows = [];
   built.docs.forEach(function (d) {
     var card = d.source === 'jira' ? file.cards[d.id] : null;
     if (!card || !card.r) return; // leere Karte: Ticket ohne erkennbares Anliegen

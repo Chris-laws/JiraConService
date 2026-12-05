@@ -4,27 +4,70 @@
  * VertexEmbedder   Vertex AI (multilingual), für die Suche nach Bedeutung
  * HashingEmbedder  ohne Netz (Wortstämme und Zeichen-4-Gramme), für Testdaten und als Rückfall
  * FallbackEmbedder Vertex mit Rückfall auf den Offline-Embedder, wenn Vertex nicht erreichbar ist
+ *
+ * Aufgabentyp: Vertex bettet Suchanfragen (RETRIEVAL_QUERY) und Dokumente (RETRIEVAL_DOCUMENT) unterschiedlich ein.
+ * Eine kurze Anfrage und ein langer Abschnitt sind keine gleichartigen Texte; ohne Aufgabentyp liegen die Ähnlichkeiten
+ * eng beieinander (am echten Bestand 0,68 bis 0,91). Jeder Aufruf nennt deshalb seinen Aufgabentyp.
+ *
+ * Version: Modell, Länge und Aufgabentyp bilden zusammen die Embedding-Version (embeddingVersion_). Vektoren
+ * verschiedener Versionen werden nie gemischt: der Index merkt sich seine Version, die Anfrage wird mit genau dieser
+ * Version eingebettet (Index.gs).
  */
 
 /**
- * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets). Damit nicht jede Seite alle Tickets neu
- * einbettet, liegen die Vektoren 6 Stunden im Script-Cache. Der Cache hält höchstens 1.000 Einträge für alle
- * Nutzer zusammen; deshalb steckt nicht jeder Vektor in einem eigenen Eintrag, sondern alle in 128 Fächern
- * (je Fach ein Eintrag), kompakt als 8-Bit-Werte. 5.000 Texte brauchen so etwa 40 KB je Fach.
+ * Bekannte Modelle über Vertex AI. batch: Texte je Anfrage; dims: erlaubte Längen (Matryoshka, Vertex kürzt und
+ * normiert); chars: so viel Text geht höchstens hinein (Modellgrenze 2.048 Token, deutsch etwa 3 Zeichen je Token,
+ * mit Reserve). Unbekannte Modelle laufen mit vorsichtigen Werten.
+ */
+var EMB_MODELS_ = {
+  'gemini-embedding-001': { batch: 1, dims: [768, 1536, 3072], chars: 6000, tasks: true },
+  'text-multilingual-embedding-002': { batch: 50, dims: [256, 512, 768], chars: 6000, tasks: true },
+  'text-embedding-005': { batch: 50, dims: [256, 512, 768], chars: 6000, tasks: true }
+};
+var EMB_DEFAULT_DIMS_ = 768;
+var EMB_TASK_QUERY_ = 'RETRIEVAL_QUERY';
+var EMB_TASK_DOC_ = 'RETRIEVAL_DOCUMENT';
+
+function embProfile_(model) {
+  if (EMB_MODELS_[model]) return EMB_MODELS_[model];
+  // Unbekanntes Modell: Gemini-Embeddings nehmen einen Text je Anfrage, die text-…-Modelle bis zu 250
+  return /^gemini-embedding/.test(String(model)) ? { batch: 1, dims: [], chars: 6000, tasks: true } : { batch: 50, dims: [], chars: 6000, tasks: true };
+}
+
+/** Erlaubte Länge für ein Modell: gewünscht, sonst die nächstkleinere erlaubte, sonst die Standardlänge des Modells. */
+function embDims_(model, wanted) {
+  var allowed = embProfile_(model).dims, w = Number(wanted) || EMB_DEFAULT_DIMS_;
+  if (!allowed.length) return w;
+  var fit = allowed.filter(function (d) { return d <= w; });
+  return fit.length ? fit[fit.length - 1] : allowed[0];
+}
+
+/** Kennung der Embedding-Version: Modell, Länge, Aufgabentypen. Ändert sich eine davon, wird neu eingebettet. */
+function embeddingVersion_(model, dims) { return String(model) + '@' + dims + '/qd1'; }
+
+/**
+ * Embeddings über Vertex AI (multilingual, passend für deutsche Tickets und englische Seiten). Damit nicht jede
+ * Anfrage neu eingebettet wird, liegen die Vektoren 6 Stunden im Script-Cache. Der Cache hält höchstens 1.000
+ * Einträge für alle Nutzer zusammen; deshalb steckt nicht jeder Vektor in einem eigenen Eintrag, sondern alle in
+ * 128 Fächern (je Fach ein Eintrag), kompakt als 8-Bit-Werte.
  */
 var EMB_SHARDS_ = 128;
 var EMB_SHARD_MAX_ = 98000; // Zeichen je Fach (Base64, also Bytes), unter der Grenze von 100 KB je Cache-Eintrag
 var EMB_SECONDS_ = 21600;
 
 function VertexEmbedder(project, location, model, dims) {
+  var prof = embProfile_(model);
   this.name = 'vertex';
   this.project = project;
   this.location = location;
   this.model = model;
-  this.dims = dims || null; // kürzere Vektoren (outputDimensionality), z. B. für den Drive-Speicher
-  this.batch = 50;
-  this.parallel = 6;
+  this.dims = dims ? embDims_(model, dims) : null; // null = Standardlänge des Modells
+  this.batch = prof.batch;
+  this.chars = prof.chars;
+  this.tasks = prof.tasks;
+  this.parallel = prof.batch === 1 ? 20 : 6; // Modelle mit einem Text je Anfrage: mehr Anfragen gleichzeitig
 }
+VertexEmbedder.prototype.version = function () { return embeddingVersion_(this.model, this.dims || 0); };
 
 /** Vektor als 8-Bit-Werte (Base64). Beim Lesen wird wieder normiert, die Skalierung fällt dabei heraus. */
 function packVector_(vec) {
@@ -64,12 +107,19 @@ function unpackVector_(text) {
   return out;
 }
 
-VertexEmbedder.prototype.embed = function (texts) {
+/**
+ * Bettet Texte ein. task: RETRIEVAL_QUERY für Suchanfragen, RETRIEVAL_DOCUMENT (Standard) für alles, was im Index liegt.
+ * Zu lange Texte werden an einer Wortgrenze gekürzt, bevor Vertex sie still abschneidet.
+ */
+VertexEmbedder.prototype.embed = function (texts, task) {
   var cache = CacheService.getScriptCache();
   var self = this;
-  var prefix = 'embs:' + this.model.replace(/[^\w.-]/g, '') + (this.dims ? '@' + this.dims : '') + ':';
+  task = task === EMB_TASK_QUERY_ ? EMB_TASK_QUERY_ : EMB_TASK_DOC_;
+  texts = texts.map(function (t) { return embClip_(t, self.chars); });
+  var tag = this.model.replace(/[^\w.-]/g, '') + (this.dims ? '@' + this.dims : '') + (this.tasks ? '/' + task.charAt(10) : '');
+  var prefix = 'embs:' + tag + ':';
   var ids = texts.map(function (t) {
-    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, self.model + (self.dims ? '@' + self.dims : '') + '\n' + (t || ' '), Utilities.Charset.UTF_8);
+    var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, tag + '\n' + (t || ' '), Utilities.Charset.UTF_8);
     return { shard: prefix + (((digest[0] % EMB_SHARDS_) + EMB_SHARDS_) % EMB_SHARDS_), hash: Utilities.base64EncodeWebSafe(digest.slice(1, 13)) };
   });
   var shardKeys = ids.map(function (x) { return x.shard; }).filter(function (k, i, all) { return all.indexOf(k) === i; });
@@ -95,9 +145,7 @@ VertexEmbedder.prototype.embed = function (texts) {
   var request = function (chunk) {
     assertReadOnly_('POST', url);
     return { url: url, method: 'post', headers: vertexHeaders(self.project), contentType: 'application/json', muteHttpExceptions: true,
-      payload: JSON.stringify(self.dims
-        ? { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }), parameters: { outputDimensionality: self.dims } }
-        : { instances: chunk.map(function (i) { return { content: texts[i] || ' ' }; }) }) };
+      payload: JSON.stringify(embBody_(chunk.map(function (i) { return texts[i]; }), self.tasks ? task : null, self.dims)) };
   };
   var send = function (group) {
     try {
@@ -154,6 +202,21 @@ VertexEmbedder.prototype.embed = function (texts) {
   return vectors;
 };
 
+/** Anfrage an Vertex :predict. Aufgabentyp je Text, Länge als Parameter (Vertex kürzt und normiert). */
+function embBody_(texts, task, dims) {
+  var body = { instances: texts.map(function (t) { var x = { content: t || ' ' }; if (task) x.task_type = task; return x; }) };
+  if (dims) body.parameters = { outputDimensionality: dims };
+  return body;
+}
+
+/** Kürzt an einer Wortgrenze auf höchstens max Zeichen. */
+function embClip_(text, max) {
+  var t = String(text || '');
+  if (t.length <= max) return t;
+  var cut = t.lastIndexOf(' ', max);
+  return t.slice(0, cut > max * 0.8 ? cut : max);
+}
+
 /** Wortstämme plus Zeichen-4-Gramme (fängt Komposita wie Bestellvorschlag/Bestellvorschläge). Ohne Netz. */
 function HashingEmbedder(dim, ngram, ngramWeight) {
   this.name = 'hashing';
@@ -161,6 +224,7 @@ function HashingEmbedder(dim, ngram, ngramWeight) {
   this.ngram = ngram || 4;
   this.ngramWeight = ngramWeight === undefined ? 0.35 : ngramWeight;
 }
+HashingEmbedder.prototype.version = function () { return 'hashing@' + this.dim; };
 HashingEmbedder.prototype.embed = function (texts) {
   var self = this;
   return texts.map(function (text) {
@@ -201,7 +265,7 @@ FallbackEmbedder.prototype.check_ = function () {
   if (this.checked) return;
   this.checked = true;
   try {
-    this.primary.embed(['Verbindungstest']);
+    this.primary.embed(['Verbindungstest'], EMB_TASK_QUERY_);
   } catch (exc) {
     if (!(exc instanceof LlmUnavailable)) throw exc;
     this.useFallback_(exc);
@@ -211,7 +275,8 @@ FallbackEmbedder.prototype.useFallback_ = function (exc) {
   this.failed = true;
   this.notices.push('Vertex Embeddings nicht erreichbar (' + exc.message + '). Ähnlichkeiten werden offline berechnet.');
 };
-FallbackEmbedder.prototype.embed = function (texts) {
+FallbackEmbedder.prototype.embed = function (texts, task) {
   this.check_();
-  return (this.failed ? this.fallback : this.primary).embed(texts);
+  return (this.failed ? this.fallback : this.primary).embed(texts, task);
 };
+FallbackEmbedder.prototype.version = function () { this.check_(); return (this.failed ? this.fallback : this.primary).version(); };
