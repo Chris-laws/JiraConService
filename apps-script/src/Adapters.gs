@@ -105,7 +105,8 @@ function notJsonDetail_(method, url, req, resp) {
 
 /**
  * Mehrere Abrufe gleichzeitig (UrlFetchApp.fetchAll), gleiche Sperre wie requestJson: nur GET (bzw. POST an Vertex).
- * items: [{url, params}]. Liefert die JSON-Antworten in derselben Reihenfolge. Fehlt eine, wird sie einzeln wiederholt.
+ * items: [{url, params, json}]. Liefert die JSON-Antworten in derselben Reihenfolge. Fehlt eine, wird sie einzeln
+ * wiederholt. options.settle: ein Fehler kommt als Eintrag zurück (Fehlerobjekt), statt alles abzubrechen.
  */
 function requestJsonAll(method, items, options) {
   options = options || {};
@@ -118,9 +119,16 @@ function requestJsonAll(method, items, options) {
       }).join('&');
     }
     assertReadOnly_(method, url);
-    return { url: url, method: method.toLowerCase(), headers: options.headers || {}, muteHttpExceptions: true, followRedirects: true };
+    var req = { url: url, method: method.toLowerCase(), headers: options.headers || {}, muteHttpExceptions: true, followRedirects: true };
+    if (it.json !== undefined) { req.contentType = 'application/json'; req.payload = JSON.stringify(it.json); }
+    return req;
   });
-  if (reqs.length === 1) return [requestJson(method, items[0].url, { headers: options.headers, params: items[0].params, error: ErrorType })];
+  var one = function (it) { return requestJson(method, it.url, { headers: options.headers, params: it.params, json: it.json, error: ErrorType }); };
+  if (options.settle) { // Fehler je Eintrag zurückgeben statt werfen
+    var safe = one;
+    one = function (it) { try { return safe(it); } catch (exc) { if (!(exc instanceof ErrorType)) throw exc; return exc; } };
+  }
+  if (reqs.length === 1) return [one(items[0])];
   var t0 = Date.now(), resps;
   PERF_.fetches += reqs.length;
   try { resps = UrlFetchApp.fetchAll(reqs); } catch (exc) { resps = []; }
@@ -130,7 +138,7 @@ function requestJsonAll(method, items, options) {
     if (code >= 200 && code < 300) {
       try { return JSON.parse(r.getContentText()); } catch (e) { /* unten einzeln */ }
     }
-    return requestJson(method, it.url, { headers: options.headers, params: it.params, error: ErrorType }); // einzeln mit Wiederholung
+    return one(it); // einzeln mit Wiederholung
   });
 }
 
@@ -195,7 +203,7 @@ function cloneIssue_(issue, changes) {
 
 // ---------- Jira (Server/Data Center, PAT als Bearer). Lesen aktiv, Schreiben per Schalter ----------
 
-var JIRA_FIELDS_ = 'summary,description,status,reporter,updated,created,resolutiondate,components,issuetype,issuelinks';
+var JIRA_FIELDS_ = 'summary,description,status,reporter,updated,created,resolutiondate,resolution,security,components,issuetype,issuelinks';
 
 function JiraRestReader(s) {
   this.s = s;
@@ -300,6 +308,8 @@ JiraRestReader.prototype.toIssue_ = function (raw, base) {
     issue_type: (f.issuetype || {}).name || 'Story',
     created: parseTime(f.created),
     resolved: parseTime(f.resolutiondate),
+    resolution: (f.resolution && f.resolution.name) || null,
+    restricted: !!(f.security && (f.security.id || f.security.name)), // Sicherheitsstufe: nur für einen Teil der Personen sichtbar
     board_scope: null,
     dups: jiraLinks_(f.issuelinks, true),
     rel: jiraLinks_(f.issuelinks, false)
@@ -416,16 +426,8 @@ ConfluenceRest.prototype.changedSince = function (since) {
   return result;
 };
 
-/**
- * Anmeldung an Confluence. Standard: PAT als Bearer. Steht Confluence hinter einem F5-Anmeldegateway (BIG-IP APM),
- * hilft manchmal dessen „Clientless-Modus“ für Programme (Header clientless-mode), Skripteigenschaft
- * CONFLUENCE_CLIENTLESS = 1 oder 3. Welcher Weg geht, zeigt testConfluence() im Editor.
- */
-function confluenceHeaders_(s) {
-  var h = bearer_(s.confluencePat);
-  if (s.confluenceClientless) h['clientless-mode'] = s.confluenceClientless;
-  return h;
-}
+/** Anmeldung an Confluence: PAT als Bearer (der Weg über das API-Portal setzt zusätzlich seinen Schlüssel). */
+function confluenceHeaders_(s) { return bearer_(s.confluencePat); }
 
 /**
  * Anmeldung samt Schlüssel des API-Portals. CONFLUENCE_API_KEY_HEADER ist ein Header-Name (z. B. apikey) oder die

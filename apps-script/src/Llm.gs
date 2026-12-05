@@ -64,6 +64,29 @@ VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
 };
 
 /**
+ * Mehrere Aufrufe gleichzeitig (z. B. Reranker in Paketen). Liefert je Prompt den Text oder ein LlmUnavailable.
+ * Ohne Nachdenken nur, wenn das Modell es kann (wie generate); jeder Prompt zählt fürs Tageslimit.
+ */
+VertexLlm.prototype.generateAll = function (prompts, jsonMode, opts) {
+  var self = this, fast = !!(opts && opts.fast) && !CacheService.getScriptCache().get('llm:nofast:' + String(this.model).replace(/[^\w.-]/g, ''));
+  if (prompts.length === 1) {
+    try { return [this.generate(prompts[0], jsonMode, opts)]; } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; return [exc]; }
+  }
+  try {
+    prompts.forEach(function () { llmBudget_(self.dailyLimit); });
+  } catch (exc) {
+    if (!(exc instanceof LlmUnavailable)) throw exc;
+    return prompts.map(function () { return exc; }); // Tageslimit: die Aufrufer rechnen ohne KI weiter
+  }
+  var url = vertexModelUrl(this.project, this.location, this.model, 'generateContent');
+  return requestJsonAll('POST', prompts.map(function (p) { return { url: url, json: generateBody(p, !!jsonMode, fast) }; }),
+    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true }).map(function (data) {
+    if (data instanceof LlmUnavailable) return data;
+    try { return parseGeminiText(data); } catch (exc) { return exc; }
+  });
+};
+
+/**
  * Tageslimit je Person (Script Property LLM_DAILY_LIMIT, Standard 200, 0 = aus). Alle Nutzer teilen sich die
  * Kontingente des Projekts; damit eine Person sie nicht allein aufbraucht, zählt der Script-Cache die Aufrufe je
  * Tag und Person (ein Eintrag; der Schlüssel enthält das Datum, jeder Aufruf hält ihn 6 h, die Cache-Höchstdauer).
@@ -86,6 +109,7 @@ function llmBudget_(limit) {
 /** Ohne Projekt-ID: keine KI, die Services nutzen ihre regelbasierte Offline-Logik. */
 function OfflineLlm() { this.available = false; }
 OfflineLlm.prototype.generate = function () { throw new LlmUnavailable('Keine KI konfiguriert (VERTEX_PROJECT_ID fehlt)'); };
+OfflineLlm.prototype.generateAll = function (prompts) { return prompts.map(function () { return new LlmUnavailable('Keine KI konfiguriert (VERTEX_PROJECT_ID fehlt)'); }); };
 
 /** Zum Testen im Editor: prüft Token, Projekt und Modell mit einer kurzen Anfrage. */
 function testVertex() {

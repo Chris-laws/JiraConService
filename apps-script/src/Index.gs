@@ -299,7 +299,8 @@ function ixAssemble_(docs, opts) {
 
 /** Kurze Zeile aus der Karte für Verzeichnis und Reranker. */
 function cardSummary_(card) {
-  return [card.r, card.o ? 'Objekt: ' + card.o : '', card.p ? 'Prozess: ' + card.p : '', card.ch ? 'Änderung: ' + card.ch : '']
+  return [card.r, card.o ? 'Objekt: ' + card.o : '', card.p ? 'Prozess: ' + card.p : '', card.ch ? 'Änderung: ' + card.ch : '',
+    card.ts ? 'Soll: ' + card.ts : '', card.sc ? 'Gilt für: ' + card.sc : '']
     .filter(String).join(' · ').slice(0, 400);
 }
 

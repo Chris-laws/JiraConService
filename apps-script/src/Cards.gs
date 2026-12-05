@@ -3,7 +3,8 @@
  *
  * Innerhalb eines Projekts sehen sich die Tickets sehr ähnlich (gleiche Vorlage, gleiches Vokabular); die Suche über
  * die Abschnitte trennt sie deshalb schlecht. Die Karte hält nur fest, was das Ticket will: ein Satz, Gegenstand,
- * Ort in der Anwendung und Stichwörter auf Deutsch und Englisch. Gemini schreibt sie einmalig aus der vorhandenen
+ * Ort in der Anwendung und Stichwörter auf Deutsch und Englisch; ab Aufbau 2 auch Prozess, gewünschte Änderung, Ist und Soll,
+ * Nutzen, Anlass, Bedingungen, Geltungsbereich und Systeme (Felder leer, wenn das Ticket nichts dazu sagt). Gemini schreibt sie einmalig aus der vorhandenen
  * Beschreibung (kartenErzeugen), sie liegen in reqalign-cards.json im Speicher-Ordner. Jira wird nicht gefragt.
  *
  * Zwei Suchwege nutzen die Karten:
@@ -18,11 +19,17 @@ var CARDS_TICKET_CHARS_ = 2200;  // so viel Text je Ticket liest Gemini dafür
 var CARDS_SECONDS_ = 270;        // danach speichern und aufhören; der nächste Lauf macht weiter
 var CATALOG_KEYS_ = 10;          // so viele Tickets nennt Gemini aus dem Katalog höchstens
 
-var CARDS_PROMPT_ = 'Unten stehen Tickets aus einem Projekt. Schreibe zu jedem eine Karte, die nur das Anliegen festhält. Lass Vorlagen-Überschriften, ' +
-  'Textbausteine, Akzeptanzkriterien und Testhinweise weg. Erfinde nichts: steht etwas nicht im Ticket, bleibt das Feld leer.\n' +
-  '"request": ein Satz auf Englisch, wer was wozu braucht. "object": der fachliche Gegenstand in wenigen Wörtern. "area": Maske, Bericht oder ' +
-  'Prozess, um den es geht. "keywords": fünf bis acht Fachbegriffe, jeweils auf Deutsch und Englisch. Keine Personennamen.\n' +
-  'Antworte nur mit JSON: {"cards": [{"key": "ABC-1", "request": "…", "object": "…", "area": "…", "keywords": ["…"]}]}\n\nTickets:\n{list}';
+var CARDS_VERSION_ = 2;          // Aufbau der Karte; ältere Karten bleiben gültig, kartenNeuSchreiben erneuert sie
+var CARDS_PROMPT_ = 'Unten stehen Tickets aus einem Projekt. Schreibe zu jedem eine Karte, die nur das fachliche Anliegen festhält. Lass ' +
+  'Vorlagen-Überschriften, Textbausteine und Testhinweise weg, behalte aber Bedingungen und Akzeptanzkriterien, die das Anliegen eingrenzen. ' +
+  'Erfinde nichts: steht etwas nicht im Ticket, bleibt das Feld leer ("" oder []). Keine Personennamen.\n' +
+  '"request": ein Satz auf Englisch, wer was wozu braucht. "object": der fachliche Gegenstand (z. B. Bestellvorschlag). "process": der ' +
+  'Geschäftsprozess (z. B. Disposition Filiale). "change": die gewünschte Änderung in wenigen Wörtern. "current": wie es heute ist. ' +
+  '"target": wie es danach sein soll. "outcome": der erwartete Nutzen. "trigger": Anlass oder Auslöser. "constraints": Bedingungen und ' +
+  'Grenzen (Liste). "scope": Länder, Filialen oder Bereiche, für die es gilt. "systems": betroffene Systeme oder Masken (Liste). ' +
+  '"area": Maske, Bericht oder Prozess. "keywords": fünf bis acht Fachbegriffe, jeweils auf Deutsch und Englisch.\n' +
+  'Antworte nur mit JSON: {"cards": [{"key": "ABC-1", "request": "…", "object": "…", "process": "…", "change": "…", "current": "…", ' +
+  '"target": "…", "outcome": "…", "trigger": "…", "constraints": ["…"], "scope": "…", "systems": ["…"], "area": "…", "keywords": ["…"]}]}\n\nTickets:\n{list}';
 
 var CATALOG_PROMPT_ = 'Unten steht ein Katalog aller Tickets eines Projekts, eine Zeile je Ticket: Schlüssel | Status | Bereich | Anliegen | Stichwörter. ' +
   'Nenne die Tickets, die dasselbe oder ein eng verwandtes Anliegen haben wie die Anfrage, das passendste zuerst, höchstens ' + CATALOG_KEYS_ + '. ' +
@@ -41,7 +48,8 @@ function cardHash_(d) { return textHash_(d.title + '\n' + String(d.body || '').s
 
 /** Text einer Karte für Vektor und Katalog. */
 function cardText_(title, card) {
-  return [title, card.r, card.o, card.a, (card.kw || []).join(', ')].filter(String).join(' · ');
+  return [title, card.r, card.o, card.p, card.ch, card.cs, card.ts, card.oc, card.tr, (card.cn || []).join('; '), card.sc, (card.sy || []).join(', '),
+    card.a, (card.kw || []).join(', ')].filter(function (x) { return x; }).join(' · ');
 }
 
 /**
@@ -74,7 +82,11 @@ function kartenErzeugen() {
           if (!x) { failed += 1; return; } // keine Antwort zu diesem Ticket: der nächste Lauf fragt noch einmal
           // Ein leeres Anliegen ist auch eine Antwort (Ticket ohne Inhalt): die Karte bleibt leer und wird nicht wieder gefragt.
           var kw = (Array.isArray(x.keywords) ? x.keywords : []).map(function (k) { return cardClean_(k, 40); }).filter(String).slice(0, 16);
-          fresh.push({ id: d.id, title: d.title, card: { h: cardHash_(d), r: cardClean_(x.request, 300), o: cardClean_(x.object, 80), a: cardClean_(x.area, 80), kw: kw, vec: null } });
+          var list = function (v, n) { return (Array.isArray(v) ? v : []).map(function (k) { return cardClean_(k, 120); }).filter(String).slice(0, n); };
+          fresh.push({ id: d.id, title: d.title, card: { h: cardHash_(d), cv: CARDS_VERSION_, r: cardClean_(x.request, 300), o: cardClean_(x.object, 80),
+            p: cardClean_(x.process, 80), ch: cardClean_(x.change, 160), cs: cardClean_(x.current, 200), ts: cardClean_(x.target, 200),
+            oc: cardClean_(x.outcome, 160), tr: cardClean_(x.trigger, 120), cn: list(x.constraints, 6), sc: cardClean_(x.scope, 120),
+            sy: list(x.systems, 6), a: cardClean_(x.area, 80), kw: kw, vec: null } });
         });
       } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
@@ -85,7 +97,7 @@ function kartenErzeugen() {
       if (filled.length && embedder) {
         try {
           var vecs = embedder.embed(filled.map(function (f) { return cardText_(f.title, f.card); }));
-          filled.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); });
+          filled.forEach(function (f, n) { f.card.vec = packVector_(vecs[n]); f.card.ev = embedder.version(); });
         } catch (exc2) {
           if (!(exc2 instanceof LlmUnavailable)) throw exc2;
           stopped = 'Einbetten nicht möglich (' + exc2.message + ')';
@@ -108,6 +120,20 @@ function kartenErzeugen() {
   return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };
 }
 
+/**
+ * Im Editor ausführen, wenn alle Karten im neuen Aufbau (CARDS_VERSION_) geschrieben werden sollen: markiert ältere
+ * Karten als offen; danach kartenErzeugen so oft ausführen, bis „fertig“ im Protokoll steht. Ändert nur reqalign-cards.json.
+ */
+function kartenNeuSchreiben() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID).');
+  var file = cardsRead_(c.store), n = 0;
+  Object.keys(file.cards).forEach(function (k) { if ((file.cards[k].cv || 1) < CARDS_VERSION_) { file.cards[k].h = ''; n += 1; } });
+  if (n) { c.store.write_(CARDS_FILE_, file); c.store.save(); }
+  Logger.log(n + ' Karten werden beim nächsten kartenErzeugen neu geschrieben.');
+  return { marked: n };
+}
+
 /** Karten mit Titel, Status und Bereich aus dem Speicher, je Ticket eine Zeile. Vektoren passend zum Embedder der Suche. */
 function cardsIndex_(c) {
   if (c.cardsIndex) return c.cardsIndex;
@@ -115,12 +141,14 @@ function cardsIndex_(c) {
   built.docs.forEach(function (d) {
     var card = d.source === 'jira' ? file.cards[d.id] : null;
     if (!card || !card.r) return; // leere Karte: Ticket ohne erkennbares Anliegen
-    rows.push({ id: d.id, title: d.title, status: d.status || '', stream: d.stream || '', card: card, text: cardText_(d.title, card), vec: card.vec ? unpackVector_(card.vec) : null });
+    // Nur Vektoren derselben Embedding-Version passen zur Anfrage (Länge und Modell); ältere werden neu gerechnet
+    var fits = card.vec && card.ev === c.embedder.version();
+    rows.push({ id: d.id, title: d.title, status: d.status || '', stream: d.stream || '', card: card, text: cardText_(d.title, card), vec: fits ? unpackVector_(card.vec) : null });
   });
-  // Ohne Vertex passen gespeicherte Vektoren nicht zur Anfrage: dann rechnet der Offline-Embedder sie neu (wie in der Suche).
-  if (rows.length && c.embedder.name !== 'vertex') {
-    var vecs = c.embedder.embed(rows.map(function (r) { return r.text; }));
-    rows.forEach(function (r, i) { r.vec = vecs[i]; });
+  var todo = rows.filter(function (r) { return !r.vec; });
+  if (todo.length) {
+    var vecs = c.embedder.embed(todo.map(function (r) { return r.text; }), EMB_TASK_DOC_);
+    todo.forEach(function (r, i) { r.vec = vecs[i]; });
   }
   c.cardsIndex = { rows: rows, jira: built.docs.filter(function (d) { return d.source === 'jira'; }).length };
   return c.cardsIndex;
@@ -131,7 +159,7 @@ function cardSearch_(c, text, opts) {
   var idx = cardsIndex_(c), skip = {};
   ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; });
   if (!idx.rows.length) return [];
-  var q = c.embedder.embed([String(text || '')])[0];
+  var q = c.embedder.embed([String(text || '')], EMB_TASK_QUERY_)[0];
   var scored = idx.rows.filter(function (r) { return r.vec && !skip[r.id]; }).map(function (r) { return { id: r.id, score: dot(q, r.vec) }; });
   return sortBy(scored, function (r) { return [-r.score, r.id]; }).slice(0, (opts && opts.limit) || RAG_POOL_).map(function (r) { return r.id; });
 }

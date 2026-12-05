@@ -83,7 +83,7 @@ function storeUpsert_(store, source, docs, s, embedder, report) {
   docs.forEach(function (d) {
     var h = textHash_(d.title + '. ' + d.body), e = known[d.k] || {};
     var fresh = e.h === h && e.m === marker;
-    known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, sr: d.stream || null, ep: d.epic || null,
+    known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, rs: d.res || null, sr: d.stream || null, ep: d.epic || null,
       sp: d.space || null, up: d.updated ? new Date(d.updated).toISOString() : null, h: fresh ? h : null, m: fresh ? marker : null };
     // Zusatzangaben nur, wenn vorhanden (Verzeichnis klein halten): Duplikat-/andere Links, Seitenpfad, Labels, genannte Tickets
     [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys]].forEach(function (x) {
@@ -161,16 +161,21 @@ function storePrune_(store, source, keys) {
 function storeSyncJira_(c, store, prev, full, runAt, report) {
   var reader = new JiraRestReader(c.settings);
   if (!full && prev.mark) reader.since = Math.ceil((runAt - new Date(prev.mark)) / 60000) + STORE_OVERLAP_MINUTES_;
-  var rows = jiraSyncRows_(reader);
+  var all = jiraSyncRows_(reader);
+  // Tickets mit Sicherheitsstufe kommen nicht in den Speicher (die App zeigt allen, was der PAT sieht); wird ein Ticket
+  // nachträglich eingeschränkt, fliegt es sofort raus, nicht erst beim Vollabgleich.
+  var rows = all.filter(function (i) { return !i.restricted; });
+  var hidden = all.filter(function (i) { return i.restricted; }).map(function (i) { return i.key; });
+  if (hidden.length) store.drop('jira', hidden.filter(function (k) { return store.meta().docs.jira[k]; }));
   storeUpsert_(store, 'jira', rows.map(function (i) {
-    return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status,
+    return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status, res: i.resolution,
       stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
       dups: i.dups, rel: i.rel };
   }), c.settings, storeSyncEmbedder_(c), report);
   var gone = full ? storePrune_(store, 'jira', rows.map(function (r) { return r.key; })) : 0;
   report.jira = rows.length;
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
-    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets' + (gone ? ', ' + gone + ' entfernt' : ''),
+    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets' + (gone ? ', ' + gone + ' entfernt' : '') + (hidden.length ? ', ' + hidden.length + ' mit Sicherheitsstufe ausgelassen' : ''),
     row_count: Object.keys(store.meta().docs.jira).length };
 }
 

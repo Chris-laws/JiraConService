@@ -218,7 +218,9 @@ function loadSettings(props) {
     jiraAdfcrJql: prop_(props, 'JIRA_ADFCR_JQL') || 'project = ADFCR ORDER BY updated DESC',
     confluenceUrl: baseUrl_(prop_(props, 'CONFLUENCE_URL')),
     confluencePat: prop_(props, 'CONFLUENCE_PAT'),
-    confluenceClientless: /^[123]$/.test(prop_(props, 'CONFLUENCE_CLIENTLESS') || '') ? prop_(props, 'CONFLUENCE_CLIENTLESS') : null,
+    // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App
+    accessMode: String(prop_(props, 'ACCESS_MODE') || '').toLowerCase() === 'domain' ? 'domain' : 'liste',
+    explicitRoles: explicitRoles_(props),
     confluenceSpaces: (prop_(props, 'CONFLUENCE_SPACES') || '').split(',').map(function (s) { return s.trim(); }).filter(String),
     confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
@@ -235,6 +237,25 @@ function loadSettings(props) {
 }
 
 /** Rolle einer Person laut Konfiguration, sonst die Standardrolle. */
+/** Nur die Rollen aus der Skripteigenschaft USER_ROLES (nicht die Beispiele im Code): sie entscheiden über den Zugang. */
+function explicitRoles_(props) {
+  var out = {};
+  try {
+    var raw = JSON.parse(prop_(props, 'USER_ROLES') || '{}');
+    Object.keys(raw || {}).forEach(function (k) { out[String(k).trim().toLowerCase()] = String(raw[k]); });
+  } catch (e) { /* ungültiges JSON: niemand ausdrücklich freigegeben */ }
+  return out;
+}
+
+/**
+ * Zugang, geprüft auf dem Server vor jeder Suche. Mit Testdaten offen. Live mit ACCESS_MODE liste (Standard) nur für
+ * Personen aus USER_ROLES: die App liest mit dem Zugang der bereitstellenden Person und zeigt sonst allen, was diese sieht.
+ */
+function mayUse(settings, email) {
+  if (settings.dataSource === 'mock' || settings.accessMode === 'domain') return true;
+  return !!email && Object.prototype.hasOwnProperty.call(settings.explicitRoles || {}, String(email).toLowerCase());
+}
+
 function roleFor(settings, email) {
   return settings.userRoles[String(email || '').toLowerCase()] || SETTINGS.default_role;
 }

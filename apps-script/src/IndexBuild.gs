@@ -132,6 +132,8 @@ function indexBuild_(c, opts) {
     try { prevCent = new IxView(cur.main, new IxDriveSource(cur.main)).centroids(); } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; }
   }
   var a = ixAssemble_(docs.list, { prev: cur ? cur.main : null, prevCent: prevCent, ver: ver, emb: emb, now: now });
+  a.manifest.waiting = docs.waiting; // erster Aufbau: was noch eingebettet wird, fehlt (die Suche sagt das)
+  a.manifest.total = docs.total;
   var names = Object.keys(a.files), refs = {};
   for (var i = 0; i < names.length; i++) {
     if (Date.now() > deadline) {

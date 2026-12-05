@@ -67,6 +67,10 @@ function all_(params, key) {
 function route_(method, path, p) {
   var c = buildContainer();
   var req = { method: method, path: path, params: p, c: c };
+  // Zugang vor allem anderen: ohne Freigabe keine Suche, keine Seite, kein Abruf
+  if (!mayUse(c.settings, viewer_(c).email)) {
+    return { fatal: 'Kein Zugang: Diese App ist nur für freigegebene Personen. Bitte an die verantwortliche Person wenden.', denied: true };
+  }
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);

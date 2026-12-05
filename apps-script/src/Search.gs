@@ -87,6 +87,7 @@ IndexRetriever.prototype.search = function (text, opts) {
     }
   }
   if (main.dims && !q) notes.push('Suche nach Bedeutung gerade nicht möglich, nur nach Stichwörtern.');
+  if (main.waiting) notes.push('Der Suchindex wird gerade aufgebaut: ' + (main.total - main.waiting) + ' von ' + main.total + ' Tickets/Seiten sind schon durchsuchbar.');
   var tEmbed = Date.now() - tq;
   var cand = {}, list = [];
   var get = function (seg, i) {

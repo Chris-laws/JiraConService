@@ -165,9 +165,12 @@ function dot(a, b) {
 var EMAIL_RX_ = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 var PHONE_RX_ = /(?<![\w.])\+?\d[\d \t\/()-]{5,}\d(?![\w.])/g;
 
-/** Maskiert E-Mail-Adressen und Telefonnummern, bevor Text an ein LLM geht. */
+// Jira-Erwähnungen ([~name], [~accountid:…]) und Profil-Links nennen Personen: vor der KI immer weg
+var MENTION_RX_ = /\[~(?:accountid:)?[^\]\s]{1,80}\]|\/secure\/ViewProfile\.jspa\?name=[^\s|\]]+/g;
+
+/** Maskiert Erwähnungen von Personen, E-Mail-Adressen und Telefonnummern, bevor Text an ein LLM geht. */
 function redact(text) {
-  return String(text).replace(EMAIL_RX_, '[E-Mail]').replace(PHONE_RX_, function (m) {
+  return String(text).replace(MENTION_RX_, '[Person]').replace(EMAIL_RX_, '[E-Mail]').replace(PHONE_RX_, function (m) {
     var digits = (m.match(/\d/g) || []).length;
     return digits >= 7 ? '[Telefon]' : m;
   });

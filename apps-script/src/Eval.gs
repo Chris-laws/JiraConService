@@ -29,8 +29,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3'];
-var EVAL_NAMES_ = { wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
+var EVAL_NAMES_ = { wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -74,9 +74,10 @@ function bewertenDiagnose() {
   if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), built = c.corpus.build_(), len = {}, meta = c.store.meta();
   built.docs.forEach(function (d) { len[d.source + ':' + d.id] = (d.body || '').length; });
+  var set = evalCaseSet_(c, built, EVAL_CASES_); // dieselben Fälle wie bewerten
   var groups = [
-    { name: 'Wünsche', cases: goldCases_(c.store, meta, built) },
-    { name: 'Duplikat-Fälle', cases: evalCases_(meta, built, 100000).filter(function (x) { return x.gold; }) }
+    { name: 'Wünsche', cases: set.cases.filter(function (x) { return x.wish && x.from; }) },
+    { name: 'Duplikat-Fälle', cases: set.cases.filter(function (x) { return !x.wish && x.gold; }) }
   ];
   var lines = [], out = { groups: [] }, stop = false;
   groups.forEach(function (grp) {
@@ -293,7 +294,9 @@ function goldCases_(store, meta, built) {
   var have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
   var jira = meta.docs.jira || {};
-  return goldRead_(store).cases.filter(function (g) { return g && g.query && have[g.from]; }).map(function (g) {
+  // from: null ist ein Wunsch, zu dem es bewusst kein Ticket gibt (richtig ist dann „neu“)
+  return goldRead_(store).cases.filter(function (g) { return g && g.query && (g.from === null || have[g.from]); }).map(function (g) {
+    if (g.from === null) return { id: g.id, wish: true, from: null, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: {}, stream: g.stream || null };
     var m = jira[g.from] || {}, gold = {};
     gold['jira:' + g.from] = 2;
     (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; }); // das verlinkte Duplikat zählt als „passt auch“
@@ -351,19 +354,28 @@ function evalConfig_(c, found, rerankUsed) {
 /**
  * Ein Bewertungslauf. opts.max: Fälle; opts.baseline: dieser Lauf wird Baseline; opts.save === false: nicht speichern.
  */
-function evalRun_(c, opts) {
-  opts = opts || {};
-  if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
-  var built = c.corpus.build_();
-  var max = opts.max || EVAL_CASES_;
+/**
+ * Die feste Fallmenge: dieselben Fälle für bewerten und bewertenDiagnose (sonst sind die Zahlen nicht vergleichbar).
+ * Abwechselnd Wünsche und die übrigen Fälle: bricht ein Lauf an der Zeitgrenze ab, ist von beidem etwas gemessen.
+ * fp: Fingerabdruck der Fälle; Läufe mit verschiedenem Fingerabdruck sind nicht vergleichbar.
+ */
+function evalCaseSet_(c, built, max) {
   var wishes = goldCases_(c.store, c.store.meta(), built).slice(0, Math.ceil(max / 2)), rest = evalCases_(c.store.meta(), built, max - wishes.length);
-  // Abwechselnd Wünsche und die übrigen Fälle: bricht der Lauf an der Zeitgrenze ab, ist von beidem etwas gemessen.
   var cases = [];
   for (var n = 0; n < Math.max(wishes.length, rest.length); n++) {
     if (n < wishes.length) cases.push(wishes[n]);
     if (n < rest.length) cases.push(rest[n]);
   }
+  var fp = storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
+  return { cases: cases, fp: fp };
+}
+
+function evalRun_(c, opts) {
+  opts = opts || {};
+  if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
+  var built = c.corpus.build_();
+  var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
@@ -387,8 +399,13 @@ function evalRun_(c, opts) {
     times.push(Date.now() - t0);
     lastFound = found;
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
-    var ranked = hits.map(function (h) { return h.source + ':' + h.id; });
-    if (cs.wish) {
+    var ranked = hits.map(function (h) { return h.source + ':' + h.id; }), cand = found.candidates || [];
+    if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
+    if (cs.wish && !cs.from) {
+      // Wunsch ohne passendes Ticket: richtig ist „neu“ (kein Duplikat, nichts Ähnliches)
+      add({ none_new: hits.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
+    } else if (cs.wish) {
+      add({ wish_cand: cand.indexOf('jira:' + cs.from) >= 0 ? 1 : 0 });
       var pos = ranked.indexOf('jira:' + cs.from) + 1, all = [];
       rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (all.indexOf(k) < 0) all.push(k); });
       var raw = all.indexOf('jira:' + cs.from) + 1;
@@ -402,6 +419,8 @@ function evalRun_(c, opts) {
       }
     } else {
       if (cs.gold) {
+        var g2 = Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; });
+        if (g2.length) add({ dup_cand: g2.filter(function (k) { return cand.indexOf(k) >= 0; }).length / g2.length });
         var m = evalRanking_(ranked, cs.gold);
         add(m);
         if (m && m.mrr10 === 0 && misses.length < 10) misses.push(cs.id);
@@ -410,11 +429,15 @@ function evalRun_(c, opts) {
     }
     done += 1;
   }
+  // Vergleichswert für die Streams: immer den häufigsten Stream raten. Was darunter liegt, ist nichts wert.
+  var nStream = 0, top = 0;
+  Object.keys(streamsSeen).forEach(function (k) { nStream += streamsSeen[k]; top = Math.max(top, streamsSeen[k]); });
+  if (nStream) { sums.stream_major = top; counts.stream_major = nStream; }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
-  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
+  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {
@@ -453,7 +476,7 @@ function evalSummary_(store) {
 function evalText_(run, hist) {
   var base = evalBaseline_(hist);
   var name = EVAL_NAMES_;
-  var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen (' + (run.wish_cases || 0) + ' Wünsche, ' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
+  var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen [' + (run.case_fp || '-') + '] (' + (run.wish_cases || 0) + ' Wünsche, ' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
     'Laufzeit je Anfrage p50 ' + run.metrics.ms_p50 + ' ms, p95 ' + run.metrics.ms_p95 + ' ms.'];
   EVAL_KEYS_.forEach(function (k) {
     var v = run.metrics[k];
@@ -461,7 +484,14 @@ function evalText_(run, hist) {
     var b = base && base !== run ? base.metrics[k] : null;
     lines.push(name[k] + ': ' + v.toFixed(3) + (b !== null && b !== undefined ? ' (Baseline ' + b.toFixed(3) + ', ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) + ')' : ''));
   });
+  if (base && base !== run && base.case_fp && run.case_fp && base.case_fp !== run.case_fp) {
+    lines.push('Achtung: Die Baseline lief auf anderen Fällen (Fingerabdruck ' + base.case_fp + ' statt ' + run.case_fp + '). Unterschiede sagen dann wenig; bewertenNeueBaseline setzt eine neue.');
+  }
+  if (run.metrics.wish_cand !== null && run.metrics.wish_found10 !== null && run.metrics.wish_cand < run.metrics.wish_found10) {
+    lines.push('Achtung: weniger Wünsche unter den Kandidaten als unter den ersten 10, das darf nicht sein. Bitte melden.');
+  }
   if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
+  if (!run.none_cases) lines.push('Hinweis: Keine Wünsche ohne passendes Ticket in reqalign-gold.json ("from": null). Ohne sie ist nicht gemessen, wie oft die App fälschlich „gibt es schon“ sagt.');
   if (run.unranked && run.unranked < run.cases) lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall). Die Zahlen mischen beides.');
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
   if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
