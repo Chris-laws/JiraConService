@@ -1110,45 +1110,83 @@ test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speiche
   assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
 });
 
-test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfundene Nummern fallen weg; ohne Beleg keine Antwort', () => {
+test('Wissensfrage: Aussagen mit Fundstelle und wörtlichem Zitat aus dem Zusammenhang; Stützung geprüft; Ist und Plan aus der Quelle; sonst ehrlich keine Antwort', () => {
   const { evalWorld } = require('./eval');
   const w = evalWorld();
   const inner = w.rt.buildContainer, prompts = [];
-  let reply = null;
+  let reply = null, check = null;
   w.rt.redact = (t) => '[geschwärzt] ' + t;
   w.rt.buildContainer = () => {
     const c = inner();
-    c.llm = { available: true, generate: (prompt, json, opts) => { prompts.push({ prompt, json, opts }); return reply(prompt); } };
+    c.llm = { available: true, generate: (prompt, json, opts) => {
+      prompts.push({ prompt, json, opts });
+      if (/Prüfe für jede Aussage/.test(prompt)) return check ? check(prompt) : JSON.stringify({ items: [] });
+      return reply(prompt);
+    } };
     return c;
   };
   const numOf = (prompt, title) => Number((new RegExp('\\[(\\d+)\\] Seite „' + title).exec(prompt) || [])[1]);
+  const ticketOf = (prompt) => /\[(\d+)\] Ticket (ADF-\d+) „[^“]*“ \| Stand: ([^:]+):/.exec(prompt);
   w.log.length = 0;
   reply = (prompt) => {
-    const n = numOf(prompt, 'Holiday handling in replenishment');
+    const n = numOf(prompt, 'Holiday handling in replenishment'), t = ticketOf(prompt);
     assert.ok(n >= 1, 'die passende Seite steht unter den Fundstellen:\n' + prompt.slice(0, 1500));
-    return JSON.stringify({ found: true, answer: 'Public holidays shift delivery days, the proposal adds the missing days [' + n + '] . Bridge days count too [99].' });
+    return JSON.stringify({ found: true, missing: 'Wie Brückentage je Land gepflegt werden.', claims: [
+      { text: 'Public holidays shift delivery days [' + n + ']', sources: [n], quote: 'Public holidays per country shift delivery days.' },
+      // steht im Nachbarabschnitt derselben Seite: nur mit dem Zusammenhang belegbar
+      { text: 'Bridge days count like holidays when stores close', sources: [n, 99], quote: 'Bridge days are treated like holidays when stores close.' },
+      { text: 'Holidays are imported from SAP', sources: [n], quote: 'Holidays are imported from SAP nightly.' },
+      { text: 'Everyone knows this', sources: [42], quote: 'irgendwas' },
+      { text: 'The ticket plans something', sources: [t ? Number(t[1]) : n], quote: 'kurz' }] });
+  };
+  check = (prompt) => {
+    assert.ok(/\[1\] Aussage: Public holidays/.test(prompt) && /Beleg: /.test(prompt) && /\[geschwärzt\]/.test(prompt));
+    return JSON.stringify({ items: [{ claim: 1, support: 'ja' }, { claim: 2, support: 'teilweise' }] });
   };
   const a = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled in the order proposal?', {});
-  assert.ok(a.found && a.method === 'gemini', JSON.stringify(a));
-  assert.ok(!/\[99\]/.test(a.answer) && !/ \./.test(a.answer), a.answer);
+  assert.ok(a.found && a.method === 'gemini' && a.support === 'gemini', JSON.stringify(a));
+  assert.strictEqual(a.claims.length, 2, JSON.stringify(a.claims));
+  assert.strictEqual(JSON.stringify(a.claims.map((c) => [c.support, c.kind])), '[["ja","ist"],["teilweise","ist"]]');
+  assert.ok(!/\[\d+\]/.test(a.claims[0].text), 'Nummern stehen nicht im Aussagetext');
+  assert.ok(/nur teilweise belegt/.test(a.answer) && !/\[99\]|\[42\]/.test(a.answer), a.answer);
+  assert.strictEqual(a.dropped.length, 3, 'erfundenes Zitat, ungültige Quelle, zu kurzes Zitat');
+  assert.ok(a.dropped.some((d) => /SAP/.test(d.text) && /wörtlich/.test(d.why)));
+  assert.ok(/Brückentage/.test(a.missing));
   assert.strictEqual(a.sources.length, 1);
   assert.strictEqual(a.sources[0].title, 'Holiday handling in replenishment');
-  assert.strictEqual(a.sources[0].source, 'confluence');
+  assert.ok(a.sources[0].source === 'confluence' && a.sources[0].kind === 'ist');
   assert.ok(a.passages.length >= 2 && a.passages.length <= 8);
   const p = prompts[0];
-  assert.ok(p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt) && /Ticket ADF-\d+ \(NEW REQUIREMENT\)/.test(p.prompt), p.prompt.slice(0, 600));
+  assert.ok(p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt), p.prompt.slice(0, 600));
+  assert.ok(/<<<(\[geschwärzt\] )?A[0-9a-z]+\n/.test(p.prompt), 'Fundstellen eingezäunt');
+  assert.ok(/Ticket ADF-\d+ „[^“]*“ \| Stand: (geplant|in Umsetzung|umgesetzt)/.test(p.prompt), 'Stand je Ticket im Prompt');
   assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  // Stützung sagt nein: Aussage fällt weg, bleibt nichts, gibt es keine Antwort
+  prompts.length = 0;
+  reply = (prompt) => JSON.stringify({ found: true, claims: [{ text: 'Holidays never matter', sources: [numOf(prompt, 'Holiday handling in replenishment')], quote: 'Public holidays per country shift delivery days.' }] });
+  check = () => JSON.stringify({ items: [{ claim: 1, support: 'nein' }] });
+  const no = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!no.found && /Keine Aussage ließ sich belegen/.test(no.note) && no.dropped[0].why === 'die Fundstelle stützt die Aussage nicht', JSON.stringify(no));
+  // Prüfaufruf kaputt: Wortanteil entscheidet (die Aussage hat kaum Wörter aus dem Beleg)
+  check = () => 'kein JSON';
+  const off = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
+  assert.ok(!off.found, JSON.stringify(off));
+  // Ein Ticket, das noch offen ist, liefert eine Plan-Aussage
+  reply = (prompt) => {
+    const t = ticketOf(prompt);
+    assert.ok(t, prompt.slice(0, 1500));
+    const block = prompt.split('[' + t[1] + '] Ticket ')[1].split(/\n\n\[\d+\] |\n[^\n]*>>>/)[0];
+    const body = block.split('\n').slice(1).find((l) => l.trim().length >= 20).trim();
+    return JSON.stringify({ found: true, claims: [{ text: body.slice(0, 80), sources: [Number(t[1])], quote: body.slice(0, 60).trim() }] });
+  };
+  check = () => JSON.stringify({ items: [{ claim: 1, support: 'ja' }] });
+  const plan = w.rt.answerQuestion_(w.rt.buildContainer(), 'Bestellvorschlag Feiertage', {});
+  assert.ok(plan.found && ['plan', 'ist'].includes(plan.claims[0].kind), JSON.stringify(plan));
+  assert.strictEqual(plan.claims[0].kind === 'plan', /\(geplant\)/.test(plan.answer));
   // Gemini findet nichts
-  reply = () => JSON.stringify({ found: false, answer: '' });
+  reply = () => JSON.stringify({ found: false, claims: [] });
   const b = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
   assert.ok(!b.found && !b.answer && /steht nichts/.test(b.note) && b.passages.length, JSON.stringify(b));
-  // Antwort ohne jede gültige Quelle zählt nicht
-  reply = () => JSON.stringify({ found: true, answer: 'Das ist allgemein bekannt [42].' });
-  assert.ok(!w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {}).found);
-  // Mehrere Nummern in einer Klammer zählen einzeln, ungültige fallen weg
-  reply = () => JSON.stringify({ found: true, answer: 'Feiertage verschieben den Liefertag [1, 2; 42].' });
-  const m = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
-  assert.ok(m.found && /Liefertag \[1\]\[2\]\.$/.test(m.answer) && m.sources.length === 2, JSON.stringify(m));
   // Kaputte Antwort: Hinweis, Fundstellen bleiben
   reply = () => 'kein JSON';
   const d = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});
@@ -1157,10 +1195,11 @@ test('Wissensfrage: Antwort nur aus den Fundstellen, mit Quelle je Aussage; erfu
   reply = () => JSON.stringify({ found: false });
   const e = w.rt.answerQuestion_(w.rt.buildContainer(), 'Leergut und Pfand im Lager', { sources: ['confluence', 'unsinn'] });
   assert.ok(e.passages.length && e.passages.every((x) => x.source === 'confluence'));
-  // Editor-Funktion schreibt Antwort und Quellen ins Protokoll
-  reply = (prompt) => JSON.stringify({ found: true, answer: 'Holidays shift delivery days [' + numOf(prompt, 'Holiday handling in replenishment') + '].' });
+  // Editor-Funktion schreibt Antwort, Belege und Quellen ins Protokoll
+  reply = (prompt) => JSON.stringify({ found: true, claims: [{ text: 'Holidays shift delivery days', sources: [numOf(prompt, 'Holiday handling in replenishment')], quote: 'Public holidays per country shift delivery days.' }] });
   w.rt.frageTesten();
-  assert.ok(/Antwort: Holidays shift delivery days \[\d\]\./.test(w.rt.__logs.join('\n')) && /\[\d\] Seite Holiday handling in replenishment/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  const log = w.rt.__logs.join('\n');
+  assert.ok(/Antwort: Holidays shift delivery days \[\d\]\./.test(log) && /\[\d\] Seite Holiday handling in replenishment/.test(log) && /ist, gestützt: ja/.test(log), log);
   // Ohne KI: nur Fundstellen
   w.rt.buildContainer = inner;
   const f = w.rt.answerQuestion_(w.rt.buildContainer(), 'How are public holidays handled?', {});

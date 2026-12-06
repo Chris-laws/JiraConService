@@ -311,6 +311,34 @@ IndexRetriever.prototype.search = function (text, opts) {
     dense: opts.trace ? ranks.vec.slice(0, RAG_POOL_).map(function (d) { return d.key; }) : null };
 };
 
+/**
+ * Ursprünglicher Zusammenhang einer Fundstelle: der Abschnitt mit seinen Nachbarn (span davor und danach) aus
+ * demselben Ticket oder derselben Seite. Liefert {chunk_id: text}; gesperrte oder verschwundene Dokumente fehlen.
+ */
+IndexRetriever.prototype.context = function (rows, span) {
+  var self = this, segs = this.segments_(), out = {}, byKey = {};
+  span = span === undefined ? 1 : span;
+  rows.forEach(function (r) { (byKey[r.source + ':' + r.doc_id] = byKey[r.source + ':' + r.doc_id] || []).push(r); });
+  Object.keys(byKey).forEach(function (key) {
+    for (var s = segs.length - 1; s >= 0; s--) {
+      var meta = segs[s].view.meta(), i = meta.pos[key];
+      if (i === undefined) continue;
+      if (segs[s].mask[key] || !self.c.access.allows(meta.src[i], meta.id[i], meta.sp[i])) break;
+      var chunks = segs[s].view.content([key])[key] || [];
+      byKey[key].forEach(function (r) {
+        var last = '', parts = chunks.filter(function (ch) { return Math.abs(ch[0] - r.chunk_no) <= span; }).map(function (ch) {
+          var t = (ch[1] && ch[1] !== last ? ch[1] + ':\n' : '') + ch[2];
+          last = ch[1];
+          return t;
+        });
+        if (parts.length) out[r.chunk_id] = parts.join('\n');
+      });
+      break;
+    }
+  });
+  return out;
+};
+
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung), aus den Abschnitten im Index. */
 IndexRetriever.prototype.issueTexts = function (keys) {
   var self = this, segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
