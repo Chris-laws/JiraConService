@@ -123,13 +123,16 @@ function sperren(schluessel) { return accessByHand_(schluessel, true); }
 function freigeben(schluessel) { return accessByHand_(schluessel, false); }
 
 function accessByHand_(input, block) {
+  // Aus dem Editor (Ausführen-Knopf ohne Argument): Schlüssel aus der Eigenschaft SPERR_SCHLUESSEL, danach wird sie geleert.
+  var props = PropertiesService.getScriptProperties();
+  if (!input) { input = props.getProperty('SPERR_SCHLUESSEL') || ''; if (input) props.deleteProperty('SPERR_SCHLUESSEL'); }
   var keys = String(input || '').split(/[\s,;]+/).filter(String).map(function (k) {
     if (/^(jira|confluence):/.test(k)) return k;
     if (/^[A-Z][A-Z0-9]{1,9}-\d{1,6}$/.test(k)) return 'jira:' + k;
     if (/^\d+$/.test(k)) return 'confluence:' + k;
     throw new ConfigError('Unbekannter Schlüssel: ' + k + ' (Beispiel ADFCR-123 oder confluence:4711)');
   });
-  if (!keys.length) throw new ConfigError('Bitte einen Schlüssel angeben, z. B. sperren(\'ADFCR-123\')');
+  if (!keys.length) throw new ConfigError('Bitte den Schlüssel in die Eigenschaft SPERR_SCHLUESSEL eintragen (z. B. ADFCR-123 oder confluence:4711) und erneut ausführen.');
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new ConfigError('Abgleich läuft gerade, bitte gleich noch einmal.');
   try {

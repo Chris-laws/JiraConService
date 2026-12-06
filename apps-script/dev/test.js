@@ -2222,7 +2222,10 @@ test('Sicherheit: nachträglich eingeschränkt bleibt verborgen, auch nach index
   w.rt.abgleichEinrichten();
   assert.ok(ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'vorher auffindbar');
   // Von Hand gesperrt: sofort weg, ohne neuen Index (Teile liegen im Cache)
-  w.rt.sperren('ADFCR-9');
+  // aus dem Editor ohne Argument: Schlüssel aus der Eigenschaft, die danach geleert wird
+  w.rt.PropertiesService.getScriptProperties().setProperty('SPERR_SCHLUESSEL', 'ADFCR-9');
+  w.rt.sperren();
+  assert.strictEqual(w.rt.PropertiesService.getScriptProperties().getProperty('SPERR_SCHLUESSEL'), null);
   assert.ok(!ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'Sperre wirkt sofort');
   w.rt.freigeben('ADFCR-9');
   assert.ok(ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'Freigabe wirkt sofort');
