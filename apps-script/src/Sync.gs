@@ -22,13 +22,13 @@ function syncContainer_() {
 function abgleichEinrichten() { return storeEinrichten_(syncContainer_()); }
 
 /** Zeitauslöser: Teilabgleich, einmal täglich Vollabgleich. */
-function abgleich() { return runStoreSync_(syncContainer_(), false); }
+function abgleich() { return storeAlert_(runStoreSync_(syncContainer_(), false)); }
 
 /** Folgelauf beim Aufbau (einmaliger Zeitauslöser, siehe storeFollowUp_). */
 function abgleichWeiter() { return abgleich(); }
 
 /** Im Editor: sofort alles neu abgleichen. */
-function abgleichVoll() { return runStoreSync_(syncContainer_(), true); }
+function abgleichVoll() { return storeAlert_(runStoreSync_(syncContainer_(), true)); }
 
 /** Tickets für den Abgleich: Country Report und Stream-Boards/JQL, nach Schlüssel entdoppelt. */
 function jiraSyncRows_(reader) {
@@ -169,15 +169,55 @@ function storeRestrict_(c, store, source, hidden, open) {
 }
 
 /** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
-function storePrune_(store, source, keys) {
+/** Was ein Vollabgleich entfernen würde: gespeicherte Einträge, die in keys (dem vollständigen Bestand) fehlen. */
+function storeGone_(store, source, keys) {
   var keep = {};
   keys.forEach(function (k) { keep[k] = true; });
   var gone = Object.keys(store.meta().docs[source]).filter(function (k) { return !keep[k]; });
   for (var n = 0; n < STORE_SHARDS_[source]; n++) {
     Object.keys(store.shard(source, n).docs).forEach(function (k) { if (!keep[k] && gone.indexOf(k) < 0) gone.push(k); });
   }
+  return gone;
+}
+
+function storePrune_(store, source, keys) {
+  var gone = storeGone_(store, source, keys);
   store.drop(source, gone);
   return gone.length;
+}
+
+/**
+ * Löschschutz: Würde ein Vollabgleich mehr als PRUNE_MAX_SHARE_ des Bestands (mindestens PRUNE_MAX_MIN_) auf einmal
+ * entfernen, deutet das eher auf eine unvollständige Antwort (Rechte, Filter, Portal) als auf echtes Löschen. Dann wird
+ * nichts entfernt, der Lauf meldet es, und erst loeschenFreigeben() erlaubt es einmal (24 Stunden gültig).
+ */
+var PRUNE_MAX_SHARE_ = 0.2;
+var PRUNE_MAX_MIN_ = 20;
+var PRUNE_OK_PROP_ = 'REQALIGN_LOESCHEN_OK';
+function storePruneGuarded_(store, source, keys, report) {
+  var gone = storeGone_(store, source, keys), known = Object.keys(store.meta().docs[source]).length;
+  var limit = Math.max(PRUNE_MAX_MIN_, Math.ceil(known * PRUNE_MAX_SHARE_));
+  if (gone.length > limit && !pruneApproved_()) {
+    report.prune_blocked = report.prune_blocked || {};
+    report.prune_blocked[source] = gone.length;
+    report.notes.push(source + ': Vollabgleich würde ' + gone.length + ' von ' + known + ' Einträgen entfernen; zur Sicherheit angehalten (prüfen, dann loeschenFreigeben)');
+    return 0;
+  }
+  store.drop(source, gone);
+  return gone.length;
+}
+
+function pruneApproved_() {
+  var props = PropertiesService.getScriptProperties(), at = props.getProperty(PRUNE_OK_PROP_);
+  if (!at) return false;
+  props.deleteProperty(PRUNE_OK_PROP_); // gilt genau einmal
+  return Date.now() - new Date(at).getTime() < 24 * 3600000;
+}
+
+/** Im Editor: erlaubt dem nächsten Vollabgleich einmal, auch viele Einträge zu entfernen (nach Prüfung). */
+function loeschenFreigeben() {
+  PropertiesService.getScriptProperties().setProperty(PRUNE_OK_PROP_, new Date().toISOString());
+  Logger.log('Der nächste Vollabgleich (abgleichVoll) darf einmal auch viele Einträge entfernen. Gilt 24 Stunden.');
 }
 
 function storeSyncJira_(c, store, prev, full, runAt, report) {
@@ -194,7 +234,7 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
       stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
       dups: i.dups, rel: i.rel };
   }), c.settings, storeSyncEmbedder_(c), report);
-  var gone = full ? storePrune_(store, 'jira', rows.map(function (r) { return r.key; })) : 0;
+  var gone = full ? storePruneGuarded_(store, 'jira', rows.map(function (r) { return r.key; }), report) : 0;
   report.jira = rows.length;
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
     note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets' + (gone ? ', ' + gone + ' entfernt' : '') + (hidden.length ? ', ' + hidden.length + ' mit Sicherheitsstufe ausgelassen' : ''),
@@ -203,10 +243,26 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
 
 function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   var s = c.settings, rest = new ConfluenceRest(s), calls0 = PERF_.fetches;
-  // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
-  var pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
-  full = full || !prev.mark;
   var via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
+  var keep = function (note) {
+    return { mark: prev.mark, last_run: runAt, last_full: prev.last_full, ok: true, note: note, row_count: Object.keys(store.meta().docs.confluence).length };
+  };
+  // Harte Grenze für das API-Portal: ab 80 % des Monatslimits keine Abrufe mehr, dazu eine Tagesgrenze.
+  var budget = portalBudget_(store, s, runAt);
+  if (budget.calls <= 0) { report.notes.push('confluence: ' + budget.reason); return keep(budget.reason); }
+  // Vollabgleich in Etappen: der Stand (Position, gesehene Seiten) liegt in reqalign-sync.json. Läuft einer, geht er
+  // weiter; entfernt wird erst, wenn alle Bereiche vollständig gelesen sind.
+  var syncFile = store.read_(SYNC_FILE_) || {}, pass = syncFile.confluence || null;
+  full = full || !prev.mark || !!pass;
+  var pages, complete = true;
+  if (full) {
+    pass = pass || { started: runAt.toISOString(), cursor: null, seen: [] };
+    var got = rest.pagesFrom(pass.cursor, budget.calls);
+    pages = got.pages; pass.cursor = got.cursor; complete = got.cursor === null;
+  } else {
+    // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
+    pages = rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+  }
   if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   // Seiten mit Leserechten (auf der Seite oder geerbt von einer Elternseite) kommen nicht in den Speicher. Geerbt:
   // eine Elternseite ist in diesem Lauf eingeschränkt oder steht schon auf der Sperrliste. Gespeicherte Unterseiten
@@ -228,9 +284,26 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
       path: p.path, labels: p.labels, jira_keys: p.jira_keys, anc: p.anc };
   }), s, storeSyncEmbedder_(c), report);
-  var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
+  var gone = 0, step = '';
+  if (full) {
+    var seen = {};
+    pass.seen.concat(pages.map(function (p) { return p.id; })).forEach(function (id) { seen[id] = true; });
+    pass.seen = Object.keys(seen);
+    if (complete) {
+      gone = storePruneGuarded_(store, 'confluence', pass.seen, report);
+      syncFile.confluence = null;
+    } else {
+      syncFile.confluence = pass;
+      report.pending = true;
+      step = ' (Etappe, ' + pass.seen.length + ' Seiten bisher, geht im nächsten Lauf weiter)';
+    }
+    store.write_(SYNC_FILE_, syncFile);
+  }
   report.confluence = pages.length;
-  return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
+  // Erst nach vollständigem Durchgang gilt er als Vollabgleich; Änderungen seit seinem Beginn holt der nächste Teilabgleich.
+  if (full && !complete) return { mark: prev.mark, last_run: runAt, last_full: prev.last_full, ok: true,
+    note: 'Vollabgleich' + step + ': ' + pages.length + ' Seiten ' + via, row_count: Object.keys(store.meta().docs.confluence).length };
+  return { mark: full ? new Date(pass.started) : runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
     note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : '') +
       (hiddenP.length ? ', ' + hiddenP.length + ' mit Leserechten ausgelassen' : '') + (unknown ? ', ' + unknown + ' ohne lesbare Leserechte (gesperrt)' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
@@ -254,6 +327,77 @@ function storeUsage_(store, now) {
   var sum = 0;
   Object.keys(u).forEach(function (d) { if (d.slice(0, 7) === month) sum += u[d]; });
   return { today: u[day] || 0, month: sum, limit: STORE_MONTH_LIMIT_ };
+}
+
+var SYNC_FILE_ = 'reqalign-sync.json';
+var PORTAL_RUN_CALLS_ = 120;     // höchstens so viele Portal-Abrufe je Lauf
+var PORTAL_STOP_SHARE_ = 0.8;    // ab diesem Anteil des Monatslimits keine Portal-Abrufe mehr
+var DIRECT_RUN_CALLS_ = 400;     // ohne Portal (direkt an Confluence): Sicherheitsgrenze je Lauf
+
+/** Wie viele Abrufe dieser Lauf noch darf: Lauf-, Tages- und Monatsgrenze. Liefert {calls, reason}. */
+function portalBudget_(store, s, runAt) {
+  if (!s.confluenceApiBase) return { calls: DIRECT_RUN_CALLS_, reason: '' };
+  var u = storeUsage_(store, runAt) || { today: 0, month: 0, limit: STORE_MONTH_LIMIT_ };
+  var stop = Math.floor(STORE_MONTH_LIMIT_ * PORTAL_STOP_SHARE_);
+  if (u.month >= stop) {
+    return { calls: 0, reason: 'API-Portal: ' + u.month + ' von ' + STORE_MONTH_LIMIT_ + ' Anfragen im Monat verbraucht; Confluence-Abgleich pausiert bis zum Monatswechsel' };
+  }
+  var d = new Date(runAt), days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  var perDay = Math.ceil(stop / days) * 2;
+  if (u.today >= perDay) return { calls: 0, reason: 'API-Portal: Tagesgrenze von ' + perDay + ' Anfragen erreicht; morgen geht es weiter' };
+  return { calls: Math.min(PORTAL_RUN_CALLS_, stop - u.month, perDay - u.today), reason: '' };
+}
+
+// ---------- Betrieb: Zustand und Warnungen ----------
+
+var HEALTH_FILE_ = 'reqalign-health.json';
+var HEALTH_FAILS_ = 3;          // so viele Läufe in Folge mit Fehler lösen eine Warnung aus
+var HEALTH_INDEX_HOURS_ = 30;   // ein älterer Suchindex löst eine Warnung aus
+
+/**
+ * Schreibt den Zustand nach jedem Lauf in reqalign-health.json (ohne Inhalte, ohne Geheimnisse: nur Zahlen, Zeiten und
+ * die schon bereinigten Hinweise) und bestimmt die Warnungen. Neu ist eine Warnung, wenn sie sich vom letzten Lauf
+ * unterscheidet; dann bricht abgleich() am Ende mit einer Meldung ab, und Google schickt der Person, der der
+ * Zeitauslöser gehört, die übliche Fehler-Mail. Ohne Schreibrecht für Mail und ohne Fremddienst.
+ */
+function storeHealth_(store, report, runAt) {
+  var prev = null;
+  try { prev = store.read_(HEALTH_FILE_); } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; }
+  prev = prev || {};
+  var fails = report.ok ? 0 : (prev.failures || 0) + 1, alerts = [];
+  if (fails >= HEALTH_FAILS_) alerts.push(fails + ' Abgleiche in Folge mit Fehler: ' + report.notes.slice(0, 3).join(' · '));
+  Object.keys(report.prune_blocked || {}).forEach(function (src) {
+    alerts.push(src + ': Vollabgleich würde ' + report.prune_blocked[src] + ' Einträge entfernen, zur Sicherheit angehalten (prüfen, dann loeschenFreigeben)');
+  });
+  var usage = storeUsage_(store, runAt);
+  if (usage && usage.month >= Math.floor(usage.limit * PORTAL_STOP_SHARE_)) alerts.push('API-Portal: ' + usage.month + ' von ' + usage.limit + ' Anfragen im Monat, Confluence-Abgleich pausiert');
+  var built = null;
+  try { var act = ixActive_(store); built = act ? act.main.built : null; } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; }
+  if (built && runAt - new Date(built) > HEALTH_INDEX_HOURS_ * 3600000) alerts.push('Suchindex ist älter als ' + HEALTH_INDEX_HOURS_ + ' Stunden (gebaut ' + built + ')');
+  var key = alerts.length ? String(storeHash_(alerts.map(function (a) { return a.replace(/\d+/g, '#'); }).join('|'))) : '';
+  var h = { v: 1, at: new Date(runAt).toISOString(), ok: report.ok, failures: fails, index: report.index || null, index_built: built,
+    portal: usage, pending: !!report.pending, notes: report.notes.slice(0, 12).map(function (n) { return String(n).slice(0, 300); }),
+    alerts: alerts, alert_key: key, alert_new: !!key && key !== prev.alert_key, last_ok: report.ok ? new Date(runAt).toISOString() : prev.last_ok || null };
+  store.write_(HEALTH_FILE_, h);
+  return h;
+}
+
+function storeAlert_(report) {
+  if (report && report.health && report.health.alert_new) {
+    throw new Error('Abgleich braucht Aufmerksamkeit: ' + report.health.alerts.join(' | '));
+  }
+  return report;
+}
+
+/** Im Editor: Zustand des Betriebs (letzter Lauf, Fehler in Folge, Warnungen, Portal-Verbrauch, Alter des Index). */
+function betriebZeigen() {
+  var c = buildContainer(), h = c.store ? c.store.read_(HEALTH_FILE_) : null;
+  if (!h) { Logger.log('Noch kein Zustand. Er entsteht mit dem nächsten Abgleich.'); return null; }
+  Logger.log(['Letzter Abgleich ' + h.at + (h.ok ? ' ohne Fehler' : ' mit Fehler') + ', zuletzt fehlerfrei ' + (h.last_ok || 'nie') + ', Fehler in Folge ' + h.failures,
+    'Index: ' + (h.index || 'unverändert') + ', gebaut ' + (h.index_built || 'unbekannt'),
+    'API-Portal: ' + (h.portal ? h.portal.today + ' heute, ' + h.portal.month + ' im Monat von ' + h.portal.limit : 'nicht genutzt'),
+    h.alerts.length ? 'Warnungen:\n- ' + h.alerts.join('\n- ') : 'Keine Warnungen.'].join('\n'));
+  return h;
 }
 
 /** Ein Abgleich in den Drive-Speicher. */
@@ -310,6 +454,7 @@ function runStoreSync_(c, forceFull) {
     var more = (report.pending && !report.embedFailed) || (ix && ix.state === 'teilweise');
     st.chain = more ? (st.chain || 0) + 1 : 0;
     store.touchMeta();
+    report.health = storeHealth_(store, report, runAt);
     store.save();
     storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report);
     if (full || report.jira) bumpCacheVersion_('jira');

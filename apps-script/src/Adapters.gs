@@ -32,6 +32,13 @@ function assertReadOnly_(method, url) {
   throw new WriteDisabled('Nur-Lesen-Sperre: ' + m + ' an ' + String(url).split('?')[0].replace(/^(https?:\/\/[^/]+).*$/, '$1') + ' ist verboten.');
 }
 
+/** Mehrere GET-Abrufe gleichzeitig (nur für den Lasttest gegen die eigene Web-App). Liefert [{code, text}]. */
+function fetchAllGet_(urls, headers) {
+  urls.forEach(function (url) { assertReadOnly_('GET', url); });
+  return UrlFetchApp.fetchAll(urls.map(function (url) { return { url: url, method: 'get', headers: headers || {}, muteHttpExceptions: true, followRedirects: true }; }))
+    .map(function (r) { return { code: r.getResponseCode(), text: r.getContentText() }; });
+}
+
 /** Gemeinsamer HTTP-Aufruf. Fehler werden zu errorType (Standard: SourceUnavailable). */
 function requestJson(method, url, options) {
   options = options || {};
@@ -405,13 +412,21 @@ function jiraKeysIn_(html) {
   (String(html || '').match(/\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g) || []).forEach(function (k) { if (!seen[k] && out.length < 20) { seen[k] = true; out.push(k); } });
   return out;
 }
-ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
-  var self = this, auth = confluenceAuth_(this.s);
-  for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
+/**
+ * Blättert durch eine Liste. budget (optional): {calls: höchstens so viele Abrufe, start: Startposition}. Liefert
+ * {next: Startposition für den nächsten Lauf oder null, wenn vollständig, calls}. Eine Liste, die an die feste
+ * Obergrenze stößt, gilt nie als vollständig (sonst würde ein Vollabgleich den Rest als gelöscht ansehen).
+ */
+ConfluenceRest.prototype.paged_ = function (path, params, space, into, budget) {
+  var self = this, auth = confluenceAuth_(this.s), calls = 0, max = budget && budget.calls >= 0 ? budget.calls : Infinity;
+  var start = budget && budget.start ? budget.start : 0;
+  for (var n = 0; n < CONFLUENCE_MAX_PAGES_CALLS_; n++, start += self.limit) {
+    if (calls >= max) return { next: start, calls: calls };
     var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels,restrictions.read.restrictions.user,restrictions.read.restrictions.group' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
     var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });
+    calls += 1;
     var rows;
     try {
       rows = data.results;
@@ -419,21 +434,46 @@ ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
     } catch (exc) {
       throw new SourceUnavailable('Confluence-Antwort unerwartet: ' + exc.message);
     }
-    if (rows.length < self.limit || !(data._links && data._links.next)) break;
+    if (rows.length < self.limit || !(data._links && data._links.next)) return { next: null, calls: calls };
   }
-  return into;
+  return { next: start, calls: calls };
 };
+var CONFLUENCE_MAX_PAGES_CALLS_ = 400; // je Bereich und Lauf höchstens so viele Seitenabrufe (Sicherheitsgrenze)
+
 ConfluenceRest.prototype.pages = function () {
   var self = this, result = [];
-  this.s.confluenceSpaces.forEach(function (space) { self.paged_('/content', { spaceKey: space, type: 'page' }, space, result); });
+  this.s.confluenceSpaces.forEach(function (space) {
+    if (self.paged_('/content', { spaceKey: space, type: 'page' }, space, result).next !== null) {
+      throw new SourceUnavailable('Bereich ' + space + ' hat mehr Seiten als ein Lauf lesen darf; der Vollabgleich läuft in Etappen (pagesFrom)');
+    }
+  });
   return result;
+};
+
+/**
+ * Vollabgleich in Etappen: ab cursor {space: Nummer des Bereichs, start} höchstens maxCalls Abrufe.
+ * Liefert {pages, cursor: nächster Stand oder null, wenn alle Bereiche vollständig gelesen sind, calls}.
+ */
+ConfluenceRest.prototype.pagesFrom = function (cursor, maxCalls) {
+  var spaces = this.s.confluenceSpaces, pages = [], calls = 0, at = cursor ? cursor.space : 0, start = cursor ? cursor.start : 0;
+  while (at < spaces.length) {
+    var left = maxCalls - calls;
+    if (left <= 0) return { pages: pages, cursor: { space: at, start: start }, calls: calls };
+    var r = this.paged_('/content', { spaceKey: spaces[at], type: 'page' }, spaces[at], pages, { calls: left, start: start });
+    calls += r.calls;
+    if (r.next !== null) return { pages: pages, cursor: { space: at, start: r.next }, calls: calls };
+    at += 1; start = 0;
+  }
+  return { pages: pages, cursor: null, calls: calls };
 };
 /** Nur Seiten, die seit „since“ geändert wurden (CQL, Tagesgenauigkeit). */
 ConfluenceRest.prototype.changedSince = function (since) {
   var self = this, result = [], day = new Date(since).toISOString().slice(0, 10).replace(/-/g, '/');
   this.s.confluenceSpaces.forEach(function (space) {
     if (!/^[\w-]{1,64}$/.test(space)) throw new ConfigError('CONFLUENCE_SPACES enthält einen ungültigen Bereich: ' + space);
-    self.paged_('/content/search', { cql: 'space = "' + space + '" and type = page and lastmodified >= "' + day + '"' }, space, result);
+    if (self.paged_('/content/search', { cql: 'space = "' + space + '" and type = page and lastmodified >= "' + day + '"' }, space, result).next !== null) {
+      throw new SourceUnavailable('Zu viele geänderte Seiten in ' + space + ' für einen Teilabgleich; bitte abgleichVoll ausführen');
+    }
   });
   return result;
 };

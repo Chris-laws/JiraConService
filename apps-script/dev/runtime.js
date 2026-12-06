@@ -115,6 +115,7 @@ function createRuntime(options) {
     },
     ScriptApp: {
       getOAuthToken: () => options.oauthToken || 'test-token',
+      getService: () => ({ getUrl: () => options.serviceUrl || null }),
       getProjectTriggers: () => triggers.slice(),
       deleteTrigger: (t) => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); },
       newTrigger: (fn) => {
@@ -122,6 +123,10 @@ function createRuntime(options) {
         const b = { timeBased: () => b, everyMinutes: (m) => { t.minutes = m; return b; }, everyHours: (h) => { t.minutes = h * 60; return b; }, everyDays: (d) => { t.minutes = d * 1440; return b; }, after: (ms) => { t.after = ms; return b; }, create: () => { triggers.push(t); return t; } };
         return b;
       },
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (text) => { const o = { text, mime: null, getContent: () => text, setMimeType: (m) => { o.mime = m; return o; } }; return o; },
     },
     LockService: { getScriptLock: () => ({ tryLock: () => !options.lockBusy, releaseLock: () => {} }) },
     UrlFetchApp: {

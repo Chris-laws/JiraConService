@@ -6,6 +6,7 @@
  */
 
 function doGet(e) {
+  if (e && e.parameter && e.parameter.lasttest) return lasttestGet_(e); // nur mit LASTTEST_TOKEN, sonst wirkungslos (Measure.gs)
   var settings;
   try {
     settings = loadSettings();

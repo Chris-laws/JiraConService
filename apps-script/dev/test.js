@@ -919,7 +919,7 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const conf = w.chunksOf('confluence');
   assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
   assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
-  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|streams|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+|ix-([A-Za-z0-9_-]{22}|active))\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|streams|sync|health|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+|ix-([A-Za-z0-9_-]{22}|active))\.json$/.test(f.name)), 'nur eigene Dateien');
   assert.ok(w.file('reqalign-ix-active.json'), 'Suchindex gebaut und aktiv');
   assert.ok(w.file('reqalign-streams.json'), 'Stream-Profile mit dem Haupt-Index gebaut');
   const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
@@ -1543,6 +1543,82 @@ test('Anfragezähler: zählt Portal-Aufrufe pro Tag und zeigt sie auf der Datens
   assert.deepStrictEqual(ctx.usage, { today: after, month: after, limit: 10000 });
 });
 
+test('Betrieb: Vollabgleich in Etappen, Löschen erst nach vollständigem Durchgang; harte Portal-Grenze; Warnung nach drei Fehlern', () => {
+  const w = storeWorld();
+  for (let i = 100; i < 260; i++) w.pages[i] = { title: 'Seite ' + i, html: '<p>Inhalt ' + i + ' zum Bestellvorschlag.</p>' };
+  w.rt.abgleichEinrichten();
+  assert.strictEqual(Object.keys(w.meta().docs.confluence).length, 162);
+  // Lauf darf nur 2 Portal-Abrufe (100 Seiten): eine Seite ist inzwischen gelöscht, aber erst nach dem ganzen Durchgang wird entfernt
+  w.rt.PORTAL_RUN_CALLS_ = 2;
+  delete w.pages[255];
+  w.log.length = 0;
+  const a = w.rt.abgleichVoll();
+  assert.strictEqual(w.log.filter((l) => l.url.startsWith(PORTAL)).length, 2, 'harte Grenze je Lauf');
+  assert.ok(a.pending && w.json('reqalign-sync.json').confluence.cursor, 'Stand gesichert');
+  assert.strictEqual(Object.keys(w.meta().docs.confluence).length, 162, 'unvollständig gelesen: nichts entfernt');
+  const st1 = w.meta().state || w.json('reqalign-store.json').state;
+  const b = w.rt.abgleichWeiter(); // setzt den Durchgang fort, auch ohne „voll“
+  assert.ok(!b.pending || b.confluence > 0);
+  assert.strictEqual(w.json('reqalign-sync.json').confluence, null, 'Durchgang abgeschlossen');
+  assert.ok(!('255' in w.meta().docs.confluence) && Object.keys(w.meta().docs.confluence).length === 161, 'jetzt entfernt');
+  assert.ok(st1);
+  // Monatskontingent zu 80 % verbraucht: kein Abruf mehr, Warnung
+  const day = new Date().toISOString().slice(0, 10);
+  const c = w.rt.buildContainer();
+  c.store.meta().usage[day] = 8000; c.store.touchMeta(); c.store.save();
+  w.log.length = 0;
+  assert.throws(() => w.rt.abgleich(), /API-Portal: \d+ von 10000/);
+  assert.strictEqual(w.log.filter((l) => l.url.startsWith(PORTAL)).length, 0, 'kein Portal-Abruf über der Grenze');
+  assert.ok(/pausiert/.test(w.json('reqalign-health.json').alerts.join(' ')));
+  // Jira fällt dreimal aus: beim dritten Mal Warnung, vorher nicht
+  const w2 = storeWorld();
+  w2.rt.abgleichEinrichten();
+  w2.rt.JiraRestReader.prototype.searchIssues = () => { throw new w2.rt.SourceUnavailable('Jira antwortet nicht'); };
+  w2.rt.abgleich(); w2.rt.abgleich();
+  assert.strictEqual(w2.json('reqalign-health.json').failures, 2);
+  assert.throws(() => w2.rt.abgleich(), /3 Abgleiche in Folge mit Fehler/);
+  const h = w2.json('reqalign-health.json');
+  assert.ok(!/pat-|geheim|Bearer/.test(JSON.stringify(h)), 'keine Geheimnisse in der Betriebsdatei');
+  w2.rt.betriebZeigen();
+  assert.ok(/Fehler in Folge 3/.test(w2.rt.__logs.join('\n')));
+});
+
+test('Lasttest: echte Abgleiche nacheinander und gleichzeitig gegen die eigene Web-App; ohne Token passiert nichts, Antworten ohne Inhalt', () => {
+  const TOKEN = 'x'.repeat(16) + 'y'.repeat(16) + 'z';
+  let rt = null;
+  const APP_URL = 'https://script.google.com/macros/s/AKfy-test/exec';
+  const w = storeWorld({ serviceUrl: APP_URL });
+  for (let i = 100; i < 130; i++) w.pages[i] = { title: 'Seite ' + i + ' Bestellvorschlag', html: '<p>Der Bestellvorschlag Nummer ' + i + ' berücksichtigt Feiertage, Aktionen und Lieferrhythmus je Filiale.</p>' };
+  rt = w.rt;
+  rt.abgleichEinrichten();
+  // ohne Token: wirkungslos
+  const get = (params) => JSON.parse(rt.doGet({ parameter: params }).getContent());
+  assert.deepStrictEqual(get({ lasttest: '1', token: TOKEN, q: 'Bestellvorschlag an Feiertagen anpassen' }), { ok: false, error: 'aus' });
+  assert.throws(() => rt.lasttestParallel(), /LASTTEST_TOKEN/);
+  rt.PropertiesService.getScriptProperties().setProperty('LASTTEST_TOKEN', TOKEN);
+  assert.deepStrictEqual(get({ lasttest: '1', token: TOKEN + 'x', q: 'Bestellvorschlag an Feiertagen anpassen' }).error, 'aus', 'falsches Token');
+  const one = get({ lasttest: '1', token: TOKEN, q: 'Bestellvorschlag an Feiertagen anpassen' });
+  assert.ok(one.ok && one.ms >= 0 && Object.keys(one).sort().join() === 'drive_files,emb_calls,llm_calls,ms,ok,rank_calls', JSON.stringify(one));
+  // die Web-App über fetchAll: jeder Aufruf geht durch doGet
+  const inner = rt.UrlFetchApp.fetchAll, seen = [];
+  rt.UrlFetchApp.fetchAll = (reqs) => (!reqs[0].url.startsWith(APP_URL) ? inner(reqs) : reqs.map((r) => {
+    assert.strictEqual(r.method, 'get');
+    assert.ok(/^Bearer /.test(r.headers.Authorization));
+    seen.push(r.url);
+    const q = {}; new URL(r.url).searchParams.forEach((v, k) => { q[k] = v; });
+    const body = rt.doGet({ parameter: q }).getContent();
+    return { getResponseCode: () => 200, getContentText: () => body };
+  }));
+  const waves = rt.lasttestParallel();
+  assert.strictEqual(JSON.stringify(waves.map((x) => [x.n, x.ok, x.failed])), '[[5,5,0],[10,10,0],[20,20,0],[30,30,0]]', JSON.stringify(waves));
+  assert.strictEqual(seen.length, 65);
+  assert.ok(/30 gleichzeitig: 30 ok, 0 gescheitert/.test(rt.__logs.join('\n')) && !/AKfy-test/.test(rt.__logs.join('\n')), 'Adresse nicht im Protokoll');
+  rt.UrlFetchApp.fetchAll = inner;
+  const ser = rt.lasttestSeriell();
+  assert.ok(ser.done >= 1 && ser.failed === 0 && ser.ms.p95 >= ser.ms.p50, JSON.stringify(ser));
+  assert.ok(/Lasttest nacheinander: \d+ Abgleiche, 0 gescheitert/.test(rt.__logs.join('\n')));
+});
+
 test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich entfernt gelöschte Seiten', () => {
   const w = storeWorld();
   w.rt.STORE_EMBED_PER_RUN_ = 1;
@@ -1642,6 +1718,16 @@ test('Drive-Speicher: großer Bestand baut sich über mehrere Läufe von selbst 
   w.rt.abgleich();
   assert.strictEqual(writes(), before, 'nichts geändert, nichts geschrieben');
   for (let i = 100; i < 340; i++) delete w.pages[i];
+  // Löschschutz: 240 von 242 auf einmal weg sieht nach einer unvollständigen Antwort aus, nichts wird entfernt
+  // Neue Warnung: der Lauf endet mit einer Meldung (Google schickt dem Besitzer des Auslösers die Fehler-Mail)
+  assert.throws(() => w.rt.abgleichVoll(), /braucht Aufmerksamkeit: confluence: Vollabgleich würde 240 Einträge entfernen/);
+  const held = w.rt.runStoreSync_(w.rt.syncContainer_(), true);
+  assert.ok(held.prune_blocked && held.prune_blocked.confluence === 240 && held.notes.some((n) => /loeschenFreigeben/.test(n)), JSON.stringify(held.notes));
+  assert.ok(held.health.alerts.length === 1 && !held.health.alert_new, 'dieselbe Warnung meldet sich nicht bei jedem Lauf neu');
+  assert.strictEqual(Object.keys(w.meta().docs.confluence).length, 242);
+  assert.ok(/zur Sicherheit angehalten/.test(JSON.stringify(w.json('reqalign-health.json'))), 'steht in der Betriebsdatei');
+  // Nach Prüfung freigegeben: der nächste Vollabgleich darf es einmal
+  w.rt.loeschenFreigeben();
   w.rt.abgleichVoll();
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
   assert.deepStrictEqual(Object.keys(w.meta().docs.confluence).sort(), ['7', '8']);

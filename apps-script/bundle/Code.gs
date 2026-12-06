@@ -11,6 +11,7 @@
  */
 
 function doGet(e) {
+  if (e && e.parameter && e.parameter.lasttest) return lasttestGet_(e); // nur mit LASTTEST_TOKEN, sonst wirkungslos (Measure.gs)
   var settings;
   try {
     settings = loadSettings();
@@ -689,6 +690,13 @@ function assertReadOnly_(method, url) {
   throw new WriteDisabled('Nur-Lesen-Sperre: ' + m + ' an ' + String(url).split('?')[0].replace(/^(https?:\/\/[^/]+).*$/, '$1') + ' ist verboten.');
 }
 
+/** Mehrere GET-Abrufe gleichzeitig (nur für den Lasttest gegen die eigene Web-App). Liefert [{code, text}]. */
+function fetchAllGet_(urls, headers) {
+  urls.forEach(function (url) { assertReadOnly_('GET', url); });
+  return UrlFetchApp.fetchAll(urls.map(function (url) { return { url: url, method: 'get', headers: headers || {}, muteHttpExceptions: true, followRedirects: true }; }))
+    .map(function (r) { return { code: r.getResponseCode(), text: r.getContentText() }; });
+}
+
 /** Gemeinsamer HTTP-Aufruf. Fehler werden zu errorType (Standard: SourceUnavailable). */
 function requestJson(method, url, options) {
   options = options || {};
@@ -1062,13 +1070,21 @@ function jiraKeysIn_(html) {
   (String(html || '').match(/\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g) || []).forEach(function (k) { if (!seen[k] && out.length < 20) { seen[k] = true; out.push(k); } });
   return out;
 }
-ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
-  var self = this, auth = confluenceAuth_(this.s);
-  for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
+/**
+ * Blättert durch eine Liste. budget (optional): {calls: höchstens so viele Abrufe, start: Startposition}. Liefert
+ * {next: Startposition für den nächsten Lauf oder null, wenn vollständig, calls}. Eine Liste, die an die feste
+ * Obergrenze stößt, gilt nie als vollständig (sonst würde ein Vollabgleich den Rest als gelöscht ansehen).
+ */
+ConfluenceRest.prototype.paged_ = function (path, params, space, into, budget) {
+  var self = this, auth = confluenceAuth_(this.s), calls = 0, max = budget && budget.calls >= 0 ? budget.calls : Infinity;
+  var start = budget && budget.start ? budget.start : 0;
+  for (var n = 0; n < CONFLUENCE_MAX_PAGES_CALLS_; n++, start += self.limit) {
+    if (calls >= max) return { next: start, calls: calls };
     var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels,restrictions.read.restrictions.user,restrictions.read.restrictions.group' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
     var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });
+    calls += 1;
     var rows;
     try {
       rows = data.results;
@@ -1076,21 +1092,46 @@ ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
     } catch (exc) {
       throw new SourceUnavailable('Confluence-Antwort unerwartet: ' + exc.message);
     }
-    if (rows.length < self.limit || !(data._links && data._links.next)) break;
+    if (rows.length < self.limit || !(data._links && data._links.next)) return { next: null, calls: calls };
   }
-  return into;
+  return { next: start, calls: calls };
 };
+var CONFLUENCE_MAX_PAGES_CALLS_ = 400; // je Bereich und Lauf höchstens so viele Seitenabrufe (Sicherheitsgrenze)
+
 ConfluenceRest.prototype.pages = function () {
   var self = this, result = [];
-  this.s.confluenceSpaces.forEach(function (space) { self.paged_('/content', { spaceKey: space, type: 'page' }, space, result); });
+  this.s.confluenceSpaces.forEach(function (space) {
+    if (self.paged_('/content', { spaceKey: space, type: 'page' }, space, result).next !== null) {
+      throw new SourceUnavailable('Bereich ' + space + ' hat mehr Seiten als ein Lauf lesen darf; der Vollabgleich läuft in Etappen (pagesFrom)');
+    }
+  });
   return result;
+};
+
+/**
+ * Vollabgleich in Etappen: ab cursor {space: Nummer des Bereichs, start} höchstens maxCalls Abrufe.
+ * Liefert {pages, cursor: nächster Stand oder null, wenn alle Bereiche vollständig gelesen sind, calls}.
+ */
+ConfluenceRest.prototype.pagesFrom = function (cursor, maxCalls) {
+  var spaces = this.s.confluenceSpaces, pages = [], calls = 0, at = cursor ? cursor.space : 0, start = cursor ? cursor.start : 0;
+  while (at < spaces.length) {
+    var left = maxCalls - calls;
+    if (left <= 0) return { pages: pages, cursor: { space: at, start: start }, calls: calls };
+    var r = this.paged_('/content', { spaceKey: spaces[at], type: 'page' }, spaces[at], pages, { calls: left, start: start });
+    calls += r.calls;
+    if (r.next !== null) return { pages: pages, cursor: { space: at, start: r.next }, calls: calls };
+    at += 1; start = 0;
+  }
+  return { pages: pages, cursor: null, calls: calls };
 };
 /** Nur Seiten, die seit „since“ geändert wurden (CQL, Tagesgenauigkeit). */
 ConfluenceRest.prototype.changedSince = function (since) {
   var self = this, result = [], day = new Date(since).toISOString().slice(0, 10).replace(/-/g, '/');
   this.s.confluenceSpaces.forEach(function (space) {
     if (!/^[\w-]{1,64}$/.test(space)) throw new ConfigError('CONFLUENCE_SPACES enthält einen ungültigen Bereich: ' + space);
-    self.paged_('/content/search', { cql: 'space = "' + space + '" and type = page and lastmodified >= "' + day + '"' }, space, result);
+    if (self.paged_('/content/search', { cql: 'space = "' + space + '" and type = page and lastmodified >= "' + day + '"' }, space, result).next !== null) {
+      throw new SourceUnavailable('Zu viele geänderte Seiten in ' + space + ' für einen Teilabgleich; bitte abgleichVoll ausführen');
+    }
   });
   return result;
 };
@@ -4728,7 +4769,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|streams|health|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
 var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
@@ -5045,13 +5086,13 @@ function syncContainer_() {
 function abgleichEinrichten() { return storeEinrichten_(syncContainer_()); }
 
 /** Zeitauslöser: Teilabgleich, einmal täglich Vollabgleich. */
-function abgleich() { return runStoreSync_(syncContainer_(), false); }
+function abgleich() { return storeAlert_(runStoreSync_(syncContainer_(), false)); }
 
 /** Folgelauf beim Aufbau (einmaliger Zeitauslöser, siehe storeFollowUp_). */
 function abgleichWeiter() { return abgleich(); }
 
 /** Im Editor: sofort alles neu abgleichen. */
-function abgleichVoll() { return runStoreSync_(syncContainer_(), true); }
+function abgleichVoll() { return storeAlert_(runStoreSync_(syncContainer_(), true)); }
 
 /** Tickets für den Abgleich: Country Report und Stream-Boards/JQL, nach Schlüssel entdoppelt. */
 function jiraSyncRows_(reader) {
@@ -5192,15 +5233,55 @@ function storeRestrict_(c, store, source, hidden, open) {
 }
 
 /** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
-function storePrune_(store, source, keys) {
+/** Was ein Vollabgleich entfernen würde: gespeicherte Einträge, die in keys (dem vollständigen Bestand) fehlen. */
+function storeGone_(store, source, keys) {
   var keep = {};
   keys.forEach(function (k) { keep[k] = true; });
   var gone = Object.keys(store.meta().docs[source]).filter(function (k) { return !keep[k]; });
   for (var n = 0; n < STORE_SHARDS_[source]; n++) {
     Object.keys(store.shard(source, n).docs).forEach(function (k) { if (!keep[k] && gone.indexOf(k) < 0) gone.push(k); });
   }
+  return gone;
+}
+
+function storePrune_(store, source, keys) {
+  var gone = storeGone_(store, source, keys);
   store.drop(source, gone);
   return gone.length;
+}
+
+/**
+ * Löschschutz: Würde ein Vollabgleich mehr als PRUNE_MAX_SHARE_ des Bestands (mindestens PRUNE_MAX_MIN_) auf einmal
+ * entfernen, deutet das eher auf eine unvollständige Antwort (Rechte, Filter, Portal) als auf echtes Löschen. Dann wird
+ * nichts entfernt, der Lauf meldet es, und erst loeschenFreigeben() erlaubt es einmal (24 Stunden gültig).
+ */
+var PRUNE_MAX_SHARE_ = 0.2;
+var PRUNE_MAX_MIN_ = 20;
+var PRUNE_OK_PROP_ = 'REQALIGN_LOESCHEN_OK';
+function storePruneGuarded_(store, source, keys, report) {
+  var gone = storeGone_(store, source, keys), known = Object.keys(store.meta().docs[source]).length;
+  var limit = Math.max(PRUNE_MAX_MIN_, Math.ceil(known * PRUNE_MAX_SHARE_));
+  if (gone.length > limit && !pruneApproved_()) {
+    report.prune_blocked = report.prune_blocked || {};
+    report.prune_blocked[source] = gone.length;
+    report.notes.push(source + ': Vollabgleich würde ' + gone.length + ' von ' + known + ' Einträgen entfernen; zur Sicherheit angehalten (prüfen, dann loeschenFreigeben)');
+    return 0;
+  }
+  store.drop(source, gone);
+  return gone.length;
+}
+
+function pruneApproved_() {
+  var props = PropertiesService.getScriptProperties(), at = props.getProperty(PRUNE_OK_PROP_);
+  if (!at) return false;
+  props.deleteProperty(PRUNE_OK_PROP_); // gilt genau einmal
+  return Date.now() - new Date(at).getTime() < 24 * 3600000;
+}
+
+/** Im Editor: erlaubt dem nächsten Vollabgleich einmal, auch viele Einträge zu entfernen (nach Prüfung). */
+function loeschenFreigeben() {
+  PropertiesService.getScriptProperties().setProperty(PRUNE_OK_PROP_, new Date().toISOString());
+  Logger.log('Der nächste Vollabgleich (abgleichVoll) darf einmal auch viele Einträge entfernen. Gilt 24 Stunden.');
 }
 
 function storeSyncJira_(c, store, prev, full, runAt, report) {
@@ -5217,7 +5298,7 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
       stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
       dups: i.dups, rel: i.rel };
   }), c.settings, storeSyncEmbedder_(c), report);
-  var gone = full ? storePrune_(store, 'jira', rows.map(function (r) { return r.key; })) : 0;
+  var gone = full ? storePruneGuarded_(store, 'jira', rows.map(function (r) { return r.key; }), report) : 0;
   report.jira = rows.length;
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
     note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + rows.length + ' Tickets' + (gone ? ', ' + gone + ' entfernt' : '') + (hidden.length ? ', ' + hidden.length + ' mit Sicherheitsstufe ausgelassen' : ''),
@@ -5226,10 +5307,26 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
 
 function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   var s = c.settings, rest = new ConfluenceRest(s), calls0 = PERF_.fetches;
-  // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
-  var pages = full || !prev.mark ? rest.pages() : rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
-  full = full || !prev.mark;
   var via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
+  var keep = function (note) {
+    return { mark: prev.mark, last_run: runAt, last_full: prev.last_full, ok: true, note: note, row_count: Object.keys(store.meta().docs.confluence).length };
+  };
+  // Harte Grenze für das API-Portal: ab 80 % des Monatslimits keine Abrufe mehr, dazu eine Tagesgrenze.
+  var budget = portalBudget_(store, s, runAt);
+  if (budget.calls <= 0) { report.notes.push('confluence: ' + budget.reason); return keep(budget.reason); }
+  // Vollabgleich in Etappen: der Stand (Position, gesehene Seiten) liegt in reqalign-sync.json. Läuft einer, geht er
+  // weiter; entfernt wird erst, wenn alle Bereiche vollständig gelesen sind.
+  var syncFile = store.read_(SYNC_FILE_) || {}, pass = syncFile.confluence || null;
+  full = full || !prev.mark || !!pass;
+  var pages, complete = true;
+  if (full) {
+    pass = pass || { started: runAt.toISOString(), cursor: null, seen: [] };
+    var got = rest.pagesFrom(pass.cursor, budget.calls);
+    pages = got.pages; pass.cursor = got.cursor; complete = got.cursor === null;
+  } else {
+    // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
+    pages = rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+  }
   if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   // Seiten mit Leserechten (auf der Seite oder geerbt von einer Elternseite) kommen nicht in den Speicher. Geerbt:
   // eine Elternseite ist in diesem Lauf eingeschränkt oder steht schon auf der Sperrliste. Gespeicherte Unterseiten
@@ -5251,9 +5348,26 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
       path: p.path, labels: p.labels, jira_keys: p.jira_keys, anc: p.anc };
   }), s, storeSyncEmbedder_(c), report);
-  var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
+  var gone = 0, step = '';
+  if (full) {
+    var seen = {};
+    pass.seen.concat(pages.map(function (p) { return p.id; })).forEach(function (id) { seen[id] = true; });
+    pass.seen = Object.keys(seen);
+    if (complete) {
+      gone = storePruneGuarded_(store, 'confluence', pass.seen, report);
+      syncFile.confluence = null;
+    } else {
+      syncFile.confluence = pass;
+      report.pending = true;
+      step = ' (Etappe, ' + pass.seen.length + ' Seiten bisher, geht im nächsten Lauf weiter)';
+    }
+    store.write_(SYNC_FILE_, syncFile);
+  }
   report.confluence = pages.length;
-  return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
+  // Erst nach vollständigem Durchgang gilt er als Vollabgleich; Änderungen seit seinem Beginn holt der nächste Teilabgleich.
+  if (full && !complete) return { mark: prev.mark, last_run: runAt, last_full: prev.last_full, ok: true,
+    note: 'Vollabgleich' + step + ': ' + pages.length + ' Seiten ' + via, row_count: Object.keys(store.meta().docs.confluence).length };
+  return { mark: full ? new Date(pass.started) : runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
     note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : '') +
       (hiddenP.length ? ', ' + hiddenP.length + ' mit Leserechten ausgelassen' : '') + (unknown ? ', ' + unknown + ' ohne lesbare Leserechte (gesperrt)' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
@@ -5277,6 +5391,77 @@ function storeUsage_(store, now) {
   var sum = 0;
   Object.keys(u).forEach(function (d) { if (d.slice(0, 7) === month) sum += u[d]; });
   return { today: u[day] || 0, month: sum, limit: STORE_MONTH_LIMIT_ };
+}
+
+var SYNC_FILE_ = 'reqalign-sync.json';
+var PORTAL_RUN_CALLS_ = 120;     // höchstens so viele Portal-Abrufe je Lauf
+var PORTAL_STOP_SHARE_ = 0.8;    // ab diesem Anteil des Monatslimits keine Portal-Abrufe mehr
+var DIRECT_RUN_CALLS_ = 400;     // ohne Portal (direkt an Confluence): Sicherheitsgrenze je Lauf
+
+/** Wie viele Abrufe dieser Lauf noch darf: Lauf-, Tages- und Monatsgrenze. Liefert {calls, reason}. */
+function portalBudget_(store, s, runAt) {
+  if (!s.confluenceApiBase) return { calls: DIRECT_RUN_CALLS_, reason: '' };
+  var u = storeUsage_(store, runAt) || { today: 0, month: 0, limit: STORE_MONTH_LIMIT_ };
+  var stop = Math.floor(STORE_MONTH_LIMIT_ * PORTAL_STOP_SHARE_);
+  if (u.month >= stop) {
+    return { calls: 0, reason: 'API-Portal: ' + u.month + ' von ' + STORE_MONTH_LIMIT_ + ' Anfragen im Monat verbraucht; Confluence-Abgleich pausiert bis zum Monatswechsel' };
+  }
+  var d = new Date(runAt), days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  var perDay = Math.ceil(stop / days) * 2;
+  if (u.today >= perDay) return { calls: 0, reason: 'API-Portal: Tagesgrenze von ' + perDay + ' Anfragen erreicht; morgen geht es weiter' };
+  return { calls: Math.min(PORTAL_RUN_CALLS_, stop - u.month, perDay - u.today), reason: '' };
+}
+
+// ---------- Betrieb: Zustand und Warnungen ----------
+
+var HEALTH_FILE_ = 'reqalign-health.json';
+var HEALTH_FAILS_ = 3;          // so viele Läufe in Folge mit Fehler lösen eine Warnung aus
+var HEALTH_INDEX_HOURS_ = 30;   // ein älterer Suchindex löst eine Warnung aus
+
+/**
+ * Schreibt den Zustand nach jedem Lauf in reqalign-health.json (ohne Inhalte, ohne Geheimnisse: nur Zahlen, Zeiten und
+ * die schon bereinigten Hinweise) und bestimmt die Warnungen. Neu ist eine Warnung, wenn sie sich vom letzten Lauf
+ * unterscheidet; dann bricht abgleich() am Ende mit einer Meldung ab, und Google schickt der Person, der der
+ * Zeitauslöser gehört, die übliche Fehler-Mail. Ohne Schreibrecht für Mail und ohne Fremddienst.
+ */
+function storeHealth_(store, report, runAt) {
+  var prev = null;
+  try { prev = store.read_(HEALTH_FILE_); } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; }
+  prev = prev || {};
+  var fails = report.ok ? 0 : (prev.failures || 0) + 1, alerts = [];
+  if (fails >= HEALTH_FAILS_) alerts.push(fails + ' Abgleiche in Folge mit Fehler: ' + report.notes.slice(0, 3).join(' · '));
+  Object.keys(report.prune_blocked || {}).forEach(function (src) {
+    alerts.push(src + ': Vollabgleich würde ' + report.prune_blocked[src] + ' Einträge entfernen, zur Sicherheit angehalten (prüfen, dann loeschenFreigeben)');
+  });
+  var usage = storeUsage_(store, runAt);
+  if (usage && usage.month >= Math.floor(usage.limit * PORTAL_STOP_SHARE_)) alerts.push('API-Portal: ' + usage.month + ' von ' + usage.limit + ' Anfragen im Monat, Confluence-Abgleich pausiert');
+  var built = null;
+  try { var act = ixActive_(store); built = act ? act.main.built : null; } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; }
+  if (built && runAt - new Date(built) > HEALTH_INDEX_HOURS_ * 3600000) alerts.push('Suchindex ist älter als ' + HEALTH_INDEX_HOURS_ + ' Stunden (gebaut ' + built + ')');
+  var key = alerts.length ? String(storeHash_(alerts.map(function (a) { return a.replace(/\d+/g, '#'); }).join('|'))) : '';
+  var h = { v: 1, at: new Date(runAt).toISOString(), ok: report.ok, failures: fails, index: report.index || null, index_built: built,
+    portal: usage, pending: !!report.pending, notes: report.notes.slice(0, 12).map(function (n) { return String(n).slice(0, 300); }),
+    alerts: alerts, alert_key: key, alert_new: !!key && key !== prev.alert_key, last_ok: report.ok ? new Date(runAt).toISOString() : prev.last_ok || null };
+  store.write_(HEALTH_FILE_, h);
+  return h;
+}
+
+function storeAlert_(report) {
+  if (report && report.health && report.health.alert_new) {
+    throw new Error('Abgleich braucht Aufmerksamkeit: ' + report.health.alerts.join(' | '));
+  }
+  return report;
+}
+
+/** Im Editor: Zustand des Betriebs (letzter Lauf, Fehler in Folge, Warnungen, Portal-Verbrauch, Alter des Index). */
+function betriebZeigen() {
+  var c = buildContainer(), h = c.store ? c.store.read_(HEALTH_FILE_) : null;
+  if (!h) { Logger.log('Noch kein Zustand. Er entsteht mit dem nächsten Abgleich.'); return null; }
+  Logger.log(['Letzter Abgleich ' + h.at + (h.ok ? ' ohne Fehler' : ' mit Fehler') + ', zuletzt fehlerfrei ' + (h.last_ok || 'nie') + ', Fehler in Folge ' + h.failures,
+    'Index: ' + (h.index || 'unverändert') + ', gebaut ' + (h.index_built || 'unbekannt'),
+    'API-Portal: ' + (h.portal ? h.portal.today + ' heute, ' + h.portal.month + ' im Monat von ' + h.portal.limit : 'nicht genutzt'),
+    h.alerts.length ? 'Warnungen:\n- ' + h.alerts.join('\n- ') : 'Keine Warnungen.'].join('\n'));
+  return h;
 }
 
 /** Ein Abgleich in den Drive-Speicher. */
@@ -5333,6 +5518,7 @@ function runStoreSync_(c, forceFull) {
     var more = (report.pending && !report.embedFailed) || (ix && ix.state === 'teilweise');
     st.chain = more ? (st.chain || 0) + 1 : 0;
     store.touchMeta();
+    report.health = storeHealth_(store, report, runAt);
     store.save();
     storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report);
     if (full || report.jira) bumpCacheVersion_('jira');
@@ -6014,6 +6200,8 @@ function evalText_(run, hist) {
  *   messungVergleichen   Tabelle der letzten Läufe je Modus auf denselben Fällen
  *   indexLadezeitMessen  Laden des Index kalt (Cache geleert) und warm, Dateien aus Drive
  *   quantisierungPruefen 8-Bit-Verlust: Rangfolge mit gespeicherten 8-Bit-Vektoren gegen frisch geholte volle Genauigkeit
+ *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit, Drive-Dateien, Vertex je Anfrage
+ *   lasttestParallel     Wellen von 5, 10, 20 und 30 gleichzeitigen Abgleichen gegen die eigene Web-App (braucht LASTTEST_TOKEN)
  *
  * Zahlen kommen nur aus diesen Läufen. Was nicht gelaufen ist, steht als „nicht gemessen“ da.
  */
@@ -6123,6 +6311,109 @@ function quantisierungPruefen() {
   Logger.log('8-Bit gegen volle Genauigkeit: ' + done + ' Anfragen, Überlappung der besten 10: ' + (mean === null ? 'nicht gemessen' : Math.round(mean * 1000) / 1000) +
     ', größte Abweichung des Kosinus ' + Math.round(maxDiff * 1000) / 1000 + '. Gemessen nur unter den besten ' + MEASURE_QUANT_DOCS_ + ' Abschnitten je Anfrage.');
   return { cases: done, overlap10: mean, max_diff: maxDiff };
+}
+
+// ---------- Lasttest mit echtem Speicher und Vertex ----------
+
+var LASTTEST_SECONDS_ = 270;     // unter der 6-Minuten-Grenze bleiben
+var LASTTEST_QUERY_CHARS_ = 600; // Anfragetext in der Adresse
+var LASTTEST_WAVES_ = [5, 10, 20, 30];
+
+function lasttestQueries_(c, n) {
+  var built = c.corpus.build_();
+  return evalCaseSet_(c, built, n * 2).cases.map(function (x) { return String(x.text || '').slice(0, LASTTEST_QUERY_CHARS_); }).filter(function (t) { return t.length >= MATCH_MIN_CHARS_; }).slice(0, n);
+}
+
+function lasttestStats_(ms) {
+  var v = ms.slice().sort(function (a, b) { return a - b; });
+  var q = function (p) { return v.length ? v[Math.min(v.length - 1, Math.floor(p * v.length))] : null; };
+  return { n: v.length, p50: q(0.5), p95: q(0.95), max: v.length ? v[v.length - 1] : null };
+}
+
+/**
+ * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt,
+ * Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. Modus „pruefen“ (Suche, Reranker, Teilanforderungen).
+ */
+function lasttestSeriell() {
+  var c0 = buildContainer();
+  if (!c0.store) throw new ConfigError('Braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0;
+  queries.forEach(function (q) {
+    if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) return;
+    perfReset_();
+    var c = buildContainer(), t = Date.now();
+    try { ragAnalyse_(c, q, 'pruefen', {}); ms.push(Date.now() - t); } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
+    drive += PERF_.driveFiles;
+    Object.keys(vx).forEach(function (k) { vx[k] += PERF_.vx[k] || 0; });
+    done += 1;
+  });
+  var st = lasttestStats_(ms), n = Math.max(1, done);
+  Logger.log('Lasttest nacheinander: ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
+    'Je Anfrage: Drive-Dateien ' + Math.round(10 * drive / n) / 10 + ', Gemini-Aufrufe ' + Math.round(10 * vx.llm_calls / n) / 10 + ', Embedding-Aufrufe ' +
+    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) + '.');
+  return { done: done, failed: failed, ms: st, drive_per_request: drive / n, vertex: vx };
+}
+
+/**
+ * Gleichzeitige Abgleiche gegen die bereitgestellte Web-App (dieselbe Bereitstellung wie für alle): Wellen mit
+ * LASTTEST_WAVES_ parallelen Aufrufen über UrlFetchApp.fetchAll. Braucht die Script Property LASTTEST_TOKEN (mindestens 32
+ * zufällige Zeichen); danach wieder löschen. Die Antworten enthalten nur Zeiten, nie Inhalte.
+ */
+function lasttestParallel() {
+  var token = String(PropertiesService.getScriptProperties().getProperty('LASTTEST_TOKEN') || '');
+  if (token.length < 32) throw new ConfigError('Erst die Script Property LASTTEST_TOKEN setzen (mindestens 32 zufällige Zeichen), nach dem Test wieder löschen.');
+  var base = ScriptApp.getService().getUrl();
+  if (!base) throw new ConfigError('Die App ist noch nicht als Web-App bereitgestellt.');
+  var c = buildContainer(), queries = lasttestQueries_(c, 30), t0 = Date.now(), out = [];
+  if (!queries.length) throw new ConfigError('Keine Prüffälle im Speicher.');
+  var headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  LASTTEST_WAVES_.forEach(function (n) {
+    if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) { out.push({ n: n, skipped: true }); return; }
+    var urls = [];
+    for (var i = 0; i < n; i++) urls.push(base + '?lasttest=1&token=' + encodeURIComponent(token) + '&q=' + encodeURIComponent(queries[i % queries.length]));
+    var tw = Date.now(), res = fetchAllGet_(urls, headers), wall = Date.now() - tw, ms = [], failed = 0, reasons = {};
+    res.forEach(function (r) {
+      var j = null;
+      try { j = JSON.parse(r.text); } catch (e) { j = null; }
+      if (r.code === 200 && j && j.ok) ms.push(j.ms);
+      else { failed += 1; var why = r.code !== 200 ? 'HTTP ' + r.code : j && j.error ? j.error : 'keine Antwort'; reasons[why] = (reasons[why] || 0) + 1; }
+    });
+    out.push({ n: n, ok: ms.length, failed: failed, reasons: reasons, wall_ms: wall, ms: lasttestStats_(ms) });
+  });
+  Logger.log(['Lasttest gleichzeitig gegen ' + base.replace(/\/macros\/s\/[^/]+/, '/macros/s/…') + ':'].concat(out.map(function (w) {
+    if (w.skipped) return w.n + ' gleichzeitig: nicht gelaufen (Zeit)';
+    return w.n + ' gleichzeitig: ' + w.ok + ' ok, ' + w.failed + ' gescheitert' + (w.failed ? ' (' + Object.keys(w.reasons).map(function (k) { return k + ' ×' + w.reasons[k]; }).join(', ') + ')' : '') +
+      ', Server p50 ' + w.ms.p50 + ' ms, p95 ' + w.ms.p95 + ' ms, Welle gesamt ' + w.wall_ms + ' ms';
+  })).join('\n'));
+  return out;
+}
+
+/** Gegenstück in der Web-App: ein Abgleich, Antwort nur mit Zeiten. Ohne gültiges Token passiert nichts. */
+function lasttestGet_(e) {
+  var json = function (o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); };
+  var token = String(PropertiesService.getScriptProperties().getProperty('LASTTEST_TOKEN') || ''), given = String(e.parameter.token || '');
+  if (token.length < 32 || !lasttestSame_(token, given)) return json({ ok: false, error: 'aus' });
+  var c = buildContainer(), who = viewer_(c);
+  if (!mayUse(c.settings, who.email)) return json({ ok: false, error: 'kein Zugang' });
+  c.viewerEmail = who.email;
+  var q = String(e.parameter.q || '').slice(0, LASTTEST_QUERY_CHARS_);
+  if (q.length < MATCH_MIN_CHARS_) return json({ ok: false, error: 'zu kurz' });
+  perfReset_();
+  var t0 = Date.now();
+  try {
+    ragAnalyse_(c, q, 'pruefen', {});
+  } catch (exc) {
+    return json({ ok: false, error: String((exc && exc.name) || 'Fehler'), ms: Date.now() - t0 });
+  }
+  return json({ ok: true, ms: Date.now() - t0, drive_files: PERF_.driveFiles, llm_calls: PERF_.vx.llm_calls, emb_calls: PERF_.vx.emb_calls, rank_calls: PERF_.vx.rank_calls });
+}
+
+/** Vergleich in fester Zeit (kein Rückschluss auf das Token über die Antwortzeit). */
+function lasttestSame_(a, b) {
+  if (a.length !== b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 // ======================================================= Services.gs
@@ -6534,9 +6825,31 @@ function matchRun_(req) {
     country: SETTINGS.countries.indexOf(last_(p, 'country')) >= 0 ? last_(p, 'country') : SETTINGS.countries[0],
     quellen: quellen.length ? quellen : RAG_SOURCES_ };
   if (form.text.length < MATCH_MIN_CHARS_) return matchPage_(req, { form: form, error: 'Bitte beschreibe das Anliegen in einem ganzen Satz.' });
+  var busy = overloadCheck_(c.viewerEmail);
+  if (busy) return matchPage_(req, { form: form, error: busy });
   var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
   var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
+}
+
+/**
+ * Überlastschutz vor jeder Auswertung: je Person höchstens OVERLOAD_PER_PERSON_ in einer Minute, insgesamt höchstens
+ * OVERLOAD_TOTAL_ (Apps Script schafft rund 30 gleichzeitige Ausführungen; lieber sofort eine klare Meldung als
+ * Warteschlange und Abbruch nach 6 Minuten). Zähler im Script-Cache je Minute; sie sind nicht streng atomar, die
+ * Grenze ist also ungefähr. Liefert eine Meldung oder ''.
+ */
+var OVERLOAD_PER_PERSON_ = 6;
+var OVERLOAD_TOTAL_ = 300;
+function overloadCheck_(email) {
+  var cache = CacheService.getScriptCache(), minute = Math.floor(Date.now() / 60000);
+  var who = 'ol:' + minute + ':' + storeHash_(String(email || 'anon')), all = 'ol:' + minute + ':*';
+  var got = {};
+  try { got = cache.getAll([who, all]) || {}; } catch (e) { return ''; } // Cache weg: lieber bedienen als sperren
+  var mine = +(got[who] || 0), total = +(got[all] || 0);
+  if (mine >= OVERLOAD_PER_PERSON_) return 'Du hast in der letzten Minute schon ' + mine + ' Abgleiche gestartet. Bitte warte einen Moment.';
+  if (total >= OVERLOAD_TOTAL_) return 'Gerade sind sehr viele Abgleiche gleichzeitig unterwegs. Bitte versuche es in einer Minute noch einmal.';
+  try { var put = {}; put[who] = String(mine + 1); put[all] = String(total + 1); cache.putAll(put, 120); } catch (e) { /* ohne Zähler weiter */ }
+  return '';
 }
 
 /** Datenanalyse: teuer (mehrere Abfragen), deshalb 30 Minuten im Cache; ?neu=1 rechnet neu. */

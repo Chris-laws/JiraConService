@@ -10,6 +10,8 @@
  *   messungVergleichen   Tabelle der letzten Läufe je Modus auf denselben Fällen
  *   indexLadezeitMessen  Laden des Index kalt (Cache geleert) und warm, Dateien aus Drive
  *   quantisierungPruefen 8-Bit-Verlust: Rangfolge mit gespeicherten 8-Bit-Vektoren gegen frisch geholte volle Genauigkeit
+ *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit, Drive-Dateien, Vertex je Anfrage
+ *   lasttestParallel     Wellen von 5, 10, 20 und 30 gleichzeitigen Abgleichen gegen die eigene Web-App (braucht LASTTEST_TOKEN)
  *
  * Zahlen kommen nur aus diesen Läufen. Was nicht gelaufen ist, steht als „nicht gemessen“ da.
  */
@@ -119,4 +121,107 @@ function quantisierungPruefen() {
   Logger.log('8-Bit gegen volle Genauigkeit: ' + done + ' Anfragen, Überlappung der besten 10: ' + (mean === null ? 'nicht gemessen' : Math.round(mean * 1000) / 1000) +
     ', größte Abweichung des Kosinus ' + Math.round(maxDiff * 1000) / 1000 + '. Gemessen nur unter den besten ' + MEASURE_QUANT_DOCS_ + ' Abschnitten je Anfrage.');
   return { cases: done, overlap10: mean, max_diff: maxDiff };
+}
+
+// ---------- Lasttest mit echtem Speicher und Vertex ----------
+
+var LASTTEST_SECONDS_ = 270;     // unter der 6-Minuten-Grenze bleiben
+var LASTTEST_QUERY_CHARS_ = 600; // Anfragetext in der Adresse
+var LASTTEST_WAVES_ = [5, 10, 20, 30];
+
+function lasttestQueries_(c, n) {
+  var built = c.corpus.build_();
+  return evalCaseSet_(c, built, n * 2).cases.map(function (x) { return String(x.text || '').slice(0, LASTTEST_QUERY_CHARS_); }).filter(function (t) { return t.length >= MATCH_MIN_CHARS_; }).slice(0, n);
+}
+
+function lasttestStats_(ms) {
+  var v = ms.slice().sort(function (a, b) { return a - b; });
+  var q = function (p) { return v.length ? v[Math.min(v.length - 1, Math.floor(p * v.length))] : null; };
+  return { n: v.length, p50: q(0.5), p95: q(0.95), max: v.length ? v[v.length - 1] : null };
+}
+
+/**
+ * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt,
+ * Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. Modus „pruefen“ (Suche, Reranker, Teilanforderungen).
+ */
+function lasttestSeriell() {
+  var c0 = buildContainer();
+  if (!c0.store) throw new ConfigError('Braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0;
+  queries.forEach(function (q) {
+    if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) return;
+    perfReset_();
+    var c = buildContainer(), t = Date.now();
+    try { ragAnalyse_(c, q, 'pruefen', {}); ms.push(Date.now() - t); } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
+    drive += PERF_.driveFiles;
+    Object.keys(vx).forEach(function (k) { vx[k] += PERF_.vx[k] || 0; });
+    done += 1;
+  });
+  var st = lasttestStats_(ms), n = Math.max(1, done);
+  Logger.log('Lasttest nacheinander: ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
+    'Je Anfrage: Drive-Dateien ' + Math.round(10 * drive / n) / 10 + ', Gemini-Aufrufe ' + Math.round(10 * vx.llm_calls / n) / 10 + ', Embedding-Aufrufe ' +
+    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) + '.');
+  return { done: done, failed: failed, ms: st, drive_per_request: drive / n, vertex: vx };
+}
+
+/**
+ * Gleichzeitige Abgleiche gegen die bereitgestellte Web-App (dieselbe Bereitstellung wie für alle): Wellen mit
+ * LASTTEST_WAVES_ parallelen Aufrufen über UrlFetchApp.fetchAll. Braucht die Script Property LASTTEST_TOKEN (mindestens 32
+ * zufällige Zeichen); danach wieder löschen. Die Antworten enthalten nur Zeiten, nie Inhalte.
+ */
+function lasttestParallel() {
+  var token = String(PropertiesService.getScriptProperties().getProperty('LASTTEST_TOKEN') || '');
+  if (token.length < 32) throw new ConfigError('Erst die Script Property LASTTEST_TOKEN setzen (mindestens 32 zufällige Zeichen), nach dem Test wieder löschen.');
+  var base = ScriptApp.getService().getUrl();
+  if (!base) throw new ConfigError('Die App ist noch nicht als Web-App bereitgestellt.');
+  var c = buildContainer(), queries = lasttestQueries_(c, 30), t0 = Date.now(), out = [];
+  if (!queries.length) throw new ConfigError('Keine Prüffälle im Speicher.');
+  var headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  LASTTEST_WAVES_.forEach(function (n) {
+    if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) { out.push({ n: n, skipped: true }); return; }
+    var urls = [];
+    for (var i = 0; i < n; i++) urls.push(base + '?lasttest=1&token=' + encodeURIComponent(token) + '&q=' + encodeURIComponent(queries[i % queries.length]));
+    var tw = Date.now(), res = fetchAllGet_(urls, headers), wall = Date.now() - tw, ms = [], failed = 0, reasons = {};
+    res.forEach(function (r) {
+      var j = null;
+      try { j = JSON.parse(r.text); } catch (e) { j = null; }
+      if (r.code === 200 && j && j.ok) ms.push(j.ms);
+      else { failed += 1; var why = r.code !== 200 ? 'HTTP ' + r.code : j && j.error ? j.error : 'keine Antwort'; reasons[why] = (reasons[why] || 0) + 1; }
+    });
+    out.push({ n: n, ok: ms.length, failed: failed, reasons: reasons, wall_ms: wall, ms: lasttestStats_(ms) });
+  });
+  Logger.log(['Lasttest gleichzeitig gegen ' + base.replace(/\/macros\/s\/[^/]+/, '/macros/s/…') + ':'].concat(out.map(function (w) {
+    if (w.skipped) return w.n + ' gleichzeitig: nicht gelaufen (Zeit)';
+    return w.n + ' gleichzeitig: ' + w.ok + ' ok, ' + w.failed + ' gescheitert' + (w.failed ? ' (' + Object.keys(w.reasons).map(function (k) { return k + ' ×' + w.reasons[k]; }).join(', ') + ')' : '') +
+      ', Server p50 ' + w.ms.p50 + ' ms, p95 ' + w.ms.p95 + ' ms, Welle gesamt ' + w.wall_ms + ' ms';
+  })).join('\n'));
+  return out;
+}
+
+/** Gegenstück in der Web-App: ein Abgleich, Antwort nur mit Zeiten. Ohne gültiges Token passiert nichts. */
+function lasttestGet_(e) {
+  var json = function (o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); };
+  var token = String(PropertiesService.getScriptProperties().getProperty('LASTTEST_TOKEN') || ''), given = String(e.parameter.token || '');
+  if (token.length < 32 || !lasttestSame_(token, given)) return json({ ok: false, error: 'aus' });
+  var c = buildContainer(), who = viewer_(c);
+  if (!mayUse(c.settings, who.email)) return json({ ok: false, error: 'kein Zugang' });
+  c.viewerEmail = who.email;
+  var q = String(e.parameter.q || '').slice(0, LASTTEST_QUERY_CHARS_);
+  if (q.length < MATCH_MIN_CHARS_) return json({ ok: false, error: 'zu kurz' });
+  perfReset_();
+  var t0 = Date.now();
+  try {
+    ragAnalyse_(c, q, 'pruefen', {});
+  } catch (exc) {
+    return json({ ok: false, error: String((exc && exc.name) || 'Fehler'), ms: Date.now() - t0 });
+  }
+  return json({ ok: true, ms: Date.now() - t0, drive_files: PERF_.driveFiles, llm_calls: PERF_.vx.llm_calls, emb_calls: PERF_.vx.emb_calls, rank_calls: PERF_.vx.rank_calls });
+}
+
+/** Vergleich in fester Zeit (kein Rückschluss auf das Token über die Antwortzeit). */
+function lasttestSame_(a, b) {
+  if (a.length !== b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
