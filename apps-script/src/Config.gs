@@ -2,7 +2,7 @@
  * Einstellungen.
  *
  * - Fachliche Regeln (früher config/settings.yaml) und Streams (früher config/streams.yaml) stehen hier als
- *   JavaScript-Objekte. Neue Streams = neuer Eintrag in STREAMS, kein weiterer Code.
+ *   JavaScript-Objekte. Streams kommen aus den Tickets selbst (Streams.gs), nicht aus einer Tabelle.
  * - Alles Geheime (PATs, Token) und alles, was je Umgebung anders ist, steht in den Script Properties
  *   (Projekteinstellungen → Skripteigenschaften). Nie im Code.
  */
@@ -35,59 +35,6 @@ var SETTINGS = {
     'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'RS', 'SE', 'SI', 'SK']
 };
 
-// Streams für die Ticket-Zuordnung. PLATZHALTER-Namen und Epics, bis die echten vorliegen.
-var STREAMS = [
-  {
-    id: 'disposition',
-    name: 'Disposition & Bestellung',
-    description: 'Automatische Bestellvorschläge, Dispositionsparameter, Bestandsführung in der Filiale und im Lager, ' +
-      'Mindestbestände, Prognosen für den Absatz.',
-    keywords: ['Bestellvorschlag', 'Disposition', 'Bestand', 'Mindestbestand', 'Prognose', 'Absatz', 'Nachschub', 'Bestellung'],
-    board: '',
-    enabled: true,
-    epics: [
-      { key: 'ADF-100', title: 'Bestellvorschläge und Prognose' },
-      { key: 'ADF-101', title: 'Bestandsführung und Mindestbestände' }
-    ]
-  },
-  {
-    id: 'logistik',
-    name: 'Logistik & Warenfluss',
-    description: 'Warenfluss zwischen Lager und Filiale, Touren, Anlieferung, Wareneingang, Retouren, Abschriften und Warenverlust.',
-    keywords: ['Lager', 'Anlieferung', 'Wareneingang', 'Tour', 'Retoure', 'Abschrift', 'Warenverlust', 'LKW', 'Palette'],
-    board: '',
-    enabled: true,
-    epics: [
-      { key: 'ADF-200', title: 'Wareneingang und Anlieferung' },
-      { key: 'ADF-201', title: 'Retouren und Abschriften' }
-    ]
-  },
-  {
-    id: 'stammdaten',
-    name: 'Stammdaten',
-    description: 'Artikelstammdaten, Lieferantenstammdaten, Filialstammdaten, Sortimentszuordnung, Gebinde und Einheiten.',
-    keywords: ['Stammdaten', 'Artikel', 'Lieferant', 'Sortiment', 'Gebinde', 'Einheit', 'Filialstamm', 'EAN'],
-    board: '',
-    enabled: true,
-    epics: [
-      { key: 'ADF-300', title: 'Artikel- und Sortimentsstammdaten' },
-      { key: 'ADF-301', title: 'Lieferanten- und Filialstammdaten' }
-    ]
-  },
-  {
-    id: 'reporting',
-    name: 'Reporting & Analyse',
-    description: 'Berichte, Kennzahlen, Dashboards und Auswertungen für Länder und Zentrale, Export von Daten, Performance-Übersichten.',
-    keywords: ['Bericht', 'Report', 'Kennzahl', 'KPI', 'Dashboard', 'Auswertung', 'Export', 'Übersicht'],
-    board: '',
-    enabled: true,
-    epics: [
-      { key: 'ADF-400', title: 'Länderberichte und Kennzahlen' },
-      { key: 'ADF-401', title: 'Datenexporte' }
-    ]
-  }
-];
-
 /**
  * Alle Script Properties mit Bedeutung und ihrem Standardwert.
  * Werte, die mit PLATZHALTER beginnen, gelten als nicht gesetzt.
@@ -115,7 +62,8 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_PAT: 'PLATZHALTER-confluence-pat',
   CONFLUENCE_SPACES: 'ADF',
 
-  USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"}
+  USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"} oder {"mail@firma.de": {"rolle": "INT", "bereiche": ["jira:ADFCR"]}}
+  STREAM_BESCHREIBUNG: '',             // optional: JSON {"Stream": "Zuständig für …"}, fachliche Zuständigkeit als zusätzlicher Prototyp
   CACHE_MINUTES: '',                   // leer = 30 Minuten; sonst 1 bis 360
 
   CONFLUENCE_API_BASE: '',             // optional: Confluence über das API-Portal, komplette REST-Wurzel (z. B. https://api…/confluence/v1/rest/api)
@@ -234,6 +182,7 @@ function loadSettings(props) {
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0
       ? String(prop_(props, 'RERANKER') || 'auto').toLowerCase() : 'auto',
     rankingModel: /^[\w@.-]{3,80}$/.test(prop_(props, 'RANKING_MODEL') || '') ? prop_(props, 'RANKING_MODEL') : 'semantic-ranker-default@latest',
+    streamDescriptions: prop_(props, 'STREAM_BESCHREIBUNG') || '',
     userRoles: userRoles
   };
 }
@@ -274,15 +223,5 @@ function thresholdsFor(embedderName) {
   return SETTINGS.thresholds[embedderName] || SETTINGS.thresholds['default'];
 }
 
-function activeStreams() { return STREAMS.filter(function (s) { return s.enabled !== false; }); }
 
-function streamById(id) {
-  for (var i = 0; i < STREAMS.length; i++) if (STREAMS[i].id === id) return STREAMS[i];
-  throw new ConfigError('Unbekannter Stream: ' + id);
-}
 
-function streamProfileText(stream) {
-  var parts = [stream.name, stream.description, (stream.keywords || []).join(' ')];
-  (stream.epics || []).forEach(function (e) { parts.push(e.title); });
-  return parts.join(' ');
-}

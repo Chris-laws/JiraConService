@@ -6,6 +6,9 @@ const { createRuntime } = require('./runtime');
 
 let failed = 0;
 const pendingAsync = [];
+// Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
+const RQ_PROMPT = /fachliche Teilanforderungen|Prüfe für jede Teilanforderung/;
+
 function test(name, fn) {
   try { fn(); console.log('ok   ' + name); } catch (err) { failed += 1; console.log('FAIL ' + name + '\n     ' + (err.stack || err).toString().split("\n").slice(0, 8).join('\n     ')); }
 }
@@ -585,7 +588,8 @@ test('Abgleich: Streams und Epics kommen aus den ähnlichsten vorhandenen Ticket
   const res = call(w.rt, 'POST', '/abgleich', { text: [WISH], modus: ['pruefen'] }).ctx.result;
   assert.strictEqual(res.stream_basis, 'tickets');
   assert.strictEqual(res.streams[0].id, 'disposition');
-  assert.strictEqual(res.streams[0].name, 'Disposition & Bestellung');
+  assert.strictEqual(res.streams[0].name, 'Disposition', 'Name aus Jira, keine feste Stream-Tabelle mehr');
+  assert.strictEqual(res.stream_open, false);
   assert.ok(res.streams[0].share > 50 && res.streams[0].examples.includes('ADFCR-7'), JSON.stringify(res.streams));
   assert.strictEqual(res.epics[0].id, 'ADF-100');
   assert.strictEqual(res.draft, null, 'Entwurf nur im Modus Wunsch');
@@ -597,7 +601,7 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   const inner = w.rt.UrlFetchApp.fetch;
   const prompts = [];
   w.rt.UrlFetchApp.fetch = (url, req) => {
-    if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+    if (/:generateContent$/.test(url) && !RQ_PROMPT.test(req.payload)) {
       prompts.push(JSON.parse(req.payload).contents[0].parts[0].text);
       const text = JSON.stringify({ title: 'Feiertage je Land im Bestellvorschlag', role: 'Disponent', goal: 'Feiertage je Land sehen', benefit: 'weniger Überbestand',
         acceptance_criteria: ['Feiertage je Land gepflegt'], priority: 'Mittel', open_questions: ['Welche Länder zuerst?'] });
@@ -609,7 +613,7 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Kontakt: max@firma.at'], modus: ['wunsch'], country: ['AT'] }).ctx.result;
   assert.strictEqual(res.draft.source, 'gemini');
   assert.ok(/h3\. 1\. Ziel der Anforderung/.test(res.draft.markup) && /Land: AT/.test(res.draft.markup));
-  assert.ok(/Stream: Disposition & Bestellung/.test(res.draft.markup) && /Epic: ADF-100/.test(res.draft.markup), res.draft.markup);
+  assert.ok(/Stream: Disposition/.test(res.draft.markup) && /Epic: ADF-100/.test(res.draft.markup), res.draft.markup);
   assert.deepStrictEqual(res.draft.open_questions, ['Welche Länder zuerst?']);
   assert.ok(res.guide.examples.length >= 2 && res.guide.examples[0].sections.includes('1. Ziel'), JSON.stringify(res.guide));
   assert.ok(res.guide.sections.some((s) => s.name === '2. Mehrwert' && s.n >= 2));
@@ -618,39 +622,58 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   assert.ok(!/max@firma\.at/.test(prompts[0]) && /\[E-Mail\]/.test(prompts[0]), 'E-Mail-Adressen gehen nicht an die KI');
 });
 
-test('Was ist wirklich neu? Gemini zerlegt und prüft in einem Aufruf; erfundene Zitate und Quellen fallen weg', () => {
+test('Anforderungen: Gemini zerlegt in Teilanforderungen mit Merkmalen und urteilt je Teil; erfundene Zitate und fremde Quellen fallen weg', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   const inner = w.rt.UrlFetchApp.fetch;
-  const asked = [];
+  const split = [], match = [];
+  const reply = (obj) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] }), getHeaders: () => ({}) });
   w.rt.UrlFetchApp.fetch = (url, req) => {
-    if (/:generateContent$/.test(url) && /einzelnen fachlichen Punkte/.test(req.payload)) {
-      const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
-      asked.push(prompt);
-      assert.strictEqual(JSON.parse(req.payload).generationConfig.thinkingConfig.thinkingBudget, 0, 'Punkte ohne Nachdenken (Wartezeit)');
-      const n = (prompt.match(/\[(\d+)\] Bestellvorschlag an Feiertagen anpassen/) || [])[1];
-      const text = JSON.stringify({ points: [
-        { text: 'Feiertage je Land im Bestellvorschlag', status: 'vorhanden', source: Number(n), quote: 'Steht so nirgends im Abschnitt.' },
-        { text: 'Leergut zählen', status: 'teilweise', source: 99, quote: 'x' },
-        { text: '  ', status: 'neu' },
-        { text: '- Push-Nachricht an die Filiale', status: 'neu', source: null }] });
-      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), getHeaders: () => ({}) };
+    if (/:generateContent$/.test(url) && RQ_PROMPT.test(req.payload)) {
+      const body = JSON.parse(req.payload), prompt = body.contents[0].parts[0].text;
+      assert.strictEqual(body.generationConfig.thinkingConfig.thinkingBudget, 0, 'ohne Nachdenken (Wartezeit)');
+      if (/fachliche Teilanforderungen/.test(prompt)) {
+        split.push(prompt);
+        return reply({ items: [
+          { text: 'Feiertage je Land im Bestellvorschlag', object: 'Bestellvorschlag', process: 'Disposition', action: 'Feiertage je Land berücksichtigen', scope: 'alle Länder' },
+          { text: 'Leergut zählen', object: 'Leergut' },
+          { text: '  ' },
+          { text: '- Push-Nachricht an die Filiale', object: 'Nachricht' }] });
+      }
+      match.push(prompt);
+      const n = Number((prompt.match(/\[(\d+)\] Ticket ADFCR-8 /) || [])[1]);
+      return reply({ items: [
+        { part: 1, verdict: 'identisch', source: n, quote: 'Steht so nirgends im Abschnitt.', same: ['object', 'process', 'erfunden'] },
+        { part: 2, verdict: 'teilweise', source: 99, quote: 'x' },
+        { part: 3, verdict: 'kein_treffer' }] });
     }
     return inner(url, req);
   };
   w.rt.abgleichEinrichten();
   const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Außerdem eine Push-Nachricht an max@firma.at.'], modus: ['pruefen'] }).ctx.result;
-  assert.strictEqual(asked.length, 1, 'ein Aufruf für alle Punkte');
-  assert.ok(!/max@firma\.at/.test(asked[0]) && /\[E-Mail\]/.test(asked[0]), 'E-Mail-Adressen gehen nicht an die KI');
+  assert.strictEqual(split.length, 1, 'ein Aufruf zum Zerlegen');
+  assert.strictEqual(match.length, 1, 'ein Aufruf für die Urteile aller Teile');
+  [split[0], match[0]].forEach((pr) => assert.ok(!/max@firma\.at/.test(pr), 'E-Mail-Adressen gehen nicht an die KI'));
+  assert.ok(/\[E-Mail\]/.test(split[0]));
+  assert.ok(/Merkmale: object=Bestellvorschlag; process=Disposition/.test(match[0]), 'Merkmale gehen in den Abgleich');
+  assert.ok(/Teilanforderung 3: Push-Nachricht an die Filiale/.test(match[0]), 'leere Teile fallen weg, Aufzählungszeichen auch');
   const p = res.points;
   assert.strictEqual(p.method, 'gemini');
-  assert.deepStrictEqual(p.items.map((it) => it.status), ['exists', 'new', 'new'], JSON.stringify(p.items));
+  assert.deepStrictEqual(p.items.map((it) => it.verdict), ['identisch', 'unklar', 'kein_treffer'], JSON.stringify(p.items));
+  assert.deepStrictEqual(p.items.map((it) => it.status), ['exists', 'new', 'new']);
   assert.deepStrictEqual(p.counts, { exists: 1, partial: 0, new: 2 });
+  assert.deepStrictEqual(p.items[0].same, ['object', 'process'], 'nur bekannte Merkmale');
+  assert.strictEqual(p.items[0].fields.scope, 'alle Länder');
   const ref = p.items[0].ref;
   assert.strictEqual(ref.id, 'ADFCR-8');
   assert.ok(ref.quote && !/nirgends/.test(ref.quote) && /Feiertage/.test(ref.quote), 'erfundenes Zitat ersetzt: ' + ref.quote);
   assert.ok(ref.hit >= 0 && res.hits[ref.hit].id === 'ADFCR-8', 'Sprung zur Quelle');
-  assert.strictEqual(p.items[1].ref, null, 'Quelle außerhalb der Liste: neu');
+  assert.ok(p.items[0].impl && p.items[0].impl.label, 'Umsetzungsstatus');
+  assert.strictEqual(p.items[1].ref, null, 'Quelle außerhalb der eigenen Kandidaten: unklar, ohne Beleg');
   assert.strictEqual(p.items[2].text, 'Push-Nachricht an die Filiale');
+  // Ein Teil abgedeckt, zwei nicht: kein Duplikat, auch wenn ADFCR-8 sehr ähnlich ist
+  assert.strictEqual(p.overall.state, 'teilweise');
+  assert.strictEqual(res.verdict.level, 'similar');
+  assert.ok(res.hits.every((h) => h.level !== 'duplicate' || h.id === 'ADFCR-8'), 'Duplikat nur mit Beleg als identische Teilanforderung');
 });
 
 test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf nur mit dem Neuen und Abgrenzung', () => {
@@ -664,7 +687,10 @@ test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf
   const res = call(rt, 'POST', '/abgleich', { text: [page.examples[2].text], modus: ['wunsch'] }).ctx.result;
   const p = res.points;
   assert.strictEqual(p.method, 'offline');
-  assert.deepStrictEqual(p.items.map((it) => [it.status, it.ref && it.ref.id]), [['exists', 'ADF-1021'], ['exists', 'ADF-1059'], ['new', null]], JSON.stringify(p.items));
+  assert.deepStrictEqual(p.items.map((it) => [it.verdict, it.status, it.ref && it.ref.id]),
+    [['identisch', 'exists', 'ADF-1021'], ['identisch', 'exists', 'ADF-1059'], ['verwandt', 'new', 'ADF-1021']], JSON.stringify(p.items));
+  assert.strictEqual(p.overall.state, 'teilweise', 'zwei von drei Teilen abgedeckt: kein pauschales Duplikat');
+  assert.deepStrictEqual(p.items.map((it) => it.impl && it.impl.state), ['in_umsetzung', 'geplant', 'in_umsetzung'], 'Umsetzungsstatus getrennt vom Urteil');
   p.items.filter((it) => it.ref).forEach((it) => {
     assert.ok(it.ref.quote.length > 20 && it.ref.hit >= 0 && res.hits[it.ref.hit].id === it.ref.id, JSON.stringify(it.ref));
   });
@@ -684,7 +710,7 @@ test('Gemini als Reranker läuft ohne Nachdenken; lehnt das Modell die Einstellu
     const w = ragWorld({ props: { RERANKER: 'gemini' } });
     const inner = w.rt.UrlFetchApp.fetch, bodies = [];
     w.rt.UrlFetchApp.fetch = (url, req) => {
-      if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+      if (/:generateContent$/.test(url) && !RQ_PROMPT.test(req.payload)) {
         const body = JSON.parse(req.payload);
         bodies.push(body.generationConfig);
         if (reject && body.generationConfig.thinkingConfig) return { getResponseCode: () => 400, getContentText: () => '{"error":{"message":"thinking is not supported"}}', getHeaders: () => ({}) };
@@ -714,7 +740,7 @@ test('Reranker fällt aus: Gemini springt ein, sonst bleibt die Reihenfolge der 
   const inner = w.rt.UrlFetchApp.fetch;
   let gemini = 0;
   w.rt.UrlFetchApp.fetch = (url, req) => {
-    if (/:generateContent$/.test(url) && !/einzelnen fachlichen Punkte/.test(req.payload)) {
+    if (/:generateContent$/.test(url) && !RQ_PROMPT.test(req.payload)) {
       gemini += 1;
       const list = JSON.parse(req.payload).contents[0].parts[0].text;
       const scores = {};
@@ -812,13 +838,20 @@ test('Datenanalyse: Messwerte je Quelle und eine Chunking-Empfehlung, aus dem Dr
   assert.ok(mem.report.sources.find((s) => s.source === 'jira').docs > 20 && mem.report.advice.differs === false, 'kurze Tickets: Einstellung passt schon');
 });
 
-test('Abgleich im Speicher (Testdaten): Duplikat erkannt, Stream aus den Nachbarn, zu kurze Eingabe wird freundlich abgelehnt', () => {
+test('Abgleich im Speicher (Testdaten): Duplikat nur bei voller Abdeckung, Stream aus den Nachbarn, zu kurze Eingabe wird freundlich abgelehnt', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
   const page = call(rt, 'GET', '/abgleich').ctx;
   assert.ok(page.examples.length >= 3 && page.result === null && page.store === 'memory');
   const ctx = call(rt, 'POST', '/abgleich', { text: [page.examples[2].text], modus: ['wunsch'], quelle: ['jira'] }).ctx;
-  assert.strictEqual(ctx.result.verdict.level, 'duplicate');
+  // Zwei von drei Teilanforderungen gibt es schon, die dritte nicht: insgesamt ähnlich, kein pauschales Duplikat
+  assert.strictEqual(ctx.result.verdict.level, 'similar');
+  assert.strictEqual(ctx.result.verdict.state, 'teilweise');
+  assert.strictEqual(ctx.result.verdict.top.id, 'ADF-1021');
   assert.strictEqual(ctx.result.hits[0].id, 'ADF-1021');
+  assert.strictEqual(ctx.result.hits[0].level, 'duplicate', 'als identische Teilanforderung belegt');
+  // Der ganze Wunsch besteht nur aus Vorhandenem: dann Duplikat
+  const dup = call(rt, 'POST', '/abgleich', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.'], quelle: ['jira'] }).ctx.result;
+  assert.strictEqual(dup.verdict.level, 'duplicate', JSON.stringify(dup.points.items));
   assert.ok(ctx.result.hits.every((h) => h.source === 'jira'), 'Quellenfilter');
   assert.strictEqual(ctx.result.streams[0].id, 'logistik');
   assert.ok(/h2\. /.test(ctx.result.draft.markup));
@@ -886,8 +919,9 @@ test('Drive-Speicher: Einrichten lädt Jira und Confluence (API-Portal, nur GET)
   const conf = w.chunksOf('confluence');
   assert.ok(conf['7'].length >= 1 && conf['7'].every((r) => typeof r[3] === 'string' && r[3].length > 0), 'jeder Abschnitt mit Vektor');
   assert.ok(/Feiertage je Land/.test(conf['7'].map((r) => r[2]).join(' ')));
-  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+|ix-([A-Za-z0-9_-]{22}|active))\.json$/.test(f.name)), 'nur eigene Dateien');
+  assert.ok(w.drive['speicher-ordner-1'].every((f) => /^reqalign-(store|pending|streams|docs-(jira|confluence)|(chunks|pending)-(jira|confluence)-\d+|ix-([A-Za-z0-9_-]{22}|active))\.json$/.test(f.name)), 'nur eigene Dateien');
   assert.ok(w.file('reqalign-ix-active.json'), 'Suchindex gebaut und aktiv');
+  assert.ok(w.file('reqalign-streams.json'), 'Stream-Profile mit dem Haupt-Index gebaut');
   const portal = w.log.filter((l) => l.url.startsWith(PORTAL));
   assert.ok(portal.length >= 1 && portal.every((l) => l.req.method === 'get' && l.req.headers.apikey === 'geheim-k' && l.req.headers.Authorization === 'Bearer pat-c'));
   assert.ok(!w.log.some((l) => l.url.indexOf('wiki.firma.de') >= 0), 'Confluence direkt wird nicht angefragt');
@@ -941,7 +975,66 @@ test('Bewertung: Kennzahlen rechnen richtig (Recall, MRR, nDCG, Stream)', () => 
   const none = rt.evalRanking_(['jira:X'], gold);
   assert.deepStrictEqual([none.recall10, none.mrr10, none.ndcg10], [0, 0, 0]);
   assert.strictEqual(rt.evalRanking_(['jira:X'], {}), null);
-  assert.deepStrictEqual({ ...rt.evalStream_([{ id: 'logistik' }, { id: 'disposition' }], 'disposition') }, { stream1: 0, stream3: 1 });
+  const cands = [{ id: 'logistik' }, { id: 'disposition' }];
+  assert.deepStrictEqual({ ...rt.evalStream_({ assigned: [cands[0]], candidates: cands }, 'disposition') }, { stream1: 0, stream3: 1 });
+  assert.deepStrictEqual({ ...rt.evalStream_({ assigned: [], candidates: cands }, 'logistik') }, { stream1: 0, stream3: 1 }, 'Enthaltung zählt nicht als Treffer');
+});
+
+test('Streams: Profile mit mehreren Prototypen aus echten Tickets; Mehrfachzuordnung, Enthaltung, Beispiele als Begründung', () => {
+  const rt = createRuntime({});
+  const unit = (i, d) => { const v = new Array(d).fill(0); v[i] = 1; return v; };
+  const mix = (a, b, wa) => a.map((x, i) => wa * x + (1 - wa) * b[i]);
+  const D = 8, docs = [];
+  // Logistik: zwei Themen (Wareneingang, Retouren) → zwei Prototypen; Disposition: ein Thema; „klein“ hat zu wenige Tickets
+  for (let i = 0; i < 16; i++) docs.push({ source: 'jira', id: 'L-' + i, stream: 'Logistik', chunks: [{ vec: mix(unit(0, D), unit(7, D), 0.95 - i * 0.001) }] });
+  for (let i = 0; i < 16; i++) docs.push({ source: 'jira', id: 'R-' + i, stream: 'Logistik', chunks: [{ vec: mix(unit(1, D), unit(7, D), 0.95 - i * 0.001) }] });
+  for (let i = 0; i < 6; i++) docs.push({ source: 'jira', id: 'D-' + i, stream: 'Disposition', chunks: [{ vec: mix(unit(2, D), unit(7, D), 0.95) }] });
+  docs.push({ source: 'jira', id: 'K-1', stream: 'klein', chunks: [{ vec: unit(3, D) }] });
+  docs.push({ source: 'confluence', id: '9', stream: null, chunks: [{ vec: unit(4, D) }] });
+  const file = rt.streamProfilesBuild_(docs, 'test@8', {}, null);
+  assert.deepStrictEqual(Object.keys(file.streams).sort(), ['Disposition', 'Logistik'], 'zu kleine Streams ohne Profil');
+  assert.strictEqual(file.streams.Logistik.protos.length, 2, 'zwei Themen, zwei Prototypen');
+  assert.strictEqual(file.streams.Logistik.n, 32);
+  assert.ok(file.streams.Logistik.protos.every((p) => p.ex.length === 3));
+  const c = { streamProfiles: rt.streamProfilesParse_(JSON.parse(JSON.stringify(file))) };
+  const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+  // Nur Prototypen (keine Nachbarn): Retouren-Thema → Logistik über den zweiten Prototyp
+  const q = norm(mix(unit(1, D), unit(7, D), 0.95));
+  const a = rt.streamClassify_(c, q, [], { emb: 'test@8' });
+  assert.ok(!a.open && a.assigned[0].id === 'Logistik' && a.assigned[0].examples.some((x) => /^R-/.test(x)), JSON.stringify(a));
+  // Nachbarn aus zwei Streams gleich nah: beide zugeordnet
+  const rows = [
+    { source: 'jira', doc_id: 'L-1', stream: 'Logistik', vec: 0.8 }, { source: 'jira', doc_id: 'L-2', stream: 'Logistik', vec: 0.79 },
+    { source: 'jira', doc_id: 'D-1', stream: 'Disposition', vec: 0.8 }, { source: 'jira', doc_id: 'D-2', stream: 'Disposition', vec: 0.79 }];
+  const b = rt.streamClassify_({ streamProfiles: null }, null, rows, {});
+  assert.strictEqual(JSON.stringify(b.assigned.map((x) => x.id).sort()), '["Disposition","Logistik"]', 'Mehrfachzuordnung');
+  // Viele Streams, keiner vorn: Enthaltung mit Begründung statt Zwangszuordnung
+  const spread = ['A', 'B', 'C', 'D', 'E'].map((s, i) => ({ source: 'jira', doc_id: s + '-1', stream: s, vec: 0.6 - i * 0.001 }));
+  const o = rt.streamClassify_({ streamProfiles: null }, null, spread, {});
+  assert.ok(o.open && o.assigned.length === 0 && /Kein Stream liegt klar vorn/.test(o.reason) && o.candidates.length === 4, JSON.stringify(o));
+  // Nichts in der Nähe: offen
+  const e = rt.streamClassify_({ streamProfiles: null }, null, [], {});
+  assert.ok(e.open && e.assigned.length === 0);
+  // Ausgeschlossenes Ticket stimmt nicht mit
+  const x = rt.streamClassify_({ streamProfiles: null }, null, rows, { exclude: ['D-1', 'D-2'] });
+  assert.strictEqual(x.assigned.map((s) => s.id).join(), 'Logistik');
+});
+
+test('Anforderungen: Gesamturteil aus der Abdeckung aller Teile; Widerspruch, Unklarheit und Umsetzungsstatus', () => {
+  const rt = createRuntime({});
+  const it = (verdict, id) => ({ verdict, ref: id ? { source: 'jira', id, title: 't' + id, url: '' } : null });
+  assert.strictEqual(rt.rqOverall_([it('identisch', 'A'), it('identisch', 'B')]).state, 'abgedeckt');
+  const part = rt.rqOverall_([it('identisch', 'A'), it('kein_treffer'), it('teilweise', 'A')]);
+  assert.strictEqual(part.state, 'teilweise');
+  assert.strictEqual(JSON.stringify(part.covering.map((x) => [x.id, x.parts, x.identisch])), '[["A",2,1]]');
+  assert.ok(/2 von 3/.test(part.label));
+  assert.strictEqual(rt.rqOverall_([it('identisch', 'A'), it('widerspruechlich', 'B')]).state, 'widerspruch');
+  assert.strictEqual(rt.rqOverall_([it('verwandt', 'A'), it('kein_treffer')]).state, 'neu', 'verwandt allein deckt nichts ab');
+  assert.strictEqual(rt.rqOverall_([it('unklar'), it('unklar'), it('kein_treffer')]).state, 'unklar');
+  const st = (status, res) => rt.implStatus_({ source: 'jira', status, res }).state;
+  assert.strictEqual(JSON.stringify([st('Done', 'Fixed'), st('Closed', "Won't Do"), st('Closed', 'Duplicate'), st('In Progress', null), st('UAT', null), st('Open', null), st('Rejected', null)]),
+    JSON.stringify(['umgesetzt', 'abgelehnt', 'duplikat', 'in_umsetzung', 'in_umsetzung', 'geplant', 'abgelehnt']));
+  assert.strictEqual(rt.implStatus_({ source: 'confluence' }).state, 'dokumentiert');
 });
 
 test('Bewertungs-Pipeline: keine Kennzahl fällt unter die Baseline (dev/eval-baseline.json)', () => {
@@ -1253,15 +1346,16 @@ test('Bewertung mit Wünschen: das Ticket selbst wird gesucht, der Stream kommt 
     { id: 'W-leer', from: 'ADF-108', query: '' },
   ] });
   c0.store.save();
-  const inner = w.rt.neighbourVote_, votes = [];
-  w.rt.neighbourVote_ = (hits, field) => { votes.push(hits.map((h) => h.id)); return inner(hits, field); };
+  const inner = w.rt.streamClassify_, votes = [];
+  w.rt.streamClassify_ = (c, qvec, rows, o) => { const r = inner(c, qvec, rows, o); votes.push([...o.exclude, '|', ...r.candidates.flatMap((x) => [...x.examples])]); return r; };
   const run = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false });
   assert.strictEqual(run.wish_cases, 1, 'Fälle ohne Ticket im Speicher oder ohne Text entfallen');
   assert.strictEqual(run.metrics.wish1, 1);
   assert.strictEqual(run.metrics.wish_mrr, 1);
   assert.deepStrictEqual([...run.wish_misses], []);
   assert.ok(run.metrics.wish_stream1 !== null, 'Stream des Wunsches kommt aus dem Ticket im Speicher');
-  assert.ok(votes[0].indexOf('ADF-107') < 0, 'das Ticket selbst stimmt beim Stream nicht mit');
+  assert.strictEqual(votes[0][0], 'ADF-107');
+  assert.ok(votes[0].indexOf('ADF-107', 1) < 0, 'das Ticket selbst stimmt beim Stream nicht mit');
   assert.ok(run.dup_cases >= 10, 'die übrigen Fälle laufen weiter mit');
   const text = w.rt.evalText_(run, { runs: [run] });
   assert.ok(/1 Wünsche/.test(text) && /Wunsch@1: 1\.000/.test(text) && !/goldErzeugen/.test(text), text);

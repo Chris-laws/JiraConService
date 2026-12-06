@@ -103,8 +103,7 @@ function viewer_(c) {
 // ---------- Rahmen ----------
 
 function render_(req, template, ctx) {
-  var c = req.c, streamNames = {};
-  STREAMS.forEach(function (s) { streamNames[s.id] = s.name; });
+  var c = req.c, streamNames = {}; // Stream-Namen kommen aus Jira (schon lesbar); die Oberfläche zeigt sie direkt
   var base = { path: req.path, me: viewer_(c), notices: c.notices, stream_names: streamNames, now: nowLocal() };
   Object.keys(ctx).forEach(function (k) { base[k] = ctx[k]; });
   return { template: template, ctx: base };

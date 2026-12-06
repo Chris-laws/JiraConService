@@ -144,6 +144,11 @@ function indexBuild_(c, opts) {
   a.manifest.files = refs;
   var mainRef = store.putIndexFile_(JSON.stringify(a.manifest));
   var next = ixSwitch_(store, { main: mainRef, delta: null, gone: [] }, ptr);
+  // Stream-Profile aus demselben Bestand (gleiche Vektoren); scheitert das, bleibt der neue Index trotzdem aktiv.
+  try { res.streams = streamProfilesSave_(c, docs.list, emb); } catch (exc3) {
+    if (!(exc3 instanceof SourceUnavailable || exc3 instanceof LlmUnavailable)) throw exc3;
+    res.streams_note = 'Stream-Profile nicht gebaut: ' + exc3.message;
+  }
   res.trashed = ixGc_(store, next, deadline);
   return done('neu', 'Haupt-Index mit ' + a.manifest.docs + ' Tickets/Seiten, ' + a.manifest.items + ' Vektoren in ' + a.manifest.groups + ' Gruppen');
 }

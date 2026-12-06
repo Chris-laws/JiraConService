@@ -239,9 +239,11 @@ function evalRanking_(ranked, gold) {
   return { recall5: Math.min(1, hitIn(5)), recall10: Math.min(1, hitIn(10)), mrr10: rr, ndcg10: idcg ? dcg / idcg : 0 };
 }
 
-function evalStream_(suggested, expected) {
-  var ids = suggested.map(function (s) { return String(s.id); });
-  return { stream1: ids[0] === expected ? 1 : 0, stream3: ids.slice(0, 3).indexOf(expected) >= 0 ? 1 : 0 };
+/** Stream-Treffer: stream1 nur, wenn die Zuordnung (nicht nur ein Kandidat) stimmt; Enthaltung zählt als Fehlgriff. */
+function evalStream_(sc, expected) {
+  var first = sc.assigned.length ? String(sc.assigned[0].id) : null;
+  var ids = sc.candidates.map(function (s) { return String(s.id); });
+  return { stream1: first === expected ? 1 : 0, stream3: ids.slice(0, 3).indexOf(expected) >= 0 ? 1 : 0 };
 }
 
 function evalQuantile_(values, p) {
@@ -430,7 +432,7 @@ function evalRun_(c, opts) {
       if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
       if (cs.stream) {
-        var sv = evalStream_(neighbourVote_(hits.filter(function (h) { return !(h.source === 'jira' && h.id === cs.from); }), 'stream'), cs.stream);
+        var sv = evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from] }), cs.stream);
         add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3 });
       }
     } else {
@@ -441,7 +443,7 @@ function evalRun_(c, opts) {
         add(m);
         if (m && m.mrr10 === 0 && misses.length < 10) misses.push(cs.id);
       }
-      if (cs.stream) add(evalStream_(neighbourVote_(hits, 'stream'), cs.stream));
+      if (cs.stream) add(evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.from ? [cs.from] : [] }), cs.stream));
     }
     done += 1;
   }

@@ -306,7 +306,7 @@ IndexRetriever.prototype.search = function (text, opts) {
     fuse: tFuse, content: tContent, files: files, cache_hits: hitsC, parse: parse };
   timing.score = Math.max(0, Date.now() - t0 - timing.build - tEmbed);
   if (notes.length) notes.forEach(function (x) { if (c.notices.indexOf(x) < 0) c.notices.push(x); });
-  return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: c.embedder.name, timing: timing, trace: trace,
+  return { rows: rows, vector: !!q, qvec: q, emb: main.emb || '', lexical: qTerms.length > 0, terms: qTerms.length, embedder: c.embedder.name, timing: timing, trace: trace,
     candidates: pick.map(function (d) { return d.key; }),
     dense: opts.trace ? ranks.vec.slice(0, RAG_POOL_).map(function (d) { return d.key; }) : null };
 };

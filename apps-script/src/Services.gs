@@ -1,6 +1,5 @@
 /**
- * Stream-Vorschlag aus den Stream-Profilen (Rückfall, wenn die Nachbartickets keinen Stream hergeben) und
- * Ticketentwurf im Standardformat samt Jira-Text.
+ * Ticketentwurf im Standardformat samt Jira-Text. (Streams: Streams.gs)
  */
 
 // Reguläre Ausdrücke mit Umlaut-Wortgrenzen entstehen erst beim ersten Gebrauch. So spielt die Reihenfolge,
@@ -11,90 +10,6 @@ function rx_(name) {
   if (!(name in RX_CACHE_)) RX_CACHE_[name] = RX_MAKERS_[name]();
   return RX_CACHE_[name];
 }
-
-// =====================================================================================================
-// Stream- und Epic-Vorschlag mit Konfidenz; erkennt Multi-Stream-Anforderungen.
-// =====================================================================================================
-
-var TOP_N = 3;
-var MIN_CLAUSE_TOKENS = 3;
-var CLAUSE_SPLIT_ = /(?<=[.!?;])\s+|\s+(?:und außerdem|sowie|zusätzlich soll)\s+/iu;
-
-function softmax_(values, temperature) {
-  var max = Math.max.apply(null, values);
-  var t = Math.max(temperature, 1e-6);
-  var e = values.map(function (v) { return Math.exp((v - max) / t); });
-  var sum = e.reduce(function (a, b) { return a + b; }, 0);
-  return e.map(function (v) { return v / sum; });
-}
-
-function argmax_(values) {
-  var best = 0;
-  for (var i = 1; i < values.length; i++) if (values[i] > values[best]) best = i;
-  return best;
-}
-
-function StreamClassifier(embedder, thresholds) {
-  this.streams = activeStreams();
-  this.embedder = embedder;
-  this.th = thresholds;
-  this.profiles = embedder.embed(this.streams.map(streamProfileText));
-}
-StreamClassifier.prototype.similarities_ = function (text) {
-  var q = this.embedder.embed([text])[0];
-  return this.profiles.map(function (p) { return dot(p, q); });
-};
-StreamClassifier.prototype.matched_ = function (stream, text) {
-  var textTokens = tokenSet(text);
-  return (stream.keywords || []).filter(function (k) { return intersects(tokenSet(k), textTokens); });
-};
-StreamClassifier.prototype.epic_ = function (stream, text) {
-  if (!stream.epics || !stream.epics.length) return null;
-  var q = this.embedder.embed([text])[0];
-  var sims = this.embedder.embed(stream.epics.map(function (e) { return e.title; })).map(function (v) { return dot(v, q); });
-  return stream.epics[argmax_(sims)];
-};
-StreamClassifier.prototype.split_ = function (text) {
-  var self = this, parts = {}, order = [];
-  text.split(CLAUSE_SPLIT_).map(function (c) { return c.trim(); }).forEach(function (clause) {
-    if (tokens(clause).length < MIN_CLAUSE_TOKENS) return;
-    var sims = self.similarities_(clause);
-    var best = argmax_(sims);
-    if (sims[best] >= self.th.multi_stream_min) {
-      var id = self.streams[best].id;
-      if (!parts[id]) { parts[id] = []; order.push(id); }
-      parts[id].push(clause);
-    }
-  });
-  return order.map(function (id) { return { stream: streamById(id), text: parts[id].join(' ') }; });
-};
-StreamClassifier.prototype.classify = function (text) {
-  var self = this;
-  var sims = this.similarities_(text);
-  var conf = softmax_(sims, this.th.stream_temperature);
-  var scored = this.streams.map(function (s, i) {
-    return { stream: s, similarity: pyRound(sims[i], 4), confidence: conf[i], matched_keywords: self.matched_(s, text) };
-  });
-  var ranked = sortBy(scored, function (s) { return s.similarity; }, true);
-  var top = ranked[0];
-  var uncertain = top.similarity < this.th.multi_stream_min;
-  var split = uncertain ? [] : this.split_(text);
-  var multi = split.length >= 2;
-  if (!multi && ranked.length > 1 && !uncertain) {
-    var second = ranked[1];
-    var close = second.similarity >= this.th.multi_stream_ratio * top.similarity;
-    multi = close && second.similarity >= this.th.multi_stream_min;
-    if (multi) split = [{ stream: top.stream, text: text }, { stream: second.stream, text: text }];
-  }
-  return {
-    suggestions: ranked.slice(0, TOP_N),
-    all_scores: scored,
-    epic: uncertain ? null : this.epic_(top.stream, text),
-    multi_stream: multi,
-    uncertain: uncertain,
-    split_proposal: multi ? split : []
-  };
-};
 
 // =====================================================================================================
 // Semantische Duplikat- und Ähnlichkeitsprüfung gegen Jira und Confluence.

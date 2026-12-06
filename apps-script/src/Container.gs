@@ -35,6 +35,5 @@ function buildContainer(settings) {
   // Ganzer Bestand (Karten, Datenanalyse, Bewertung): nur für Arbeiten im Editor, nie pro Anfrage
   lazy('corpus', function () { return c.store ? new StoreRetriever(c) : new MemoryRetriever(c); });
   lazy('ticketWriter', function () { return new TicketWriter(c.llm); });
-  lazy('classifier', function () { return new StreamClassifier(c.embedder, c.thresholds); });
   return c;
 }

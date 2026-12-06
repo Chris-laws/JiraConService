@@ -829,6 +829,12 @@ step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen
 duplicate: 'Duplikat', similar: 'Sehr ähnlich', related: 'Verwandt', fresh_lvl: 'Neu',
 pts_title: 'Was ist wirklich neu?',
 pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen',
+pt_identisch: 'Gibt es schon', pt_teilweise: 'Teilweise da', pt_verwandt: 'Nur verwandt', pt_widerspruechlich: 'Widerspricht', pt_kein_treffer: 'Neu', pt_unklar: 'Unklar',
+pt_near: 'nahe an', pt_against: 'zu', impl_umgesetzt: 'umgesetzt', impl_in_umsetzung: 'in Umsetzung', impl_geplant: 'geplant, noch offen', impl_abgelehnt: 'abgelehnt',
+impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
+v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
+v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres Urteil. Beschreibe sie genauer.',
+stream_open: 'Kein Stream liegt klar vorn. Am ehesten {name} ({n} %), bitte selbst entscheiden.',
 v_mixed: ['{k} von {n} Punkten gibt es schon.', '{k} von {n} Punkten gibt es schon.'], v_all_known: 'Alle {n} Punkte gibt es schon.',
 pts_wish: 'Nur das Neue als Wunsch formulieren',
 draft_scope: ['Enthält nur den neuen Punkt. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} neuen Punkte. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.'],
@@ -879,6 +885,12 @@ step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passage
 duplicate: 'Duplicate', similar: 'Very similar', related: 'Related', fresh_lvl: 'New',
 pts_title: 'What is really new?',
 pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence',
+pt_identisch: 'Exists', pt_teilweise: 'Partly there', pt_verwandt: 'Only related', pt_widerspruechlich: 'Contradicts', pt_kein_treffer: 'New', pt_unklar: 'Unclear',
+pt_near: 'close to', pt_against: 'with', impl_umgesetzt: 'implemented', impl_in_umsetzung: 'in progress', impl_geplant: 'planned, still open', impl_abgelehnt: 'rejected',
+impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
+v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
+v_unclear: 'For most parts the basis is not enough for a reliable verdict. Describe them in more detail.',
+stream_open: 'No stream is clearly ahead. Most likely {name} ({n} %), please decide yourself.',
 v_mixed: ['{k} of {n} points already exists.', '{k} of {n} points already exist.'], v_all_known: 'All {n} points already exist.',
 pts_wish: 'Turn only the new part into a request',
 draft_scope: ['Contains only the new point. {k} existing ones are listed under “Abgrenzung” with a link.', 'Contains only the {n} new points. {k} existing ones are listed under “Abgrenzung” with a link.'],
@@ -1043,6 +1055,7 @@ var p = level === 'new' ? t('p_new') + (top ? ' ' + t('p_new_rel', vars) : '') :
 var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]].filter(function (x) { return x[1] > 0; }).map(function (x) { return plural(x[0], x[1]); });
 if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
 var out = '<p class="prose">' + p + '</p>';
+if (v.state === 'widerspruch' || v.state === 'unklar') out += '<div class="note">' + icon('alert') + '<p>' + t(v.state === 'widerspruch' ? 'v_conflict' : 'v_unclear') + '</p></div>';
 if (r.streams && r.streams.length) {
 out += '<p class="prose">' + t('p_stream', { name: esc(r.streams[0].name), n: num(r.streams[0].share) }) +
 (r.epics && r.epics.length ? ' ' + t('p_epic', { id: esc(r.epics[0].name || r.epics[0].id) }) : '') + '</p>';
@@ -1106,15 +1119,18 @@ return i % 2 && part.length >= 5 && stems[part.toLowerCase().slice(0, 5)] ? '<ma
 }).join('');
 }
 function pointHtml(turn, it) {
-var st = it.status === 'exists' || it.status === 'partial' ? it.status : 'new';
-var ic = st === 'exists' ? 'check' : st === 'partial' ? 'half' : 'plus';
-var ref = it.ref, meta = '<span class="pt-tag">' + t('pt_' + st) + '</span>';
+var v = it.verdict || '';
+var st = v === 'widerspruechlich' ? 'partial' : it.status === 'exists' || it.status === 'partial' ? it.status : 'new';
+var ic = v === 'widerspruechlich' || v === 'unklar' ? 'alert' : st === 'exists' ? 'check' : st === 'partial' ? 'half' : 'plus';
+var ref = it.ref, meta = '<span class="pt-tag">' + t(v ? 'pt_' + v : 'pt_' + st) + '</span>';
 if (ref) {
+var via = v === 'verwandt' ? 'pt_near' : v === 'widerspruechlich' ? 'pt_against' : 'pt_in';
 var label = '<span class="mono">' + esc(ref.id) + '</span>';
 var url = safeUrl(ref.url), tip = ' title="' + esc(ref.title) + '"';
-meta += '<span class="pt-in">' + t('pt_in') + '</span>' + (ref.hit >= 0
+meta += '<span class="pt-in">' + t(via) + '</span>' + (ref.hit >= 0
 ? '<button type="button" class="pt-ref" data-turn="' + turn.id + '" data-hit="' + ref.hit + '"' + tip + ' aria-label="' + esc(t('details', { id: ref.id })) + '">' + label + '</button>'
 : url ? '<a class="pt-ref" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + tip + '>' + label + '</a>' : '<span class="pt-ref"' + tip + '>' + label + '</span>');
+if (it.impl && it.impl.state) meta += '<span class="pt-in">' + esc(t('impl_' + it.impl.state) + (it.impl.status ? ' (' + calm(it.impl.status) + ')' : '')) + '</span>';
 } else if (turn.result.modus === 'wunsch') {
 meta += '<span class="pt-in">' + t('pt_to_draft') + '</span>';
 }
@@ -1157,9 +1173,15 @@ return '<li class="bar-row"><span class="bar-name">' + esc(s.name || s.id) + (s.
 '<span class="bar-val num">' + num(s.share) + ' %</span><div class="bar"><span style="--v:' + Math.max(0, Math.min(100, +s.share || 0)) + '"></span></div></li>';
 }).join('') + '</ul>';
 }
+function streamBody(r) {
+if (r.streams && r.streams.length) return barRows(r.streams.slice(0, 4));
+var c = r.stream_candidates || [];
+if (!c.length) return '<p class="fine">' + t('stream_none') + '</p>';
+return '<p class="fine">' + t('stream_open', { name: esc(c[0].name || c[0].id), n: num(c[0].share) }) + '</p>' + barRows(c.slice(0, 3));
+}
 function streamHtml(turn) {
 var r = turn.result;
-var streams = r.streams && r.streams.length ? barRows(r.streams.slice(0, 4)) : '<p class="fine">' + t('stream_none') + '</p>';
+var streams = streamBody(r);
 var epics = r.epics && r.epics.length ? '<section class="sec"><div class="sec-head"><h3>' + icon('layers') + t('epic') + '</h3></div>' + barRows(r.epics.slice(0, 3)) + '</section>' : '';
 return '<div class="two"><section class="sec"><div class="sec-head"><h3>' + icon('route') + t('stream') + '</h3>' +
 (r.stream_basis && r.stream_basis !== 'none' ? '<span class="fine">' + t(r.stream_basis === 'tickets' ? 'stream_tickets' : 'stream_profile') + '</span>' : '') + '</div>' + streams + '</section>' + epics + '</div>';
@@ -1167,7 +1189,7 @@ return '<div class="two"><section class="sec"><div class="sec-head"><h3>' + icon
 function wishHtml(turn) {
 var r = turn.result, d = r.draft, g = r.guide, out = '';
 var open = S.insp && S.insp.turn === turn.id && S.insp.kind === 'draft';
-var streams = r.streams && r.streams.length ? barRows(r.streams.slice(0, 4)) : '<p class="fine">' + t('stream_none') + '</p>';
+var streams = streamBody(r);
 var epics = r.epics && r.epics.length ? '<section class="sec"><div class="sec-head"><h3>' + icon('layers') + t('epic') + '</h3></div>' + barRows(r.epics.slice(0, 3)) + '</section>' : '';
 out += '<div class="two"><section class="sec"><div class="sec-head"><h3>' + icon('route') + t('stream') + '</h3>' +
 (r.stream_basis && r.stream_basis !== 'none' ? '<span class="fine">' + t(r.stream_basis === 'tickets' ? 'stream_tickets' : 'stream_profile') + '</span>' : '') + '</div>' + streams + '</section>' + epics + '</div>';
