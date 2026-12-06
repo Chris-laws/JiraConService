@@ -1619,6 +1619,21 @@ test('Lasttest: echte Abgleiche nacheinander und gleichzeitig gegen die eigene W
   assert.ok(/Lasttest nacheinander: \d+ Abgleiche, 0 gescheitert/.test(rt.__logs.join('\n')));
 });
 
+test('Überlastschutz: je Person höchstens 10 Abgleiche pro Minute, insgesamt eine Obergrenze; klare Meldung statt Abbruch', () => {
+  const w = storeWorld();
+  w.rt.abgleichEinrichten();
+  const run = () => call(w.rt, 'POST', '/abgleich', { text: ['Bestellvorschlag soll Feiertage je Land berücksichtigen'] }).ctx;
+  for (let i = 0; i < 10; i++) assert.strictEqual(run().error, null, 'Abgleich ' + (i + 1));
+  const eleventh = run();
+  assert.ok(/schon 10 Abgleiche gestartet/.test(eleventh.error) && !eleventh.result, eleventh.error);
+  // insgesamt: Zähler aller Personen dieser Minute an der Grenze
+  const w2 = storeWorld();
+  w2.rt.abgleichEinrichten();
+  const minute = Math.floor(Date.now() / 60000);
+  w2.rt.CacheService.getScriptCache().put('ol:' + minute + ':*', String(w2.rt.OVERLOAD_TOTAL_), 120);
+  assert.ok(/sehr viele Abgleiche gleichzeitig/.test(call(w2.rt, 'POST', '/abgleich', { text: ['Bestellvorschlag soll Feiertage je Land berücksichtigen'] }).ctx.error));
+});
+
 test('Drive-Speicher: Rest bei knappem Budget im nächsten Lauf, Vollabgleich entfernt gelöschte Seiten', () => {
   const w = storeWorld();
   w.rt.STORE_EMBED_PER_RUN_ = 1;

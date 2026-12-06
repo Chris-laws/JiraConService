@@ -175,7 +175,7 @@ function matchRun_(req) {
     country: SETTINGS.countries.indexOf(last_(p, 'country')) >= 0 ? last_(p, 'country') : SETTINGS.countries[0],
     quellen: quellen.length ? quellen : RAG_SOURCES_ };
   if (form.text.length < MATCH_MIN_CHARS_) return matchPage_(req, { form: form, error: 'Bitte beschreibe das Anliegen in einem ganzen Satz.' });
-  var busy = overloadCheck_(c.viewerEmail);
+  var busy = overloadCheck_(c.viewerEmail, c.settings.dataSource !== 'mock');
   if (busy) return matchPage_(req, { form: form, error: busy });
   var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
   var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
@@ -186,17 +186,17 @@ function matchRun_(req) {
  * Überlastschutz vor jeder Auswertung: je Person höchstens OVERLOAD_PER_PERSON_ in einer Minute, insgesamt höchstens
  * OVERLOAD_TOTAL_ (Apps Script schafft rund 30 gleichzeitige Ausführungen; lieber sofort eine klare Meldung als
  * Warteschlange und Abbruch nach 6 Minuten). Zähler im Script-Cache je Minute; sie sind nicht streng atomar, die
- * Grenze ist also ungefähr. Liefert eine Meldung oder ''.
+ * Grenze ist also ungefähr. Mit Testdaten (keine Kosten bei Vertex) gilt nur die Gesamtgrenze. Liefert eine Meldung oder ''.
  */
-var OVERLOAD_PER_PERSON_ = 6;
+var OVERLOAD_PER_PERSON_ = 10;
 var OVERLOAD_TOTAL_ = 300;
-function overloadCheck_(email) {
+function overloadCheck_(email, perPerson) {
   var cache = CacheService.getScriptCache(), minute = Math.floor(Date.now() / 60000);
   var who = 'ol:' + minute + ':' + storeHash_(String(email || 'anon')), all = 'ol:' + minute + ':*';
   var got = {};
   try { got = cache.getAll([who, all]) || {}; } catch (e) { return ''; } // Cache weg: lieber bedienen als sperren
   var mine = +(got[who] || 0), total = +(got[all] || 0);
-  if (mine >= OVERLOAD_PER_PERSON_) return 'Du hast in der letzten Minute schon ' + mine + ' Abgleiche gestartet. Bitte warte einen Moment.';
+  if (perPerson && mine >= OVERLOAD_PER_PERSON_) return 'Du hast in der letzten Minute schon ' + mine + ' Abgleiche gestartet. Bitte warte einen Moment.';
   if (total >= OVERLOAD_TOTAL_) return 'Gerade sind sehr viele Abgleiche gleichzeitig unterwegs. Bitte versuche es in einer Minute noch einmal.';
   try { var put = {}; put[who] = String(mine + 1); put[all] = String(total + 1); cache.putAll(put, 120); } catch (e) { /* ohne Zähler weiter */ }
   return '';

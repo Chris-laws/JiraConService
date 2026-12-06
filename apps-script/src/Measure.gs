@@ -166,7 +166,7 @@ function lasttestSeriell() {
 
 /**
  * Gleichzeitige Abgleiche gegen die bereitgestellte Web-App (dieselbe Bereitstellung wie für alle): Wellen mit
- * LASTTEST_WAVES_ parallelen Aufrufen über UrlFetchApp.fetchAll. Braucht die Script Property LASTTEST_TOKEN (mindestens 32
+ * LASTTEST_WAVES_ parallelen Aufrufen (fetchAllGet_ in Adapters.gs). Braucht die Script Property LASTTEST_TOKEN (mindestens 32
  * zufällige Zeichen); danach wieder löschen. Die Antworten enthalten nur Zeiten, nie Inhalte.
  */
 function lasttestParallel() {
