@@ -28,6 +28,8 @@ function buildContainer(settings) {
   function lazy(name, make) {
     Object.defineProperty(c, name, { get: function () { if (!(name in memo)) memo[name] = make(); return memo[name]; } });
   }
+  // Zugriffsschutz (Access.gs): Sperrliste und Bereiche der angemeldeten Person; route_ setzt c.viewerEmail vorher
+  lazy('access', function () { return new AccessPolicy(s, c.viewerEmail || null); });
   lazy('thresholds', function () { return thresholdsFor(c.embedder.name); });
   lazy('retriever', function () { return new IndexRetriever(c); });
   // Ganzer Bestand (Karten, Datenanalyse, Bewertung): nur für Arbeiten im Editor, nie pro Anfrage

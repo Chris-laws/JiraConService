@@ -30,6 +30,11 @@ function generateBody(prompt, jsonMode, fast) {
 }
 
 function parseGeminiText(data) {
+  var u = (data && data.usageMetadata) || {};
+  PERF_.vx.llm_calls += 1;
+  PERF_.vx.llm_in += Number(u.promptTokenCount) || 0;
+  PERF_.vx.llm_out += Number(u.candidatesTokenCount) || 0;
+  PERF_.vx.llm_think += Number(u.thoughtsTokenCount) || 0;
   try {
     return data.candidates[0].content.parts[0].text;
   } catch (e) {

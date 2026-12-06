@@ -29,8 +29,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
-var EVAL_NAMES_ = { wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
+var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -378,6 +378,9 @@ function evalRun_(c, opts) {
   var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
+  // Modus (Messung, Measure.gs): neu = Suche wie in der App; baseline = Zusammenführung wie früher; exakt = genaue Suche
+  // statt Gruppen (plus Vergleich mit den Gruppen: ANN-Recall). Alle Modi auf denselben Fällen (Fingerabdruck).
+  var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
@@ -385,8 +388,21 @@ function evalRun_(c, opts) {
     var cs = cases[i], t0 = Date.now();
     var found, rr;
     try {
-      found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
-      rr = rerank_(c, cs.text, found.rows);
+      var so = { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' };
+      found = c.retriever.search(cs.text, so);
+      if (loadMs === null) loadMs = (found.timing || {}).build || 0;
+      if (mode === 'exakt') {
+        var approx = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: so.exclude, trace: true });
+        if (found.dense && found.dense.length) {
+          var inApprox = {};
+          (approx.dense || []).forEach(function (k) { inApprox[k] = true; });
+          add({ ann_recall: found.dense.filter(function (k) { return inApprox[k]; }).length / found.dense.length });
+        }
+      }
+      var t = found.timing || {};
+      scanned.push(t.vectors_scanned || 0);
+      if (t.ivf && t.ivf.budget) budgetHits += 1;
+      rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
     } catch (exc) {
       // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
       if (!(exc instanceof LlmUnavailable)) throw exc;
@@ -437,7 +453,10 @@ function evalRun_(c, opts) {
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
-  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
+  var vx = {};
+  Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0); });
+  var run = { at: new Date().toISOString(), cases: done, mode: mode, vertex: vx, drive_files: PERF_.driveFiles - files0, index_load_ms: loadMs,
+    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {

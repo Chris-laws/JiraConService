@@ -244,7 +244,7 @@ function loadSettings(props) {
   if (extra) {
     try {
       var parsed = JSON.parse(extra);
-      Object.keys(parsed).forEach(function (k) { userRoles[k.toLowerCase()] = String(parsed[k]); });
+      Object.keys(parsed).forEach(function (k) { userRoles[k.toLowerCase()] = roleName_(parsed[k]); });
     } catch (e) {
       throw new ConfigError('USER_ROLES ist kein gültiges JSON');
     }
@@ -273,6 +273,8 @@ function loadSettings(props) {
     // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App
     accessMode: String(prop_(props, 'ACCESS_MODE') || '').toLowerCase() === 'domain' ? 'domain' : 'liste',
     explicitRoles: explicitRoles_(props),
+    userScopes: userScopes_(props),
+    blocked: accessReadBlock_(props), // Sperrliste (Access.gs), bei jeder Ausführung frisch
     confluenceSpaces: (prop_(props, 'CONFLUENCE_SPACES') || '').split(',').map(function (s) { return s.trim(); }).filter(String),
     confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
@@ -294,9 +296,14 @@ function explicitRoles_(props) {
   var out = {};
   try {
     var raw = JSON.parse(prop_(props, 'USER_ROLES') || '{}');
-    Object.keys(raw || {}).forEach(function (k) { out[String(k).trim().toLowerCase()] = String(raw[k]); });
+    Object.keys(raw || {}).forEach(function (k) { out[String(k).trim().toLowerCase()] = roleName_(raw[k]); });
   } catch (e) { /* ungültiges JSON: niemand ausdrücklich freigegeben */ }
   return out;
+}
+/** Eintrag in USER_ROLES: "INT" oder {"rolle": "INT", "bereiche": [...]}. */
+function roleName_(v) { return v && typeof v === 'object' ? String(v.rolle || v.role || SETTINGS.default_role) : String(v); }
+function userScopes_(props) {
+  try { return accessUserScopes_(JSON.parse(prop_(props, 'USER_ROLES') || '{}')); } catch (e) { return {}; }
 }
 
 /**
@@ -330,6 +337,160 @@ function streamProfileText(stream) {
   var parts = [stream.name, stream.description, (stream.keywords || []).join(' ')];
   (stream.epics || []).forEach(function (e) { parts.push(e.title); });
   return parts.join(' ');
+}
+
+// ======================================================= Access.gs
+
+/**
+ * Zugriffsschutz für Inhalte: eine Prüfung, die über allen Suchwegen steht (Index, Delta, Rückroll-Fassung, Cache,
+ * Bestand für Karten, Datenanalyse und Bewertung).
+ *
+ * Warum eine eigene Schicht: Der Index besteht aus unveränderlichen Fassungen, Teile liegen bis zu sechs Stunden im
+ * Script-Cache, und indexZurueck schaltet auf eine ältere Fassung. Wird ein Ticket nachträglich eingeschränkt, steht es
+ * dort noch drin. Deshalb entscheidet nicht der Index, sondern diese Prüfung bei jeder Anfrage neu:
+ *
+ *   Sperrliste   Skripteigenschaften REQALIGN_SPERRE_<n>, bei jeder Ausführung frisch gelesen (kein Cache), unabhängig
+ *                von jeder Indexfassung. Der Abgleich trägt eingeschränkte Inhalte ein (Code s: Jira-Sicherheitsstufe
+ *                oder Confluence-Leserechte, auch geerbt) und trägt sie aus, sobald sie wieder offen sind. Von Hand:
+ *                sperren / freigeben im Editor (Code m, bleibt bis zur Freigabe).
+ *   Bereiche     je Person in USER_ROLES optional {"rolle": "INT", "bereiche": ["jira:ADFCR", "confluence:ADINT"]}.
+ *                Ohne Angabe: alle abgeglichenen Projekte und Bereiche.
+ *
+ * Grenze, ehrlich: Die App liest mit einem Zugang (PAT) und nimmt nur offene Inhalte auf (keine Sicherheitsstufe,
+ * keine Leserechte auf Seite oder Elternseite). Wer ein Projekt oder einen Bereich überhaupt sehen darf, legt
+ * USER_ROLES fest; die App kann die Rechte einer Person in Jira oder Confluence nicht selbst abfragen.
+ */
+
+var ACCESS_PROP_ = 'REQALIGN_SPERRE_';
+var ACCESS_PROP_CHARS_ = 8000;    // je Eigenschaft (Grenze 9 KB)
+var ACCESS_PROP_MAX_ = 40;        // höchstens so viele Teile (zusammen rund 320 KB, Grenze aller Eigenschaften 500 KB)
+var ACCESS_CODES_ = { s: 'eingeschränkt in der Quelle', m: 'von Hand gesperrt' };
+
+/** Sperrliste aus den Skripteigenschaften: {schlüssel: code}. Kaputte Teile machen alles unlesbar (dann sperrt die Prüfung alles). */
+function accessReadBlock_(props) {
+  var out = {}, broken = false;
+  for (var n = 0; n < ACCESS_PROP_MAX_; n++) {
+    var raw = props[ACCESS_PROP_ + n];
+    if (raw === undefined || raw === null || raw === '') continue;
+    try {
+      var part = JSON.parse(raw);
+      Object.keys(part).forEach(function (k) { if (ACCESS_CODES_[part[k]]) out[k] = part[k]; });
+    } catch (e) { broken = true; }
+  }
+  return { keys: out, broken: broken };
+}
+
+/** Schreibt die Sperrliste (unter der Sperre des Skripts aufrufen). */
+function accessWriteBlock_(keys) {
+  var props = PropertiesService.getScriptProperties(), parts = [], cur = {}, size = 2;
+  Object.keys(keys).sort().forEach(function (k) {
+    var add = JSON.stringify(k).length + 5;
+    if (size + add > ACCESS_PROP_CHARS_) { parts.push(cur); cur = {}; size = 2; }
+    cur[k] = keys[k]; size += add;
+  });
+  if (Object.keys(cur).length) parts.push(cur);
+  if (parts.length > ACCESS_PROP_MAX_) throw new ConfigError('Sperrliste ist voll (' + Object.keys(keys).length + ' Einträge)');
+  var values = {};
+  for (var n = 0; n < ACCESS_PROP_MAX_; n++) values[ACCESS_PROP_ + n] = n < parts.length ? JSON.stringify(parts[n]) : '';
+  props.setProperties(values, false);
+  Object.keys(values).forEach(function (k) { if (!values[k]) props.deleteProperty(k); });
+}
+
+/**
+ * Trägt Schlüssel ein (code s oder m) oder aus (code null). Von Hand gesperrte bleiben beim automatischen Austragen
+ * gesperrt. Liefert die Zahl der Änderungen. Liest frisch, damit parallel Eingetragenes nicht verloren geht.
+ */
+function accessUpdateBlock_(add, remove, code) {
+  var cur = accessReadBlock_(PropertiesService.getScriptProperties().getProperties());
+  if (cur.broken) throw new ConfigError('Sperrliste in den Skripteigenschaften ist beschädigt (REQALIGN_SPERRE_…)');
+  var keys = cur.keys, changed = 0;
+  (add || []).forEach(function (k) { if (keys[k] !== 'm' && keys[k] !== code) { keys[k] = code; changed += 1; } });
+  (remove || []).forEach(function (k) { if (keys[k] && (code === 'm' || keys[k] === 's')) { delete keys[k]; changed += 1; } });
+  if (changed) accessWriteBlock_(keys);
+  return changed;
+}
+
+/**
+ * Prüfung für eine Person (email) oder für Arbeiten im Editor (email null: alle Bereiche, Sperrliste gilt trotzdem).
+ * scopes: null = alle, sonst ['jira:ADFCR', 'confluence:ADINT'].
+ */
+function AccessPolicy(settings, email) {
+  var blk = settings.blocked || { keys: {}, broken: false };
+  this.blocked = blk.keys;
+  this.broken = !!blk.broken;
+  this.scopes = null;
+  if (email && settings.dataSource !== 'mock') {
+    var sc = (settings.userScopes || {})[String(email).toLowerCase()];
+    if (sc && sc.length) this.scopes = sc;
+  }
+}
+/** Bereich eines Inhalts: Jira-Projekt aus dem Schlüssel, Confluence-Bereich. */
+function accessScopeOf_(source, id, space) {
+  if (source === 'jira') return 'jira:' + String(id).split('-')[0];
+  return 'confluence:' + String(space || '');
+}
+/** Darf die Person diesen Inhalt sehen? key 'jira:ABC-1' oder 'confluence:123'. */
+AccessPolicy.prototype.allows = function (source, id, space) {
+  if (this.broken) return false;
+  if (this.blocked[source + ':' + id]) return false;
+  return !this.scopes || this.scopes.indexOf(accessScopeOf_(source, id, space)) >= 0;
+};
+/** Filtert Zeilen mit {source, doc_id|id, space}. */
+AccessPolicy.prototype.filter = function (rows) {
+  var self = this;
+  return rows.filter(function (r) { return self.allows(r.source, r.doc_id !== undefined ? r.doc_id : r.id, r.space); });
+};
+/** Fingerabdruck der Sperrliste und Bereiche (für Caches, deren Inhalt davon abhängt). */
+AccessPolicy.prototype.fingerprint = function () {
+  return storeHash_(JSON.stringify([Object.keys(this.blocked).sort(), this.scopes, this.broken])).toString(36);
+};
+
+/** Bereiche je Person aus USER_ROLES ({"mail": {"rolle": "INT", "bereiche": [...]}}); Personen mit nur einer Rolle fehlen. */
+function accessUserScopes_(raw) {
+  var out = {};
+  Object.keys(raw || {}).forEach(function (k) {
+    var v = raw[k];
+    if (v && typeof v === 'object' && Array.isArray(v.bereiche)) {
+      out[String(k).trim().toLowerCase()] = v.bereiche.map(function (b) { return String(b).trim(); })
+        .filter(function (b) { return /^(jira|confluence):[\w.-]{1,64}$/.test(b); });
+    }
+  });
+  return out;
+}
+
+// ---------- Im Editor ----------
+
+/** Sperrt Inhalte sofort für alle Suchen, auch in älteren Indexfassungen. Beispiel: sperren('ADFCR-123') oder sperren('confluence:4711'). */
+function sperren(schluessel) { return accessByHand_(schluessel, true); }
+/** Hebt eine Sperre von Hand wieder auf. */
+function freigeben(schluessel) { return accessByHand_(schluessel, false); }
+
+function accessByHand_(input, block) {
+  var keys = String(input || '').split(/[\s,;]+/).filter(String).map(function (k) {
+    if (/^(jira|confluence):/.test(k)) return k;
+    if (/^[A-Z][A-Z0-9]{1,9}-\d{1,6}$/.test(k)) return 'jira:' + k;
+    if (/^\d+$/.test(k)) return 'confluence:' + k;
+    throw new ConfigError('Unbekannter Schlüssel: ' + k + ' (Beispiel ADFCR-123 oder confluence:4711)');
+  });
+  if (!keys.length) throw new ConfigError('Bitte einen Schlüssel angeben, z. B. sperren(\'ADFCR-123\')');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new ConfigError('Abgleich läuft gerade, bitte gleich noch einmal.');
+  try {
+    var n = block ? accessUpdateBlock_(keys, [], 'm') : accessUpdateBlock_([], keys, 'm');
+    Logger.log((block ? 'Gesperrt: ' : 'Freigegeben: ') + keys.join(', ') + ' (' + n + ' geändert). Gilt ab der nächsten Suche.');
+    return { changed: n, keys: keys };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Zeigt die Sperrliste im Protokoll. */
+function sperrlisteZeigen() {
+  var blk = accessReadBlock_(PropertiesService.getScriptProperties().getProperties());
+  var keys = Object.keys(blk.keys).sort();
+  Logger.log((blk.broken ? 'ACHTUNG: Sperrliste beschädigt, die Suche zeigt nichts. ' : '') + keys.length + ' gesperrt' +
+    (keys.length ? ': ' + keys.map(function (k) { return k + ' (' + ACCESS_CODES_[blk.keys[k]] + ')'; }).join(', ') : ''));
+  return blk;
 }
 
 // ======================================================= Util.gs
@@ -545,8 +706,13 @@ function upper(s) { return String(s || '').toUpperCase(); }
 
 // ---------- Messwerte je Aufruf (für ?perf=1 und das Ausführungsprotokoll) ----------
 
-var PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 };
-function perfReset_() { PERF_ = { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0 }; }
+// Zähler einer Ausführung. vx: Vertex-Aufrufe und Tokens (Gemini laut usageMetadata, Embedding laut statistics).
+function perfNew_() {
+  return { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0,
+    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0 } };
+}
+var PERF_ = perfNew_();
+function perfReset_() { PERF_ = perfNew_(); }
 
 // ======================================================= Adapters.gs
 
@@ -936,8 +1102,20 @@ ConfluenceRest.prototype.page_ = function (r, space) {
     url: ui && r._links && r._links.webui ? ui + r._links.webui : '', updated: r.version && r.version.when ? parseTime(r.version.when) : null,
     path: (r.ancestors || []).map(function (a) { return String(a.title || ''); }).filter(String).slice(-4),
     labels: ((((r.metadata || {}).labels || {}).results) || []).map(function (l) { return String(l.name || ''); }).filter(String).slice(0, 10),
-    jira_keys: jiraKeysIn_(r.body.storage.value) };
+    jira_keys: jiraKeysIn_(r.body.storage.value),
+    anc: (r.ancestors || []).map(function (a) { return String(a.id || ''); }).filter(String),
+    rights: confluenceRights_(r) !== null, restricted: confluenceRights_(r) !== false };
 };
+/**
+ * Leserechte einer Seite (nur die Seite selbst; geerbte prüft der Abgleich über die Elternseiten). true = eingeschränkt,
+ * false = offen, null = nicht lesbar (zählt als eingeschränkt: lieber zu viel ausgelassen als zu viel gezeigt).
+ */
+function confluenceRights_(r) {
+  var read = r && r.restrictions && r.restrictions.read && r.restrictions.read.restrictions;
+  if (!read || !read.user || !read.group) return null;
+  var n = function (x) { return (x.results || []).length || Number(x.size) || 0; };
+  return n(read.user) + n(read.group) > 0;
+}
 /** Blättert durch eine Liste (nur GET). Weiter nur, solange Confluence eine nächste Seite anbietet (_links.next). */
 /** Jira-Schlüssel, die eine Confluence-Seite nennt oder verlinkt (z. B. ABC-123), höchstens 20. */
 function jiraKeysIn_(html) {
@@ -948,7 +1126,7 @@ function jiraKeysIn_(html) {
 ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
   var self = this, auth = confluenceAuth_(this.s);
   for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
-    var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels' };
+    var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels,restrictions.read.restrictions.user,restrictions.read.restrictions.group' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
     var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });
@@ -1187,6 +1365,11 @@ function generateBody(prompt, jsonMode, fast) {
 }
 
 function parseGeminiText(data) {
+  var u = (data && data.usageMetadata) || {};
+  PERF_.vx.llm_calls += 1;
+  PERF_.vx.llm_in += Number(u.promptTokenCount) || 0;
+  PERF_.vx.llm_out += Number(u.candidatesTokenCount) || 0;
+  PERF_.vx.llm_think += Number(u.thoughtsTokenCount) || 0;
   try {
     return data.candidates[0].content.parts[0].text;
   } catch (e) {
@@ -1513,6 +1696,31 @@ function VertexEmbedder(project, location, model, dims) {
 }
 VertexEmbedder.prototype.version = function () { return embeddingVersion_(this.model, this.dims || 0); };
 
+/**
+ * Nur für die Diagnose (quantisierungPruefen): Vektoren in voller Genauigkeit (Float, normiert), ohne Cache und ohne
+ * 8-Bit-Speicherung. Die Suche nutzt das nie.
+ */
+VertexEmbedder.prototype.embedFloat = function (texts, task) {
+  var self = this, url = vertexModelUrl(this.project, this.location, this.model, 'predict'), out = [];
+  for (var i = 0; i < texts.length; i += this.batch) {
+    var part = texts.slice(i, i + this.batch);
+    assertReadOnly_('POST', url);
+    var res, data = null;
+    try {
+      res = UrlFetchApp.fetch(url, { method: 'post', headers: vertexHeaders(self.project), contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify(embBody_(part, self.tasks ? (task === EMB_TASK_QUERY_ ? EMB_TASK_QUERY_ : EMB_TASK_DOC_) : null, self.dims)) });
+    } catch (exc) {
+      throw new LlmUnavailable('POST ' + url + ' fehlgeschlagen: ' + safeFetchMessage_(exc));
+    }
+    if (res.getResponseCode() !== 200) throw new LlmUnavailable('POST ' + url + ' antwortete mit HTTP ' + res.getResponseCode());
+    try { data = JSON.parse(res.getContentText()); } catch (e) { data = null; }
+    if (!data || !Array.isArray(data.predictions) || data.predictions.length !== part.length) throw new LlmUnavailable('Embedding-Antwort unerwartet');
+    PERF_.vx.emb_calls += 1;
+    data.predictions.forEach(function (p) { PERF_.vx.emb_texts += 1; out.push(l2_(p.embeddings.values.slice())); });
+  }
+  return out;
+};
+
 /** Vektor als 8-Bit-Werte (Base64). Beim Lesen wird wieder normiert, die Skalierung fällt dabei heraus. */
 function packVector_(vec) {
   var max = 0;
@@ -1624,7 +1832,11 @@ VertexEmbedder.prototype.embed = function (texts, task) {
           failure = failure || 'lieferte eine unerwartete Embedding-Antwort';
           return;
         }
+        PERF_.vx.emb_calls += 1;
         chunk.forEach(function (i, k) {
+          var st = data.predictions[k].embeddings.statistics || {};
+          PERF_.vx.emb_texts += 1;
+          PERF_.vx.emb_tokens += Number(st.token_count) || 0;
           var packed = packVector_(l2_(data.predictions[k].embeddings.values.slice()));
           vectors[i] = unpackVector_(packed); // gleiche Genauigkeit wie aus dem Cache
           shards[ids[i].shard][ids[i].hash] = packed;
@@ -1749,12 +1961,14 @@ MemoryRetriever.prototype.docs_ = function () {
   };
   load('Jira', function () {
     c.jira.dashboardIssues().forEach(function (i) {
+      if (i.restricted) return; // Sicherheitsstufe: nie aufnehmen
       docs.push({ source: 'jira', id: i.key, title: i.summary, body: i.description, url: i.url, status: i.status,
         stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, space: null, updated: i.updated });
     });
   });
   load('Confluence', function () {
     c.confluence.pages().forEach(function (p) {
+      if (p.restricted) return; // Leserechte auf der Seite oder einer Elternseite: nie aufnehmen
       docs.push({ source: 'confluence', id: p.id, title: p.title, body: p.body, url: p.url, status: null, stream: null, epic: null,
         space: p.space, updated: null });
     });
@@ -1764,7 +1978,7 @@ MemoryRetriever.prototype.docs_ = function () {
 
 MemoryRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var cfg = chunkConfig_(this.c.settings), chunks = [], docs = this.docs_();
+  var cfg = chunkConfig_(this.c.settings), chunks = [], docs = this.c.access.filter(this.docs_());
   docs.forEach(function (d) {
     chunkDoc_(d, cfg).forEach(function (ch) {
       var terms = termsOf_(ch.embed_text);
@@ -1798,7 +2012,7 @@ StoreRetriever.prototype.constructor = StoreRetriever;
 
 StoreRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var store = this.c.store, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
+  var store = this.c.store, access = this.c.access, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
   var tTerms = 0, tVec = 0;
   RAG_SOURCES_.forEach(function (src) {
     for (var n = 0; n < STORE_SHARDS_[src]; n++) {
@@ -1806,6 +2020,7 @@ StoreRetriever.prototype.build_ = function () {
       Object.keys(sh.docs).forEach(function (id) {
         var m = meta.docs[src][id];
         if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
+        if (!access.allows(src, id, m.sp)) return; // Zugriffsschutz (Access.gs)
         var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
           epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
         var texts = [], lastHeading = '';
@@ -1874,7 +2089,7 @@ StoreRetriever.prototype.build_ = function () {
  * langsamer, nie falsch.
  */
 
-var IX_FORMAT_ = 1;
+var IX_FORMAT_ = 2;              // 2: Gruppen mit Radius (Schranke für die Suche), Zahl der Karten
 var IX_ACTIVE_ = 'reqalign-ix-active.json';
 var IX_META_DOCS_ = 2000;        // so viele Tickets/Seiten je Verzeichnis-Teil
 var IX_LEX_SHARDS_ = 128;        // Teile des Stichwort-Index
@@ -1882,6 +2097,8 @@ var IX_CONT_SHARDS_ = 128;       // Teile der Originaltexte
 var IX_EXACT_BELOW_ = 3000;      // unter so vielen Vektoren: eine Gruppe, genaue Suche
 var IX_NPROBE_ = 12;             // so viele Gruppen durchsucht eine Anfrage mindestens
 var IX_MIN_SCAN_ = 0.12;         // und mindestens dieser Anteil aller Vektoren
+var IX_MAX_SCAN_ = 0.5;          // Suchbudget: höchstens dieser Anteil aller Vektoren (dann meldet die Suche „Budget erreicht“)
+var IX_BOUND_SLACK_ = 0.002;     // Rundungsreserve der Schranke
 var IX_KMEANS_SAMPLE_ = 3000;    // Stichprobe für die Mittelpunkte (Rechenzeit im Abgleich)
 var IX_KMEANS_ITER_ = 6;
 var IX_RECLUSTER_DAYS_ = 7;      // Mittelpunkte spätestens so oft neu
@@ -1954,6 +2171,30 @@ function ixDot_(a, ao, b, bo, dims) {
   for (var i = 0; i < dims; i++) s += a[ao + i] * b[bo + i];
   return s;
 }
+/**
+ * Reihenfolge der Gruppen für eine Anfrage q (normiert) mit Obergrenze der Ähnlichkeit je Gruppe: Liegt die Anfrage im
+ * Winkel α zum Mittelpunkt und jeder Vektor der Gruppe höchstens im Winkel ρ (Radius), ist kein Vektor der Gruppe
+ * ähnlicher als cos(max(0, α − ρ)) (Dreiecksungleichung auf der Kugel). Liefert {order, bound, first}; first = so viele
+ * Gruppen werden in jedem Fall durchsucht (IX_NPROBE_, IX_MIN_SCAN_), exact: alle.
+ */
+function ixProbePlan_(seg, q, exact) {
+  var m = seg.m;
+  if (!(m.groups > 1)) return { order: [0], bound: [1], first: 1 };
+  var cent = seg.view.centroids(), gs = [], clamp = function (x) { return Math.max(-1, Math.min(1, x)); };
+  for (var g = 0; g < m.groups; g++) {
+    if (!((m.sizes || [])[g] > 0)) continue;
+    var a = ixDot_(cent, g * m.dims, q, 0, m.dims), r = m.rad ? m.rad[g] : -1;
+    var b = Math.cos(Math.max(0, Math.acos(clamp(a)) - Math.acos(clamp(r))));
+    gs.push([b, a, g]);
+  }
+  gs.sort(function (x, y) { return y[0] - x[0] || y[1] - x[1]; });
+  var order = gs.map(function (x) { return x[2]; }), bound = gs.map(function (x) { return x[0]; });
+  if (exact) return { order: order, bound: bound, first: order.length };
+  var first = 0, sum = 0;
+  while (first < order.length && (first < IX_NPROBE_ || sum < m.items * IX_MIN_SCAN_)) { sum += m.sizes[order[first]]; first += 1; }
+  return { order: order, bound: bound, first: Math.max(1, first) };
+}
+
 /** Kleiner Zufallsgenerator mit festem Startwert: derselbe Bestand ergibt dieselben Gruppen (Wiederverwendung der Dateien). */
 function ixRandom_(seed) {
   var x = seed >>> 0 || 1;
@@ -2120,7 +2361,25 @@ function ixAssemble_(docs, opts) {
       add('part-' + g + (pc ? '-' + pc : ''), { ids: ids, v: ixB64Encode_(bytes) });
     }
   });
-  if (n) { var cb = new Int8Array(groups * dims); for (var c = 0; c < groups; c++) ixQuantize_(cent.subarray(c * dims, c * dims + dims), cb, c * dims); add('cent', { v: ixB64Encode_(cb) }); }
+  // Radius je Gruppe: kleinster Kosinus eines Vektors zu seinem Mittelpunkt, gerechnet mit genau den Werten, die die
+  // Suche sieht (8 Bit, wieder normiert). Daraus folgt eine feste Obergrenze der Ähnlichkeit jeder Gruppe zur Anfrage.
+  var rad = parts.map(function () { return 1; }), cards = 0;
+  if (n) {
+    var cb = new Int8Array(groups * dims);
+    for (var c = 0; c < groups; c++) ixQuantize_(cent.subarray(c * dims, c * dims + dims), cb, c * dims);
+    add('cent', { v: ixB64Encode_(cb) });
+    var centF = ixFloat_(cb, dims), one = new Int8Array(dims);
+    parts.forEach(function (list, g) {
+      list.forEach(function (it) {
+        var v;
+        if (opts.raw) v = flat.subarray(it * dims, it * dims + dims);
+        else { ixQuantize_(vecList[it], one, 0); v = ixFloat_(one, dims); }
+        var cs = groups > 1 ? ixDot_(centF, g * dims, v, 0, dims) : -1;
+        if (cs < rad[g]) rad[g] = cs;
+      });
+    });
+    items.forEach(function (id) { if (id % 1024 === IX_CARD_NO_) cards += 1; });
+  }
   lex.forEach(function (sh, k) { add('lex-' + k, sh); });
   // Originaltexte
   var cont = [];
@@ -2139,7 +2398,7 @@ function ixAssemble_(docs, opts) {
   }
   var manifest = { format: IX_FORMAT_, ver: opts.ver || '', emb: opts.emb || '', dims: dims, lex_shards: lexN, cont_shards: contN, groups: groups, items: n, docs: docs.length,
     meta_parts: metaParts, avgdl: docs.length ? totalLen / docs.length : 1, clustered: clustered, cent_n: reuse ? prev.cent_n : n,
-    sizes: parts.map(function (l) { return l.length; }), pieces: pieces, store_fp: opts.storeFp || '', built: opts.now || new Date().toISOString() };
+    sizes: parts.map(function (l) { return l.length; }), pieces: pieces, rad: rad.map(function (r) { return Math.round(r * 1e4) / 1e4 - 1e-4; }), cards: cards, store_fp: opts.storeFp || '', built: opts.now || new Date().toISOString() };
   return { files: files, manifest: manifest };
 }
 
@@ -2535,7 +2794,10 @@ function indexZurueck() {
   try {
     var ptr = c.store.read_(IX_ACTIVE_);
     if (!ptr || !ptr.prev) { Logger.log('Es gibt keine vorige Fassung.'); return { switched: false }; }
-    ixSwitch_(c.store, { main: ptr.prev.main, delta: ptr.prev.delta, gone: ptr.prev.gone || [] }, ptr);
+    // Was in der aktuellen Fassung entfernt ist, bleibt auch in der vorigen verdeckt (Löschungen nicht rückgängig machen).
+    // Eingeschränktes hält zusätzlich die Sperrliste (Access.gs) fern, unabhängig von der Fassung.
+    var gone = distinct_((ptr.prev.gone || []).concat(ptr.gone || []));
+    ixSwitch_(c.store, { main: ptr.prev.main, delta: ptr.prev.delta, gone: gone }, ptr);
     Logger.log('Zurückgeschaltet auf die Fassung vom ' + (ptr.prev.at || 'unbekannt') + '.');
     return { switched: true, at: ptr.prev.at };
   } finally {
@@ -2581,6 +2843,46 @@ function ragFuse_(lexRank, vecRank, wl, wv, cardRank, wc) {
   return f(lexRank, wl) + f(vecRank, wv) + f(cardRank || 0, wc || 0);
 }
 
+/**
+ * Schwächster Wert, der unter den besten RAG_POOL_ eines Vektor-Wegs (Abschnitte, Karten) noch zählt. Solange ein
+ * Weg weniger Kandidaten hat, -Infinity (weitersuchen). Karten zählen nur, wenn der Index welche hat.
+ */
+function ixPoolFloor_(list, seg) {
+  var floor = Infinity, withCards = (seg.m.cards || 0) > 0;
+  [['vec', true], ['card', withCards]].forEach(function (r) {
+    if (!r[1]) return;
+    var vals = [];
+    for (var i = 0; i < list.length; i++) if (list[i][r[0]] !== null) vals.push(list[i][r[0]]);
+    if (vals.length < RAG_POOL_) { floor = -Infinity; return; }
+    vals.sort(function (a, b) { return b - a; });
+    floor = Math.min(floor, vals[RAG_POOL_ - 1]);
+  });
+  return floor === Infinity ? -Infinity : floor;
+}
+
+/** Gültiger Bestand für BM25: Zahl, mittlere Länge (Haupt-Index ohne verdeckte Einträge, plus Delta). */
+function ixLiveStats_(segs) {
+  var N = 0, len = 0;
+  segs.forEach(function (seg) {
+    var meta = seg.view.meta();
+    for (var i = 0; i < meta.key.length; i++) {
+      if (seg.mask[meta.key[i]]) continue;
+      N += 1; len += meta.len[i];
+    }
+  });
+  return { N: N, avgdl: N ? len / N : 1 };
+}
+
+/** Embedder für die Anfrage, passend zur Embedding-Version des Index (auch während einer Umstellung). null: keiner. */
+function ixQueryEmbedder_(c, emb) {
+  if (c.embedder.version() === emb) return c.embedder;
+  if (/^hashing@/.test(emb)) { var h = new HashingEmbedder(); return h.version() === emb ? h : null; }
+  var m = /^(.+)@(\d+)\/qd1$/.exec(String(emb)), s = c.settings;
+  if (!m || !s.vertexProjectId) return null;
+  if (!c.queryEmbedders) c.queryEmbedders = {};
+  return c.queryEmbedders[emb] || (c.queryEmbedders[emb] = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, m[1], Number(m[2])));
+}
+
 function IndexRetriever(c) { this.c = c; this.segs = null; }
 
 /** Haupt-Index und Delta (Drive) oder ein Index im Speicher (Testdaten, Live ohne Drive-Speicher). */
@@ -2624,11 +2926,13 @@ IndexRetriever.prototype.search = function (text, opts) {
   var qTerms = distinct_(tokens(text)).slice(0, 64);
   var main = segs[0].m, notes = [];
   // Vektor der Anfrage, nur wenn er zum Index passt
-  var q = null, tq = Date.now();
-  if (main.dims && main.emb && main.emb === c.embedder.version()) {
+  // Die Anfrage wird mit genau dem Modell eingebettet, mit dem der aktive Index gebaut ist. Während einer Umstellung
+  // (neues Modell in den Einstellungen, Index wartet noch) ist das das alte Modell, danach das neue.
+  var q = null, tq = Date.now(), qe = main.dims && main.emb ? ixQueryEmbedder_(c, main.emb) : null;
+  if (qe) {
     try {
-      var raw = c.embedder.embed([String(text)], EMB_TASK_QUERY_)[0];
-      if (c.embedder.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
+      var raw = qe.embed([String(text)], EMB_TASK_QUERY_)[0];
+      if (qe.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable)) throw exc;
     }
@@ -2642,21 +2946,28 @@ IndexRetriever.prototype.search = function (text, opts) {
     if (!d) { d = cand[key] = { key: key, seg: seg, i: i, lex: null, cov: 0, vec: null, vecNo: null, card: null, meta: false }; list.push(d); }
     return d;
   };
+  // Zugriffsschutz (Access.gs) vor allem anderen: gilt für jede Fassung, auch nach indexZurueck und aus dem Cache
+  var access = c.access, ok = {};
   var allowed = function (seg, i) {
     var meta = seg.view.meta(), key = meta.key[i];
-    return sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
+    if (!(key in ok)) ok[key] = access.allows(meta.src[i], meta.id[i], meta.sp[i]);
+    return ok[key] && sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
   };
   // Stichwörter: BM25 je Ticket/Seite
-  var tl = Date.now(), N = 0;
-  segs.forEach(function (seg) { N += seg.m.docs; });
+  // Statistik (Zahl der Tickets/Seiten, Dokumentfrequenz, mittlere Länge) über den gültigen Bestand: Haupt-Index ohne
+  // verdeckte Einträge plus Delta. So bewertet BM25 dasselbe Ticket gleich, ob es im Haupt-Index oder im Delta steht.
+  var tl = Date.now(), stats = ixLiveStats_(segs), N = stats.N, avgdl = stats.avgdl;
   var post = segs.map(function (seg) { return seg.view.lex(qTerms); }), df = {};
   qTerms.forEach(function (t) {
     df[t] = 0;
-    post.forEach(function (p) { if (p[t]) df[t] += p[t].split(' ').length; });
+    post.forEach(function (p, si) {
+      if (!p[t]) return;
+      p[t].split(' ').forEach(function (x) { if (!segs[si].mask[segs[si].view.meta().key[Number(x.slice(0, x.indexOf(':')))]]) df[t] += 1; });
+    });
   });
   var useTerms = qTerms.filter(function (t) { return df[t] > 0 && df[t] <= Math.max(3, N * RAG_TERM_SHARE_MAX_); });
   segs.forEach(function (seg, si) {
-    var meta = seg.view.meta(), avgdl = main.avgdl || 1, hits = {};
+    var meta = seg.view.meta(), hits = {};
     useTerms.forEach(function (t) {
       if (!post[si][t]) return;
       var idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
@@ -2676,22 +2987,13 @@ IndexRetriever.prototype.search = function (text, opts) {
   });
   var tLex = Date.now() - tl;
   // Bedeutung: Abschnitte und Karten in den Gruppen nahe der Anfrage
-  var td = Date.now(), scanned = 0;
+  var td = Date.now(), scanned = 0, ivf = { groups: 0, probed: 0, pruned: 0, budget: false, exact: !!opts.exact };
   if (q) {
     segs.forEach(function (seg) {
       var m = seg.m;
       if (!m.items) return;
-      var order = [0];
-      if (m.groups > 1) {
-        var cent = seg.view.centroids(), gs = [];
-        for (var g = 0; g < m.groups; g++) gs.push([ixDot_(cent, g * m.dims, q, 0, m.dims), g]);
-        gs.sort(function (a, b) { return b[0] - a[0]; });
-        order = gs.map(function (x) { return x[1]; });
-      }
-      var at = 0, seen = 0, docsHit = {}, nDocs = 0;
-      var scan = function (count) {
-        var take = order.slice(at, at + count);
-        at += take.length;
+      var at = 0, seen = 0;
+      var scan = function (take) {
         seg.view.partitions(take).forEach(function (p) {
           for (var k = 0; k < p.ids.length; k++) {
             var id = p.ids[k], i = Math.floor(id / 1024), no = id % 1024;
@@ -2699,16 +3001,25 @@ IndexRetriever.prototype.search = function (text, opts) {
             var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = get(seg, i);
             if (no === IX_CARD_NO_) { if (d.card === null || sim > d.card) d.card = sim; }
             else if (d.vec === null || sim > d.vec || (sim === d.vec && no < d.vecNo)) { d.vec = sim; d.vecNo = no; }
-            if (!docsHit[i]) { docsHit[i] = true; nDocs += 1; }
           }
           seen += p.ids.length;
         });
       };
-      // mindestens IX_NPROBE_ Gruppen und IX_MIN_SCAN_ aller Vektoren; reicht es nicht für genug Kandidaten, weitere Gruppen
-      var first = 0, sum = 0;
-      while (first < order.length && (first < IX_NPROBE_ || sum < m.items * IX_MIN_SCAN_)) { sum += (m.sizes || [])[order[first]] || 0; first += 1; }
-      scan(Math.max(1, first));
-      while (at < order.length && nDocs < RAG_POOL_ * 2) scan(4);
+      var plan = ixProbePlan_(seg, q, opts.exact);
+      ivf.groups += plan.order.length;
+      // Erst die sicheren Gruppen, dann so lange weiter, wie eine Gruppe nach ihrer Schranke noch etwas unter die
+      // besten RAG_POOL_ bringen könnte (Schwelle = schwächster Platz je Weg), bis zum Suchbudget.
+      scan(plan.order.slice(0, plan.first));
+      at = plan.first;
+      while (at < plan.order.length) {
+        var theta = ixPoolFloor_(list, seg);
+        if (!opts.exact && plan.bound[at] < theta - IX_BOUND_SLACK_) { ivf.pruned += plan.order.length - at; break; }
+        if (!opts.exact && seen >= m.items * IX_MAX_SCAN_) { ivf.budget = true; ivf.pruned += plan.order.length - at; break; }
+        var step = plan.order.slice(at, at + 4);
+        at += step.length;
+        scan(step);
+      }
+      ivf.probed += at;
       scanned += seen;
     });
   }
@@ -2736,13 +3047,21 @@ IndexRetriever.prototype.search = function (text, opts) {
   });
   var chosen = {}, pick = [];
   var take = function (d) { if (!chosen[d.key]) { chosen[d.key] = true; pick.push(d); } };
-  list.filter(function (d) { return d.meta; }).forEach(take);
-  var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
-  ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
-  ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
-  ranks.lex.slice(0, lexProtect).forEach(take);
+  if (opts.legacy) {
+    // Vergleichsbasis (Messung): Zusammenführung wie vor dem Index, nur Stichwörter und Abschnitte nach RRF, ohne
+    // Karten, ohne Schlüssel-Weg und ohne geschützte Plätze
+    list.forEach(function (d) { d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_); d.meta = false; });
+  } else {
+    list.filter(function (d) { return d.meta; }).forEach(take);
+    var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
+    ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
+    ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
+    ranks.lex.slice(0, lexProtect).forEach(take);
+  }
+  // Auffüllen bis RAG_RERANK_. Treffer über Ticket-Schlüssel und die geschützten Plätze zählen immer, auch wenn es
+  // zusammen mehr als RAG_RERANK_ werden (höchstens Schlüssel + 30 + 20 + 20).
   sortBy(list.filter(function (d) { return d.rrf > 0; }), function (d) { return [-d.rrf, d.key]; }).forEach(function (d) { if (pick.length < RAG_RERANK_) take(d); });
-  pick = sortBy(pick, function (d) { return [-d.rrf, d.key]; });
+  pick = sortBy(pick, function (d) { return [d.meta ? 0 : 1, -d.rrf, d.key]; });
   var tFuse = Date.now() - tf0;
   // Abschnitte der Kandidaten laden: der beste nach Bedeutung und der beste nach Stichwörtern
   var tc = Date.now(), qSet = {}, rows = [];
@@ -2765,7 +3084,7 @@ IndexRetriever.prototype.search = function (text, opts) {
     var second = lexBest && lead && lexBest[0] !== lead[0] ? lexBest : null;
     var base = { source: meta.src[i], doc_id: meta.id[i], title: meta.title[i], url: meta.url[i], status: meta.st[i], res: meta.res[i],
       stream: meta.sr[i], epic: meta.ep[i], space: meta.sp[i], updated: meta.up[i] ? new Date(meta.up[i]) : null, card: meta.card[i] || '',
-      card_sim: d.card, rrf: d.rrf, lex: d.lex, cov: d.cov };
+      card_sim: d.card, rrf: d.rrf, lex: d.lex, cov: d.cov, by_key: !!d.meta };
     [lead, second].forEach(function (ch, n) {
       if (!ch && n > 0) return;
       var row = {};
@@ -2792,21 +3111,23 @@ IndexRetriever.prototype.search = function (text, opts) {
   }
   var load = 0, files = 0, hitsC = 0, parse = 0;
   segs.forEach(function (seg) { load += seg.view.timing.load; files += seg.view.timing.files; hitsC += seg.view.timing.cache_hits; parse += seg.view.timing.parse; });
-  var timing = { docs: N, vectors_scanned: scanned, index: this.loadMs || 0, build: (tSeg - t0) + load, embed: tEmbed, lexical: tLex, dense: tDense,
+  var timing = { docs: N, vectors_scanned: scanned, ivf: ivf, index: this.loadMs || 0, build: (tSeg - t0) + load, embed: tEmbed, lexical: tLex, dense: tDense,
     fuse: tFuse, content: tContent, files: files, cache_hits: hitsC, parse: parse };
   timing.score = Math.max(0, Date.now() - t0 - timing.build - tEmbed);
   if (notes.length) notes.forEach(function (x) { if (c.notices.indexOf(x) < 0) c.notices.push(x); });
   return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: c.embedder.name, timing: timing, trace: trace,
-    candidates: pick.map(function (d) { return d.key; }) };
+    candidates: pick.map(function (d) { return d.key; }),
+    dense: opts.trace ? ranks.vec.slice(0, RAG_POOL_).map(function (d) { return d.key; }) : null };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung), aus den Abschnitten im Index. */
 IndexRetriever.prototype.issueTexts = function (keys) {
-  var segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
+  var self = this, segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
   want.forEach(function (key) {
     for (var s = segs.length - 1; s >= 0; s--) {
       var meta = segs[s].view.meta(), i = meta.pos[key];
       if (i === undefined || segs[s].mask[key]) continue;
+      if (!self.c.access.allows(meta.src[i], meta.id[i], meta.sp[i])) break;
       var chunks = segs[s].view.content([key])[key] || [], last = '';
       var body = chunks.map(function (ch) {
         var t = ch[3] && ch[3].length ? storeMarkHeadings_(ch[2], ch[3], 'jira') : (ch[1] && ch[1] !== last ? 'h3. ' + ch[1] + '\n' : '') + ch[2];
@@ -2885,39 +3206,69 @@ function rerank_(c, query, rows) {
 }
 
 /**
- * Gemini bewertet alle Kandidaten in Paketen (gleichzeitig). Jede Zeile trägt eine Nummer; Antworten mit unbekannten
- * Nummern oder ungültigen Werten zählen nicht. Fehlen Bewertungen, wird für diese einmal nachgefragt.
- * Liefert {scores: {doc: 0..1}, note}.
+ * Gemini bewertet alle Kandidaten in Paketen (gleichzeitig). Damit Werte aus verschiedenen Paketen vergleichbar sind,
+ * stehen in jedem Paket dieselben Anker (die zwei besten Kandidaten der Suche). Jedes Paket wird so verschoben, dass
+ * seine Anker im Mittel denselben Wert bekommen wie über alle Pakete (Kalibrierung über gemeinsame Bezugspunkte).
+ * Jede Zeile trägt eine Nummer; Antworten mit unbekannten Nummern oder ungültigen Werten zählen nicht. Fehlen
+ * Bewertungen, wird für diese einmal nachgefragt. Liefert {scores: {doc: 0..1}, note, batches, shift}.
  */
+var RERANK_ANCHORS_ = 2;
 function geminiRerank_(c, query, leads) {
-  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '';
+  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '', info = { batches: 0, shift: 0 };
+  var docOf = function (r) { return r.source + ':' + r.doc_id; };
   var line = function (r, n) {
     return '[' + n + '] ' + r.title + (r.card ? ' | Karte: ' + r.card : '') + ' | ' + (r.heading ? r.heading + ': ' : '') +
       String(r.text || '').replace(/\s+/g, ' ').slice(0, RERANK_CHARS_);
   };
+  var all = leads.map(function (r, n) { return [n + 1, r]; });
+  var anchors = all.length > RERANK_BATCH_ ? all.slice(0, RERANK_ANCHORS_) : [];
   var ask = function (list) { // list: [[nummer, row]]
-    var batches = [];
-    for (var i = 0; i < list.length; i += RERANK_BATCH_) batches.push(list.slice(i, i + RERANK_BATCH_));
+    var batches = [], per = RERANK_BATCH_ - anchors.length, rest = list.filter(function (x) { return anchors.indexOf(x) < 0; });
+    for (var i = 0; i < rest.length; i += per) batches.push(anchors.concat(rest.slice(i, i + per)));
+    if (!batches.length && anchors.length) batches.push(anchors);
+    info.batches += batches.length;
     var prompts = batches.map(function (b) {
       return fill_(RERANK_PROMPT_, { question: redact(query).slice(0, 2000), nonce: redact(nonce), text: redact(b.map(function (x) { return line(x[1], x[0]); }).join('\n')) });
     });
-    var answers = c.llm.generateAll(prompts, true, { fast: true }), open = [];
+    var answers = c.llm.generateAll(prompts, true, { fast: true }), open = [], raw = [];
     answers.forEach(function (text, k) {
-      var data = null;
+      var data = null, got = {};
       if (!(text instanceof Error)) { try { data = JSON.parse(text); } catch (e) { data = null; } }
       if (text instanceof Error) note = 'Gemini als Reranker nicht nutzbar (' + text.message + ').';
       else if (!data || !data.scores || typeof data.scores !== 'object') note = 'Gemini als Reranker nicht nutzbar (Antwort ohne Bewertungen).';
       batches[k].forEach(function (x) {
         var v = data && data.scores ? Number(data.scores[String(x[0])]) : NaN;
-        if (v >= 0 && v <= 100) scores[x[1].source + ':' + x[1].doc_id] = v / 100; else open.push(x);
+        if (v >= 0 && v <= 100) got[x[0]] = v; else if (anchors.indexOf(x) < 0) open.push(x);
       });
+      raw.push(got);
+    });
+    // Kalibrieren: mittlerer Ankerwert je Paket gegen den Mittelwert über alle Pakete
+    var anchorMean = function (got) {
+      var v = anchors.map(function (a) { return got[a[0]]; }).filter(function (x) { return x !== undefined; });
+      return v.length === anchors.length && v.length ? v.reduce(function (a, b) { return a + b; }, 0) / v.length : null;
+    };
+    var means = raw.map(anchorMean), ok = means.filter(function (m) { return m !== null; });
+    var global = ok.length ? ok.reduce(function (a, b) { return a + b; }, 0) / ok.length : null;
+    raw.forEach(function (got, k) {
+      var shift = global !== null && means[k] !== null ? global - means[k] : 0;
+      info.shift = Math.max(info.shift, Math.abs(shift));
+      batches[k].forEach(function (x) {
+        if (got[x[0]] === undefined) return;
+        var v = anchors.indexOf(x) >= 0 ? (global !== null ? global + (got[x[0]] - means[k]) : got[x[0]]) : got[x[0]] + shift;
+        var key = docOf(x[1]), val = Math.max(0, Math.min(100, v)) / 100;
+        if (anchors.indexOf(x) >= 0 && scores[key] !== undefined) val = (scores[key] + val) / 2;
+        scores[key] = val;
+      });
+      if (means[k] === null && anchors.length && Object.keys(got).length) { // Paket ohne Anker: nicht vergleichbar, nicht zählen
+        batches[k].forEach(function (x) { if (anchors.indexOf(x) < 0) { delete scores[docOf(x[1])]; open.push(x); } });
+      }
     });
     return open;
   };
-  var open = ask(leads.map(function (r, n) { return [n + 1, r]; }));
-  if (open.length && open.length < leads.length) open = ask(open);
+  var open = ask(all);
+  if (open.length && Object.keys(scores).length) open = ask(open); // nur nachfragen, wenn das Modell grundsätzlich antwortet
   if (open.length && Object.keys(scores).length) note = (note ? note + ' ' : '') + open.length + ' Kandidaten ohne Bewertung des Rerankers.';
-  return { scores: scores, note: note };
+  return { scores: scores, note: note, batches: info.batches, shift: Math.round(info.shift) };
 }
 
 /**
@@ -2934,6 +3285,8 @@ VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
+  PERF_.vx.rank_calls += 1;
+  PERF_.vx.rank_records += records.length;
   var scores = {};
   data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
   return scores;
@@ -2987,12 +3340,13 @@ function groupHits_(rows, th, found, reranked) {
     if (!byDoc[id]) {
       byDoc[id] = { id: r.doc_id, source: r.source, title: r.title, url: r.url, status: r.status || null, stream: r.stream || null,
         epic: r.epic || null, space: r.space || null, updated: r.updated || null, pos: pos, sim: null, cov: 0, rerank: null, rrf: 0,
-        by_keyword: false, by_meaning: false, passages: [] };
+        by_keyword: false, by_meaning: false, by_key: false, passages: [] };
       order.push(id);
     }
     var d = byDoc[id];
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
+    if (r.by_key) d.by_key = true;
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
     d.rrf = Math.max(d.rrf, r.rrf);
@@ -3003,6 +3357,7 @@ function groupHits_(rows, th, found, reranked) {
   order.forEach(function (id) {
     var d = byDoc[id];
     d.level = ragLevel_(d.sim, d.cov, d.rerank, th, found.vector, found.terms);
+    if (!d.level && d.by_key) d.level = 'related'; // ausdrücklich genannt: immer zeigen
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);
@@ -3015,7 +3370,8 @@ function groupHits_(rows, th, found, reranked) {
     hits.push(d);
   });
   var weight = { duplicate: 0, similar: 1, related: 2 };
-  return sortBy(hits.map(function (h, n) { h.n = n; return h; }), function (h) { return [reranked ? 0 : weight[h.level], h.n]; })
+  // Ausdrücklich genannte Tickets (Schlüssel in der Anfrage) stehen vorn und fallen nie aus den ersten RAG_DOCS_
+  return sortBy(hits.map(function (h, n) { h.n = n; return h; }), function (h) { return [h.by_key ? 0 : 1, reranked ? 0 : weight[h.level], h.n]; })
     .slice(0, RAG_DOCS_).map(function (h) { delete h.n; return h; });
 }
 
@@ -3090,6 +3446,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var sources = (opts.sources || []).filter(function (x) { return RAG_SOURCES_.indexOf(x) >= 0; });
   if (!sources.length) sources = RAG_SOURCES_;
   var found = c.retriever.search(text, { sources: sources });
+  found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
   var tRank = Date.now();
   var rr = rerank_(c, text, found.rows);
   var timing = found.timing || {};
@@ -4352,7 +4709,7 @@ function storeUpsert_(store, source, docs, s, embedder, report) {
     known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, rs: d.res || null, sr: d.stream || null, ep: d.epic || null,
       sp: d.space || null, up: d.updated ? new Date(d.updated).toISOString() : null, h: fresh ? h : null, m: fresh ? marker : null };
     // Zusatzangaben nur, wenn vorhanden (Verzeichnis klein halten): Duplikat-/andere Links, Seitenpfad, Labels, genannte Tickets
-    [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys]].forEach(function (x) {
+    [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys], ['an', d.anc]].forEach(function (x) {
       if (x[1] && x[1].length) known[d.k][x[0]] = x[1];
     });
     if (!fresh) { todo.push({ k: d.k, title: d.title || '', body: d.body || '', h: h }); seen[d.k] = true; }
@@ -4412,6 +4769,28 @@ function storeChunks_(store, source, list, s, embedder, report) {
   return done;
 }
 
+/**
+ * Eingeschränkte Inhalte: aus dem Speicher (samt Karte) und auf die Sperrliste (Access.gs), damit auch ältere
+ * Indexfassungen und der Cache sie nicht mehr zeigen. Wieder offene Inhalte (open) werden ausgetragen; von Hand
+ * Gesperrtes bleibt. Läuft unter der Sperre des Abgleichs.
+ */
+function storeRestrict_(c, store, source, hidden, open) {
+  var blocked = (c.settings.blocked || { keys: {} }).keys, pre = source + ':';
+  var add = hidden.map(function (k) { return pre + k; }), back = open.map(function (k) { return pre + k; }).filter(function (k) { return blocked[k] === 's'; });
+  if (add.length || back.length) {
+    accessUpdateBlock_(add, back, 's');
+    add.forEach(function (k) { blocked[k] = blocked[k] === 'm' ? 'm' : 's'; });
+    back.forEach(function (k) { delete blocked[k]; });
+  }
+  var drop = hidden.filter(function (k) { return store.meta().docs[source][k]; });
+  if (drop.length) store.drop(source, drop);
+  if (source === 'jira' && hidden.length) {
+    var cards = cardsRead_(store), n = 0;
+    hidden.forEach(function (k) { if (cards.cards[k]) { delete cards.cards[k]; n += 1; } });
+    if (n) store.write_(CARDS_FILE_, cards);
+  }
+}
+
 /** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
 function storePrune_(store, source, keys) {
   var keep = {};
@@ -4432,7 +4811,7 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
   // nachträglich eingeschränkt, fliegt es sofort raus, nicht erst beim Vollabgleich.
   var rows = all.filter(function (i) { return !i.restricted; });
   var hidden = all.filter(function (i) { return i.restricted; }).map(function (i) { return i.key; });
-  if (hidden.length) store.drop('jira', hidden.filter(function (k) { return store.meta().docs.jira[k]; }));
+  storeRestrict_(c, store, 'jira', hidden, rows.map(function (i) { return i.key; }));
   storeUpsert_(store, 'jira', rows.map(function (i) {
     return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status, res: i.resolution,
       stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
@@ -4452,14 +4831,31 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   full = full || !prev.mark;
   var via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
   if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
+  // Seiten mit Leserechten (auf der Seite oder geerbt von einer Elternseite) kommen nicht in den Speicher. Geerbt:
+  // eine Elternseite ist in diesem Lauf eingeschränkt oder steht schon auf der Sperrliste. Gespeicherte Unterseiten
+  // einer neu eingeschränkten Seite fliegen mit raus, auch wenn sie selbst unverändert sind.
+  var blockedNow = {};
+  Object.keys(c.settings.blocked ? c.settings.blocked.keys : {}).forEach(function (k) { if (/^confluence:/.test(k)) blockedNow[k.slice(11)] = true; });
+  pages.forEach(function (p) { if (p.restricted) blockedNow[p.id] = true; });
+  var inherits = function (anc) { return (anc || []).some(function (a) { return blockedNow[a]; }); };
+  var known = store.meta().docs.confluence, hiddenP = [], open = [];
+  pages.forEach(function (p) { if (p.restricted || inherits(p.anc)) hiddenP.push(p.id); else open.push(p.id); });
+  Object.keys(known).forEach(function (id) { if (hiddenP.indexOf(id) < 0 && inherits(known[id].an)) hiddenP.push(id); });
+  var unknown = pages.filter(function (p) { return p.rights === false; }).length;
+  if (pages.length && unknown === pages.length) {
+    throw new SourceUnavailable('Confluence liefert keine Leserechte der Seiten; Abgleich angehalten, damit nichts Eingeschränktes aufgenommen wird');
+  }
+  storeRestrict_(c, store, 'confluence', hiddenP, open);
+  pages = pages.filter(function (p) { return hiddenP.indexOf(p.id) < 0; });
   storeUpsert_(store, 'confluence', pages.map(function (p) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
-      path: p.path, labels: p.labels, jira_keys: p.jira_keys };
+      path: p.path, labels: p.labels, jira_keys: p.jira_keys, anc: p.anc };
   }), s, storeSyncEmbedder_(c), report);
   var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
   report.confluence = pages.length;
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
-    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : ''),
+    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : '') +
+      (hiddenP.length ? ', ' + hiddenP.length + ' mit Leserechten ausgelassen' : '') + (unknown ? ', ' + unknown + ' ohne lesbare Leserechte (gesperrt)' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
 }
 
@@ -4712,8 +5108,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
-var EVAL_NAMES_ = { wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
+var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -5061,6 +5457,9 @@ function evalRun_(c, opts) {
   var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
+  // Modus (Messung, Measure.gs): neu = Suche wie in der App; baseline = Zusammenführung wie früher; exakt = genaue Suche
+  // statt Gruppen (plus Vergleich mit den Gruppen: ANN-Recall). Alle Modi auf denselben Fällen (Fingerabdruck).
+  var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
@@ -5068,8 +5467,21 @@ function evalRun_(c, opts) {
     var cs = cases[i], t0 = Date.now();
     var found, rr;
     try {
-      found = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id] });
-      rr = rerank_(c, cs.text, found.rows);
+      var so = { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' };
+      found = c.retriever.search(cs.text, so);
+      if (loadMs === null) loadMs = (found.timing || {}).build || 0;
+      if (mode === 'exakt') {
+        var approx = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: so.exclude, trace: true });
+        if (found.dense && found.dense.length) {
+          var inApprox = {};
+          (approx.dense || []).forEach(function (k) { inApprox[k] = true; });
+          add({ ann_recall: found.dense.filter(function (k) { return inApprox[k]; }).length / found.dense.length });
+        }
+      }
+      var t = found.timing || {};
+      scanned.push(t.vectors_scanned || 0);
+      if (t.ivf && t.ivf.budget) budgetHits += 1;
+      rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
     } catch (exc) {
       // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
       if (!(exc instanceof LlmUnavailable)) throw exc;
@@ -5120,7 +5532,10 @@ function evalRun_(c, opts) {
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
-  var run = { at: new Date().toISOString(), cases: done, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
+  var vx = {};
+  Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0); });
+  var run = { at: new Date().toISOString(), cases: done, mode: mode, vertex: vx, drive_files: PERF_.driveFiles - files0, index_load_ms: loadMs,
+    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (opts.save !== false) {
@@ -5181,6 +5596,131 @@ function evalText_(run, hist) {
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));
   if (run.misses.length) lines.push('Nicht gefunden (Duplikat fehlte unter den ersten 10): ' + run.misses.join(', '));
   return lines.join('\n');
+}
+
+// ======================================================= Measure.gs
+
+/**
+ * Messungen auf dem echten Bestand (QAS), im Editor auszuführen. Alle auf denselben Prüffällen (Fingerabdruck), damit
+ * die Zahlen vergleichbar sind. Jeder Lauf bleibt unter der 6-Minuten-Grenze (Bewertung bricht nach EVAL_SECONDS_ ab).
+ *
+ *   messenNeu            Suche wie in der App: Gruppen (IVF) mit Schranke, geschützte Plätze, Karten, Reranker
+ *   messenBaseline       Vergleichsbasis: Zusammenführung wie vor dem Index (nur RRF über Stichwörter und Abschnitte,
+ *                        ohne Karten, ohne geschützte Plätze), gleicher Reranker
+ *   messenExakt          genaue Suche über alle Vektoren statt Gruppen, ohne Reranker; daneben die Gruppen-Suche:
+ *                        ANN-Recall (wie viele der besten 60 nach Bedeutung die Gruppen auch finden)
+ *   messungVergleichen   Tabelle der letzten Läufe je Modus auf denselben Fällen
+ *   indexLadezeitMessen  Laden des Index kalt (Cache geleert) und warm, Dateien aus Drive
+ *   quantisierungPruefen 8-Bit-Verlust: Rangfolge mit gespeicherten 8-Bit-Vektoren gegen frisch geholte volle Genauigkeit
+ *
+ * Zahlen kommen nur aus diesen Läufen. Was nicht gelaufen ist, steht als „nicht gemessen“ da.
+ */
+
+var MEASURE_QUANT_CASES_ = 8;     // Anfragen für den 8-Bit-Vergleich
+var MEASURE_QUANT_DOCS_ = 40;     // Abschnitte je Anfrage, die in voller Genauigkeit neu eingebettet werden
+
+function messenNeu() { return measureRun_('neu', {}); }
+function messenBaseline() { return measureRun_('baseline', {}); }
+function messenExakt() { return measureRun_('exakt', { rerank: false }); }
+
+function measureRun_(mode, extra) {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Messen braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  perfReset_();
+  var opts = { mode: mode, label: 'Messung ' + mode };
+  Object.keys(extra || {}).forEach(function (k) { opts[k] = extra[k]; });
+  var run = evalRun_(c, opts);
+  Logger.log(evalText_(run, evalHistory_(c.store)) + '\n' + measureCosts_(run));
+  return run;
+}
+
+function measureCosts_(run) {
+  var v = run.vertex || {}, n = Math.max(1, run.cases);
+  return 'Modus ' + run.mode + ': Index laden ' + run.index_load_ms + ' ms (erste Anfrage), Drive-Dateien ' + run.drive_files +
+    ', Vektoren je Anfrage ' + run.vectors_scanned_avg + (run.budget_hits ? ', Suchbudget erreicht in ' + run.budget_hits + ' Fällen' : '') +
+    '. Vertex: ' + v.emb_calls + ' Embedding-Aufrufe (' + v.emb_tokens + ' Token), ' + v.llm_calls + ' Gemini-Aufrufe (' + v.llm_in + ' Token rein, ' +
+    v.llm_out + ' raus, ' + v.llm_think + ' Nachdenken), ' + v.rank_calls + ' Ranking-Aufrufe; je Fall ' + Math.round((v.llm_in + v.llm_out + v.llm_think) / n) + ' Gemini-Token.';
+}
+
+/** Letzte Läufe je Modus mit demselben Fingerabdruck wie der jüngste Lauf, als Tabelle ins Protokoll. */
+function messungVergleichen() {
+  var c = buildContainer(), hist = evalHistory_(c.store).runs.filter(function (r) { return r.mode; });
+  if (!hist.length) { Logger.log('Noch keine Messung. Erst messenBaseline, messenNeu und messenExakt ausführen.'); return null; }
+  var fp = hist[hist.length - 1].case_fp, by = {};
+  hist.forEach(function (r) { if (r.case_fp === fp) by[r.mode] = r; });
+  var modes = ['baseline', 'neu', 'exakt'], lines = ['Vergleich auf denselben Fällen [' + fp + ']', ['Kennzahl'].concat(modes).join(' | ')];
+  var cell = function (r, k) { var v = r ? r.metrics[k] : null; return v === null || v === undefined ? 'nicht gemessen' : String(v); };
+  EVAL_KEYS_.concat(['ms_p50', 'ms_p95']).forEach(function (k) {
+    lines.push((EVAL_NAMES_[k] || k) + ' | ' + modes.map(function (m) { return cell(by[m], k); }).join(' | '));
+  });
+  [['index_load_ms', 'Index laden (ms)'], ['drive_files', 'Drive-Dateien'], ['vectors_scanned_avg', 'Vektoren je Anfrage']].forEach(function (x) {
+    lines.push(x[1] + ' | ' + modes.map(function (m) { return by[m] ? String(by[m][x[0]]) : 'nicht gemessen'; }).join(' | '));
+  });
+  lines.push('Gemini-Token je Fall | ' + modes.map(function (m) {
+    var r = by[m]; if (!r || !r.vertex) return 'nicht gemessen';
+    return String(Math.round((r.vertex.llm_in + r.vertex.llm_out + r.vertex.llm_think) / Math.max(1, r.cases)));
+  }).join(' | '));
+  var nb = by.neu, bb = by.baseline;
+  if (nb && bb && nb.metrics.wish_cand !== null && bb.metrics.wish_cand !== null) {
+    lines.push('Kandidaten-Recall Wünsche: ' + (nb.metrics.wish_cand >= bb.metrics.wish_cand + 0.1 ? 'deutlich besser' : nb.metrics.wish_cand > bb.metrics.wish_cand ? 'etwas besser' : 'nicht besser') +
+      ' als die Baseline (' + bb.metrics.wish_cand + ' → ' + nb.metrics.wish_cand + ').');
+  }
+  Logger.log(lines.join('\n'));
+  return { fp: fp, runs: by };
+}
+
+/** Lädt den aktiven Index einmal kalt (seine Teile aus dem Cache entfernt) und einmal warm. */
+function indexLadezeitMessen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var act = ixActive_(c.store);
+  if (!act) throw new ConfigError('Noch kein Index. Erst indexAktualisieren.');
+  var keys = [];
+  Object.keys(act.main.files || {}).forEach(function (n) { var f = act.main.files[n]; for (var p = 0; p < (f.pieces || 1); p++) keys.push('ix:' + f.hash + ':' + p); });
+  var cache = CacheService.getScriptCache();
+  for (var i = 0; i < keys.length; i += 100) cache.removeAll(keys.slice(i, i + 100));
+  var probe = function () {
+    perfReset_();
+    var c2 = buildContainer(), t0 = Date.now(), f = c2.retriever.search('Bestellvorschlag Feiertage', { sources: RAG_SOURCES_ });
+    return { ms: Date.now() - t0, load: f.timing.build, files: f.timing.files, cache_hits: f.timing.cache_hits, parse: f.timing.parse, scanned: f.timing.vectors_scanned };
+  };
+  var cold = probe(), warm = probe();
+  Logger.log('Index laden kalt: ' + cold.load + ' ms (' + cold.files + ' Dateien aus Drive, ' + cold.cache_hits + ' aus dem Cache), Suche gesamt ' + cold.ms + ' ms.\n' +
+    'Index laden warm: ' + warm.load + ' ms (' + warm.files + ' Dateien aus Drive, ' + warm.cache_hits + ' aus dem Cache), Suche gesamt ' + warm.ms + ' ms. ' +
+    'Ohne Anfrage-Einbettung; Vektoren durchsucht: ' + warm.scanned + '.');
+  return { cold: cold, warm: warm };
+}
+
+/**
+ * 8-Bit-Verlust: Für einige Prüffälle die besten MEASURE_QUANT_DOCS_ Abschnitte der genauen Suche (8 Bit) nehmen,
+ * Anfrage und Abschnitte in voller Genauigkeit neu einbetten und die Rangfolge vergleichen (Überlappung der
+ * besten 10, größte Abweichung des Kosinus). Kostet etwa MEASURE_QUANT_CASES_ × (1 + MEASURE_QUANT_DOCS_) Einbettungen.
+ */
+function quantisierungPruefen() {
+  var c = buildContainer();
+  if (!c.store || c.settings.embeddings !== 'vertex') throw new ConfigError('Braucht Drive-Speicher und Vertex.');
+  var s = c.settings, emb = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims);
+  var built = c.corpus.build_(), cases = evalCaseSet_(c, built, MEASURE_QUANT_CASES_ * 2).cases.slice(0, MEASURE_QUANT_CASES_);
+  var byId = {};
+  built.chunks.forEach(function (ch) { byId[ch.chunk_id] = ch; });
+  var overlap = [], maxDiff = 0, t0 = Date.now(), done = 0;
+  cases.forEach(function (cs) {
+    if (Date.now() - t0 > 240000) return;
+    var f = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exact: true });
+    var rows = f.rows.filter(function (r) { return r.vec !== null && byId[r.chunk_id]; }).sort(function (a, b) { return b.vec - a.vec; }).slice(0, MEASURE_QUANT_DOCS_);
+    if (rows.length < 10) return;
+    var vecs = emb.embedFloat(rows.map(function (r) { return byId[r.chunk_id].embed_text.slice(0, EMBED_CHARS_); }), EMB_TASK_DOC_);
+    var qv = emb.embedFloat([cs.text], EMB_TASK_QUERY_)[0];
+    var exact = rows.map(function (r, k) { var sim = dot(qv, vecs[k]); maxDiff = Math.max(maxDiff, Math.abs(sim - r.vec)); return [sim, r.chunk_id]; });
+    var top8 = rows.slice(0, 10).map(function (r) { return r.chunk_id; });
+    var topF = exact.sort(function (a, b) { return b[0] - a[0]; }).slice(0, 10).map(function (x) { return x[1]; });
+    overlap.push(top8.filter(function (k) { return topF.indexOf(k) >= 0; }).length / 10);
+    done += 1;
+  });
+  var mean = overlap.length ? overlap.reduce(function (a, b) { return a + b; }, 0) / overlap.length : null;
+  Logger.log('8-Bit gegen volle Genauigkeit: ' + done + ' Anfragen, Überlappung der besten 10: ' + (mean === null ? 'nicht gemessen' : Math.round(mean * 1000) / 1000) +
+    ', größte Abweichung des Kosinus ' + Math.round(maxDiff * 1000) / 1000 + '. Gemessen nur unter den besten ' + MEASURE_QUANT_DOCS_ + ' Abschnitten je Anfrage.');
+  return { cases: done, overlap10: mean, max_diff: maxDiff };
 }
 
 // ======================================================= Services.gs
@@ -5488,6 +6028,8 @@ function buildContainer(settings) {
   function lazy(name, make) {
     Object.defineProperty(c, name, { get: function () { if (!(name in memo)) memo[name] = make(); return memo[name]; } });
   }
+  // Zugriffsschutz (Access.gs): Sperrliste und Bereiche der angemeldeten Person; route_ setzt c.viewerEmail vorher
+  lazy('access', function () { return new AccessPolicy(s, c.viewerEmail || null); });
   lazy('thresholds', function () { return thresholdsFor(c.embedder.name); });
   lazy('retriever', function () { return new IndexRetriever(c); });
   // Ganzer Bestand (Karten, Datenanalyse, Bewertung): nur für Arbeiten im Editor, nie pro Anfrage
@@ -5569,9 +6111,11 @@ function route_(method, path, p) {
   var c = buildContainer();
   var req = { method: method, path: path, params: p, c: c };
   // Zugang vor allem anderen: ohne Freigabe keine Suche, keine Seite, kein Abruf
-  if (!mayUse(c.settings, viewer_(c).email)) {
+  var who = viewer_(c);
+  if (!mayUse(c.settings, who.email)) {
     return { fatal: 'Kein Zugang: Diese App ist nur für freigegebene Personen. Bitte an die verantwortliche Person wenden.', denied: true };
   }
+  c.viewerEmail = who.email; // Bereiche dieser Person gelten für jede Suche (c.access)
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
@@ -5684,7 +6228,8 @@ function matchRun_(req) {
 function dataPage_(req) {
   var c = req.c;
   var cache = CacheService.getScriptCache();
-  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
+  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars +
+    ':' + c.access.fingerprint(); // Sperrliste und Bereiche: nie einen Bericht mit inzwischen gesperrten Inhalten zeigen
   var report = null, error = null;
   if (last_(req.params, 'neu') !== '1') {
     try { report = JSON.parse(cache.get(key) || 'null'); } catch (e) { report = null; }

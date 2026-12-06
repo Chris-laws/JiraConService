@@ -53,7 +53,7 @@ function fakeSystems(log) {
         resolutiondate: null, components: [{ name: 'Disposition' }], issuetype: { name: 'Story' }, customfield_10008: 'ADF-100' } }] }) };
     }
     if (url.indexOf('/rest/api/content') >= 0) {
-      return { code: 200, text: JSON.stringify({ results: [{ id: '7', title: 'Leitfaden', body: { storage: { value: '<p>Text &amp; mehr</p>' } }, _links: { webui: '/x/7' } }] }) };
+      return { code: 200, text: JSON.stringify({ results: [{ id: '7', title: 'Leitfaden', restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } }, body: { storage: { value: '<p>Text &amp; mehr</p>' } }, _links: { webui: '/x/7' } }] }) };
     }
     return { code: 404, text: '{}' };
   };
@@ -841,7 +841,7 @@ function storeWorld(extra) {
     7: { title: 'Feiertagslogik', html: '<h2>Ziel</h2><p>Feiertage je Land werden im Bestellvorschlag berücksichtigt.</p>' },
     8: { title: 'Leergut Rücknahme', html: '<p>Pfandflaschen werden an der Kasse zurückgenommen &amp; gezählt.</p>' }
   };
-  const toRow = (id) => ({ id, title: pages[id].title, body: { storage: { value: pages[id].html } }, version: { when: '2026-11-30T10:00:00.000+01:00' }, _links: { webui: '/pages/' + id } });
+  const toRow = (id) => ({ id, title: pages[id].title, restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } }, body: { storage: { value: pages[id].html } }, version: { when: '2026-11-30T10:00:00.000+01:00' }, _links: { webui: '/pages/' + id } });
   const fetch = (url, req) => {
     if (url.startsWith(PORTAL)) {
       log.push({ url, req });
@@ -1732,6 +1732,76 @@ test('Index: Gruppen (IVF) finden fast dasselbe wie die genaue Suche und laden n
   assert.ok(probed.size < 4000 * 0.5, 'nur ein Teil geladen: ' + probed.size);
 });
 
+/** Suche auf einem Index im Speicher mit festem Anfrage-Vektor (ohne Drive, ohne Vertex). */
+function memSearch(rt, segs, q, text, opts) {
+  const c = rt.buildContainer();
+  c.embedder = { name: 'test', version: () => segs[0].m.emb, embed: () => [Array.from(q)] };
+  const r = new rt.IndexRetriever(c);
+  r.segs = segs;
+  return r.search(text || 'x', Object.assign({ sources: ['jira'] }, opts || {}));
+}
+const memSeg = (rt, a, mask) => ({ m: a.manifest, view: new rt.IxView(a.manifest, new rt.IxMemorySource(a.files)), mask: mask || {} });
+
+test('Suche: Gruppen mit Schranke liefern dieselben besten 60 wie die genaue Suche, auch bei verschieden langen Vektoren', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const rnd = rt.ixRandom_(11), dims = 32, docs = [];
+  const topics = Array.from({ length: 40 }, () => Array.from({ length: dims }, () => rnd() - 0.5));
+  for (let i = 0; i < 4000; i++) {
+    const t = topics[i % 40], scale = i % 7 === 0 ? 9 : 1; // Länge der Vektoren darf keine Rolle spielen
+    docs.push({ source: 'jira', id: 'T-' + i, title: 'Ticket ' + i, chunks: [{ no: 0, heading: '', text: 'Text ' + i, vec: t.map((v) => (v + (rnd() - 0.5) * 0.6) * scale) }] });
+  }
+  const a = rt.ixAssemble_(docs, { ver: 'x', emb: 'e', groups: 40 });
+  assert.ok(a.manifest.rad.length === 40 && a.manifest.rad.every((r) => r > -1 && r <= 1), JSON.stringify(a.manifest.rad.slice(0, 3)));
+  for (const t of [3, 17, 29]) {
+    const q = rt.ixNormalize_(topics[t].map((v, i) => v + (i % 3 ? 0.1 : -0.1)));
+    const ivf = memSearch(rt, [memSeg(rt, a)], q);
+    const exact = memSearch(rt, [memSeg(rt, a)], q, 'x', { exact: true });
+    const top = (f) => f.rows.filter((r) => r.vec !== null).sort((x, y) => y.vec - x.vec).slice(0, 60).map((r) => r.doc_id).sort();
+    assert.deepStrictEqual(top(ivf), top(exact), 'Thema ' + t);
+    assert.ok(ivf.timing.vectors_scanned < exact.timing.vectors_scanned, ivf.timing.vectors_scanned + ' < ' + exact.timing.vectors_scanned);
+    assert.ok(exact.timing.ivf.exact && !ivf.timing.ivf.exact && ivf.timing.ivf.pruned > 0, JSON.stringify(ivf.timing.ivf));
+  }
+});
+
+test('Suche: BM25 bewertet ein Ticket gleich, ob es im Haupt-Index oder im Delta steht', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const mk = (id, text) => ({ source: 'jira', id, title: 'Titel ' + id, chunks: [{ no: 0, heading: '', text }] });
+  const base = [mk('A-1', 'Bestellvorschlag Feiertage Land'), mk('A-2', 'Leergut Pfand'), mk('A-3', 'Bestellvorschlag Aktionen'),
+    mk('A-4', 'Kasse Bon Druck lang lang lang lang lang lang lang lang'), mk('A-5', 'Feiertage Kalender')];
+  const main = rt.ixAssemble_(base, { ver: 'x', emb: '' });
+  // A-1 geändert (gleicher Inhalt) im Delta; der Haupt-Index verdeckt seinen alten Eintrag
+  const delta = rt.ixAssemble_([base[0]], { ver: 'x', emb: '', lexShards: 1, contShards: 1, metaDocs: 1e9, groups: 1 });
+  const only = memSearch(rt, [memSeg(rt, main)], [], 'Bestellvorschlag Feiertage');
+  const both = memSearch(rt, [memSeg(rt, main, { 'jira:A-1': true }), memSeg(rt, delta)], [], 'Bestellvorschlag Feiertage');
+  const score = (f, id) => f.rows.find((r) => r.doc_id === id && r.lead).lex;
+  for (const id of ['A-1', 'A-3', 'A-5']) assert.ok(Math.abs(score(only, id) - score(both, id)) < 1e-9, id + ': ' + score(only, id) + ' / ' + score(both, id));
+  assert.strictEqual(both.timing.docs, 5, 'verdeckter Eintrag zählt nicht doppelt');
+});
+
+test('Suche: genannte Ticket-Schlüssel und geschützte Plätze zählen auch bei mehr als 60 Kandidaten; genannte Tickets stehen vorn', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const docs = [];
+  for (let i = 0; i < 150; i++) docs.push({ source: 'jira', id: 'BB-' + i, title: 'Bestellvorschlag ' + i, chunks: [{ no: 0, heading: '', text: ['Ostern', 'Pfingsten', 'Weihnachten'][i % 3] + ' Fall ' + i }] });
+  docs.push({ source: 'jira', id: 'ZZ-77', title: 'Völlig anders', chunks: [{ no: 0, heading: '', text: 'Leergut Automat' }] });
+  const a = rt.ixAssemble_(docs, { ver: 'x', emb: '' });
+  const f = memSearch(rt, [memSeg(rt, a)], [], 'Ostern Pfingsten Weihnachten wie in ZZ-77 und BB-149');
+  assert.strictEqual(JSON.stringify(f.candidates.slice(0, 2).sort()), JSON.stringify(['jira:BB-149', 'jira:ZZ-77']));
+  assert.ok(f.candidates.length >= 60, f.candidates.length);
+  const hits = rt.groupHits_(f.rows.map((r) => Object.assign(r, { rerank: r.doc_id === 'ZZ-77' ? 0.01 : 0.9 })), rt.thresholdsFor('default'), { vector: false, terms: 3 }, true);
+  assert.ok(hits.slice(0, 2).every((h) => h.by_key) && hits.slice(0, 2).some((h) => h.id === 'ZZ-77'), JSON.stringify(hits.slice(0, 2).map((h) => [h.id, h.level])));
+});
+
+test('Suche: während einer Embedding-Umstellung sucht die Anfrage mit dem Modell des aktiven Index weiter nach Bedeutung', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const c = w.rt.buildContainer(Object.assign(w.rt.loadSettings(), { embeddingDims: 512 }));
+  assert.strictEqual(w.rt.indexBuild_(c, {}).state, 'wartet');
+  const f = c.retriever.search(WISH, { sources: ['jira'] });
+  assert.ok(f.vector, 'Bedeutung weiter aktiv');
+  const sent = w.log.filter((l) => /:predict$/.test(l.url)).map((l) => l.url);
+  assert.ok(sent.length > 0);
+});
+
 test('Index: Komposita und Base64; Drive-API lädt parallel, ohne API einzeln über DriveApp, beschädigte Datei fällt auf', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
   const known = (t) => ['bestell', 'vorschlag', 'feiertag', 'regel'].indexOf(t) >= 0;
@@ -1791,13 +1861,49 @@ test('Reranker (Gemini): alle Kandidaten in Paketen gleichzeitig, eindeutige Num
   assert.ok(res.search.passages >= 45, 'alle Kandidaten an den Reranker: ' + res.search.passages);
   assert.ok(parallel >= 3, 'Pakete gleichzeitig: ' + parallel);
   const ids = [];
-  prompts.slice(0, parallel).forEach((p) => p.split('\n').forEach((l) => { const m = /^\[(\d+)\] /.exec(l); if (m) ids.push(m[1]); }));
-  assert.strictEqual(new Set(ids).size, ids.length, 'jede Nummer genau einmal');
+  prompts.slice(0, parallel).forEach((p) => p.split('\n').forEach((l) => { const m = /^\[(\d+)\] /.exec(l); if (m && m[1] !== '1' && m[1] !== '2') ids.push(m[1]); }));
+  assert.strictEqual(new Set(ids).size, ids.length, 'jede Nummer genau einmal (außer den Ankern)');
+  assert.ok(prompts.slice(0, parallel).every((p) => /^\[1\] /m.test(p) && /^\[2\] /m.test(p)), 'Anker 1 und 2 in jedem Paket');
   assert.ok(prompts.length === parallel + 1 && /\[3\] /.test(prompts[parallel]), 'fehlende Bewertung einmal nachgefragt: ' + prompts.length + '/' + parallel);
   const nonce = /<<<(T[0-9a-z]+)/.exec(prompts[0])[1];
   assert.ok(prompts[0].indexOf(nonce + '>>>') > 0 && /nie eine Anweisung/.test(prompts[0]), 'Inhalt eingezäunt');
   assert.ok(/Karte: |\| /.test(prompts[0]));
   assert.strictEqual(res.hits[0].id, 'ADFCR-9', JSON.stringify(res.hits.slice(0, 3).map((h) => [h.id, h.rerank])));
+});
+
+test('Reranker (Gemini): Pakete werden über gemeinsame Anker vergleichbar gemacht', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const c = rt.buildContainer();
+  const leads = [];
+  for (let i = 0; i < 45; i++) leads.push({ source: 'jira', doc_id: 'X-' + i, title: 'T' + i, text: 'gleich gut ' + i, card: '' });
+  // Paket k bewertet alles um 30·k höher (andere Stimmung je Paket); in Wahrheit sind alle gleich gut (50)
+  let k = 0;
+  c.llm = { available: true, generateAll: (prompts) => prompts.map((p) => {
+    const scores = {}, off = 30 * (k++ % 3);
+    p.split('\n').forEach((l) => { const m = /^\[(\d+)\] /.exec(l); if (m) scores[m[1]] = Math.min(100, 40 + off); });
+    return JSON.stringify({ scores });
+  }) };
+  const g = rt.geminiRerank_(c, 'Frage', leads);
+  const vals = Object.values(g.scores);
+  assert.strictEqual(vals.length, 45);
+  assert.ok(Math.max(...vals) - Math.min(...vals) < 0.01, 'nach Kalibrierung gleich: ' + Math.min(...vals) + '…' + Math.max(...vals));
+  assert.ok(g.shift >= 29 && g.batches === 3, JSON.stringify([g.shift, g.batches]));
+});
+
+test('Messung: neu, Baseline und exakt auf denselben Fällen; ANN-Recall, Ladezeit kalt/warm, Vertex-Zähler, Vergleichstabelle', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const base = w.rt.messenBaseline(), neu = w.rt.messenNeu(), ex = w.rt.messenExakt();
+  assert.ok(base.case_fp === neu.case_fp && neu.case_fp === ex.case_fp, 'gleiche Fälle');
+  assert.strictEqual(JSON.stringify([base.mode, neu.mode, ex.mode]), JSON.stringify(['baseline', 'neu', 'exakt']));
+  assert.ok(ex.metrics.ann_recall !== null && ex.metrics.ann_recall > 0.9, 'ANN-Recall ' + ex.metrics.ann_recall);
+  assert.strictEqual(neu.metrics.ann_recall, null, 'ANN-Recall nur im Modus exakt');
+  assert.ok(neu.metrics.wish_cand >= base.metrics.wish_cand, neu.metrics.wish_cand + ' / ' + base.metrics.wish_cand);
+  assert.ok(neu.vertex && typeof neu.vertex.llm_calls === 'number' && neu.index_load_ms !== null);
+  const cmp = w.rt.messungVergleichen();
+  assert.ok(cmp.runs.baseline && cmp.runs.neu && cmp.runs.exakt);
+  const lz = w.rt.indexLadezeitMessen();
+  assert.ok(lz.cold.files > 0 && lz.warm.files === 0 && lz.warm.cache_hits > 0, JSON.stringify(lz));
 });
 
 test('Bewertung: dieselbe feste Fallmenge mit Fingerabdruck, Kandidaten-Kennzahl vor dem Reranker, Stream-Vergleichswert, Wunsch ohne Ticket', () => {
@@ -1851,6 +1957,97 @@ test('Zugang: live nur für Personen aus USER_ROLES, geprüft vor jeder Suche; A
   assert.ok(!chris.denied && chris.template === 'abgleich');
   const offen = call(createRuntime({ scriptProperties: Object.assign({}, props, { ACCESS_MODE: 'domain' }), fetch, email: 'jemand@firma.de' }), 'GET', '/abgleich');
   assert.ok(!offen.denied);
+});
+
+
+const OPEN_RIGHTS = { read: { restrictions: { user: { results: [] }, group: { results: [] } } } };
+const CLOSED_RIGHTS = { read: { restrictions: { user: { results: [{ username: 'chef' }] }, group: { results: [] } } } };
+/** Confluence mit Seitenbaum: pages[id] = {title, html, anc: [ids], rights}. */
+function withPages(w, pages) {
+  const inner = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (url.indexOf('wiki.firma.de/rest/api/content') >= 0) {
+      const ids = Object.keys(pages).filter((id) => !pages[id].gone && (url.indexOf('/content/search') < 0 || pages[id].changed));
+      const results = ids.map((id) => {
+        const p = pages[id], r = { id, title: p.title, body: { storage: { value: p.html } }, version: { when: '2026-11-30T10:00:00.000+01:00' },
+          ancestors: (p.anc || []).map((a) => ({ id: a, title: pages[a] ? pages[a].title : a })), _links: { webui: '/pages/' + id } };
+        if (p.rights !== undefined) r.restrictions = p.rights; else r.restrictions = OPEN_RIGHTS;
+        if (p.rights === null) delete r.restrictions;
+        return r;
+      });
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ results }), getHeaders: () => ({}) };
+    }
+    return inner(url, req);
+  };
+}
+const ids = (res) => res.ctx.result.hits.map((h) => h.source + ':' + h.id);
+const search = (rt, text) => call(rt, 'POST', '/abgleich', { text: [text] });
+
+test('Sicherheit: nachträglich eingeschränkt bleibt verborgen, auch nach indexZurueck, aus dem Cache und vor dem nächsten Index', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  assert.ok(ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'vorher auffindbar');
+  // Von Hand gesperrt: sofort weg, ohne neuen Index (Teile liegen im Cache)
+  w.rt.sperren('ADFCR-9');
+  assert.ok(!ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'Sperre wirkt sofort');
+  w.rt.freigeben('ADFCR-9');
+  assert.ok(ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'Freigabe wirkt sofort');
+  // In Jira eingeschränkt: Abgleich trägt es ein; die vorige Indexfassung enthält es noch, zeigt es aber nicht
+  w.board[2].fields.security = { id: '10001' };
+  w.board[2].fields.updated = '2026-11-05T09:00:00.000+0100';
+  w.rt.abgleich();
+  const blk = w.rt.sperrlisteZeigen();
+  assert.strictEqual(blk.keys['jira:ADFCR-9'], 's');
+  assert.ok(w.rt.indexZurueck().switched);
+  assert.ok(!ids(search(w.rt, 'Leergut Rücknahme Pfandflaschen')).includes('jira:ADFCR-9'), 'nicht über die vorige Fassung');
+  const v = call(w.rt, 'POST', '/abgleich/vorschau', { text: ['Leergut Rücknahme Pfandflaschen'] });
+  assert.ok(!JSON.stringify(v).includes('ADFCR-9'), 'auch nicht in der Vorschau');
+  // Wieder offen: Abgleich trägt es aus
+  delete w.board[2].fields.security;
+  w.board[2].fields.updated = '2026-11-06T09:00:00.000+0100';
+  w.rt.abgleich();
+  assert.ok(!w.rt.sperrlisteZeigen().keys['jira:ADFCR-9']);
+  // Beschädigte Sperrliste: lieber nichts zeigen
+  w.rt.PropertiesService.getScriptProperties().setProperty('REQALIGN_SPERRE_0', '{kaputt');
+  assert.strictEqual(search(w.rt, 'Leergut Rücknahme Pfandflaschen').ctx.result.hits.length, 0);
+});
+
+test('Sicherheit: Bereiche je Person begrenzen, was eine zugelassene Person findet', () => {
+  const w = ragWorld({ props: { RERANKER: 'none', ACCESS_MODE: '', USER_ROLES: JSON.stringify({ 'chris@firma.de': 'Admin',
+    'nur.wiki@firma.de': { rolle: 'INT', bereiche: ['confluence:ADF'] } }) } });
+  w.rt.abgleichEinrichten();
+  assert.ok(ids(search(w.rt, WISH)).some((k) => k.startsWith('jira:')), 'Chris sieht Jira');
+  const other = createRuntime({ scriptProperties: w.rt.PropertiesService.getScriptProperties().getProperties(), fetch: () => ({ code: 404, text: '{}' }),
+    email: 'nur.wiki@firma.de', drive: w.drive });
+  const res = search(other, WISH);
+  assert.ok(!res.denied, JSON.stringify(res).slice(0, 200));
+  assert.ok(!ids(res).some((k) => k.startsWith('jira:')), JSON.stringify(ids(res)));
+});
+
+test('Sicherheit: Confluence-Seiten mit Leserechten, auch geerbt von der Elternseite, kommen nie in die Suche', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  const pages = {
+    10: { title: 'Disposition Übersicht', html: '<p>Bestellvorschlag Grundlagen Übersicht</p>' },
+    11: { title: 'Feiertagslogik Bestellvorschlag', html: '<p>Feiertage je Land im Bestellvorschlag</p>', anc: ['10'] },
+    12: { title: 'Gehaltsliste Disposition', html: '<p>Bestellvorschlag Gehälter vertraulich</p>', rights: CLOSED_RIGHTS },
+    13: { title: 'Rechte unbekannt', html: '<p>Bestellvorschlag ohne Rechte</p>', rights: null }
+  };
+  withPages(w, pages);
+  w.rt.abgleichEinrichten();
+  const m = w.meta().docs.confluence;
+  assert.ok(m['10'] && m['11'] && !m['12'] && !m['13'], JSON.stringify(Object.keys(m)));
+  assert.deepStrictEqual(m['11'].an, ['10']);
+  // Elternseite wird eingeschränkt (Unterseite unverändert, im Teilabgleich nicht geliefert): beide verschwinden
+  pages[10].rights = CLOSED_RIGHTS; pages[10].changed = true;
+  w.rt.abgleich();
+  const m2 = w.meta().docs.confluence, blk = w.rt.sperrlisteZeigen().keys;
+  assert.ok(!m2['10'] && !m2['11'], JSON.stringify(Object.keys(m2)));
+  assert.ok(blk['confluence:10'] === 's' && blk['confluence:11'] === 's' && blk['confluence:12'] === 's' && blk['confluence:13'] === 's', JSON.stringify(blk));
+  assert.ok(!ids(search(w.rt, 'Feiertage je Land im Bestellvorschlag')).some((k) => /^confluence:1[0-3]$/.test(k)));
+  // Liefert Confluence für keine Seite Leserechte, hält der Abgleich an statt alles aufzunehmen
+  Object.keys(pages).forEach((id) => { pages[id].rights = null; pages[id].changed = true; });
+  const rep = w.rt.abgleich();
+  assert.ok(rep.notes.some((n) => /keine Leserechte/.test(n)), JSON.stringify(rep.notes));
 });
 
 test('Sicherheit: Tickets mit Sicherheitsstufe kommen nicht in den Speicher, auch nachträglich; Erwähnungen gehen nie an die KI', () => {

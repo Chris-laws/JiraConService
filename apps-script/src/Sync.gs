@@ -86,7 +86,7 @@ function storeUpsert_(store, source, docs, s, embedder, report) {
     known[d.k] = { t: d.title || '', u: d.url || '', st: d.status || null, rs: d.res || null, sr: d.stream || null, ep: d.epic || null,
       sp: d.space || null, up: d.updated ? new Date(d.updated).toISOString() : null, h: fresh ? h : null, m: fresh ? marker : null };
     // Zusatzangaben nur, wenn vorhanden (Verzeichnis klein halten): Duplikat-/andere Links, Seitenpfad, Labels, genannte Tickets
-    [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys]].forEach(function (x) {
+    [['dl', d.dups], ['rl', d.rel], ['pa', d.path], ['lb', d.labels], ['jk', d.jira_keys], ['an', d.anc]].forEach(function (x) {
       if (x[1] && x[1].length) known[d.k][x[0]] = x[1];
     });
     if (!fresh) { todo.push({ k: d.k, title: d.title || '', body: d.body || '', h: h }); seen[d.k] = true; }
@@ -146,6 +146,28 @@ function storeChunks_(store, source, list, s, embedder, report) {
   return done;
 }
 
+/**
+ * Eingeschränkte Inhalte: aus dem Speicher (samt Karte) und auf die Sperrliste (Access.gs), damit auch ältere
+ * Indexfassungen und der Cache sie nicht mehr zeigen. Wieder offene Inhalte (open) werden ausgetragen; von Hand
+ * Gesperrtes bleibt. Läuft unter der Sperre des Abgleichs.
+ */
+function storeRestrict_(c, store, source, hidden, open) {
+  var blocked = (c.settings.blocked || { keys: {} }).keys, pre = source + ':';
+  var add = hidden.map(function (k) { return pre + k; }), back = open.map(function (k) { return pre + k; }).filter(function (k) { return blocked[k] === 's'; });
+  if (add.length || back.length) {
+    accessUpdateBlock_(add, back, 's');
+    add.forEach(function (k) { blocked[k] = blocked[k] === 'm' ? 'm' : 's'; });
+    back.forEach(function (k) { delete blocked[k]; });
+  }
+  var drop = hidden.filter(function (k) { return store.meta().docs[source][k]; });
+  if (drop.length) store.drop(source, drop);
+  if (source === 'jira' && hidden.length) {
+    var cards = cardsRead_(store), n = 0;
+    hidden.forEach(function (k) { if (cards.cards[k]) { delete cards.cards[k]; n += 1; } });
+    if (n) store.write_(CARDS_FILE_, cards);
+  }
+}
+
 /** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
 function storePrune_(store, source, keys) {
   var keep = {};
@@ -166,7 +188,7 @@ function storeSyncJira_(c, store, prev, full, runAt, report) {
   // nachträglich eingeschränkt, fliegt es sofort raus, nicht erst beim Vollabgleich.
   var rows = all.filter(function (i) { return !i.restricted; });
   var hidden = all.filter(function (i) { return i.restricted; }).map(function (i) { return i.key; });
-  if (hidden.length) store.drop('jira', hidden.filter(function (k) { return store.meta().docs.jira[k]; }));
+  storeRestrict_(c, store, 'jira', hidden, rows.map(function (i) { return i.key; }));
   storeUpsert_(store, 'jira', rows.map(function (i) {
     return { k: i.key, title: i.summary, body: i.description, url: i.url, status: i.status, res: i.resolution,
       stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, updated: i.updated,
@@ -186,14 +208,31 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   full = full || !prev.mark;
   var via = s.confluenceApiBase ? 'über das API-Portal' : 'direkt aus Confluence';
   if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
+  // Seiten mit Leserechten (auf der Seite oder geerbt von einer Elternseite) kommen nicht in den Speicher. Geerbt:
+  // eine Elternseite ist in diesem Lauf eingeschränkt oder steht schon auf der Sperrliste. Gespeicherte Unterseiten
+  // einer neu eingeschränkten Seite fliegen mit raus, auch wenn sie selbst unverändert sind.
+  var blockedNow = {};
+  Object.keys(c.settings.blocked ? c.settings.blocked.keys : {}).forEach(function (k) { if (/^confluence:/.test(k)) blockedNow[k.slice(11)] = true; });
+  pages.forEach(function (p) { if (p.restricted) blockedNow[p.id] = true; });
+  var inherits = function (anc) { return (anc || []).some(function (a) { return blockedNow[a]; }); };
+  var known = store.meta().docs.confluence, hiddenP = [], open = [];
+  pages.forEach(function (p) { if (p.restricted || inherits(p.anc)) hiddenP.push(p.id); else open.push(p.id); });
+  Object.keys(known).forEach(function (id) { if (hiddenP.indexOf(id) < 0 && inherits(known[id].an)) hiddenP.push(id); });
+  var unknown = pages.filter(function (p) { return p.rights === false; }).length;
+  if (pages.length && unknown === pages.length) {
+    throw new SourceUnavailable('Confluence liefert keine Leserechte der Seiten; Abgleich angehalten, damit nichts Eingeschränktes aufgenommen wird');
+  }
+  storeRestrict_(c, store, 'confluence', hiddenP, open);
+  pages = pages.filter(function (p) { return hiddenP.indexOf(p.id) < 0; });
   storeUpsert_(store, 'confluence', pages.map(function (p) {
     return { k: p.id, title: p.title, body: p.body, url: p.url, space: p.space, updated: p.updated || null,
-      path: p.path, labels: p.labels, jira_keys: p.jira_keys };
+      path: p.path, labels: p.labels, jira_keys: p.jira_keys, anc: p.anc };
   }), s, storeSyncEmbedder_(c), report);
   var gone = full ? storePrune_(store, 'confluence', pages.map(function (p) { return p.id; })) : 0;
   report.confluence = pages.length;
   return { mark: runAt, last_run: runAt, last_full: full ? runAt : prev.last_full, ok: true,
-    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : ''),
+    note: (full ? 'Vollabgleich' : 'Teilabgleich') + ': ' + pages.length + ' Seiten ' + via + (gone ? ', ' + gone + ' entfernt' : '') +
+      (hiddenP.length ? ', ' + hiddenP.length + ' mit Leserechten ausgelassen' : '') + (unknown ? ', ' + unknown + ' ohne lesbare Leserechte (gesperrt)' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
 }
 

@@ -20,12 +20,14 @@ MemoryRetriever.prototype.docs_ = function () {
   };
   load('Jira', function () {
     c.jira.dashboardIssues().forEach(function (i) {
+      if (i.restricted) return; // Sicherheitsstufe: nie aufnehmen
       docs.push({ source: 'jira', id: i.key, title: i.summary, body: i.description, url: i.url, status: i.status,
         stream: i.stream || (i.board_scope && i.board_scope !== 'adfcr' ? i.board_scope : null), epic: i.epic, space: null, updated: i.updated });
     });
   });
   load('Confluence', function () {
     c.confluence.pages().forEach(function (p) {
+      if (p.restricted) return; // Leserechte auf der Seite oder einer Elternseite: nie aufnehmen
       docs.push({ source: 'confluence', id: p.id, title: p.title, body: p.body, url: p.url, status: null, stream: null, epic: null,
         space: p.space, updated: null });
     });
@@ -35,7 +37,7 @@ MemoryRetriever.prototype.docs_ = function () {
 
 MemoryRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var cfg = chunkConfig_(this.c.settings), chunks = [], docs = this.docs_();
+  var cfg = chunkConfig_(this.c.settings), chunks = [], docs = this.c.access.filter(this.docs_());
   docs.forEach(function (d) {
     chunkDoc_(d, cfg).forEach(function (ch) {
       var terms = termsOf_(ch.embed_text);
@@ -69,7 +71,7 @@ StoreRetriever.prototype.constructor = StoreRetriever;
 
 StoreRetriever.prototype.build_ = function () {
   if (this.built) return this.built;
-  var store = this.c.store, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
+  var store = this.c.store, access = this.c.access, t0 = Date.now(), drive0 = PERF_.driveMs, meta = store.meta(), docs = [], chunks = [];
   var tTerms = 0, tVec = 0;
   RAG_SOURCES_.forEach(function (src) {
     for (var n = 0; n < STORE_SHARDS_[src]; n++) {
@@ -77,6 +79,7 @@ StoreRetriever.prototype.build_ = function () {
       Object.keys(sh.docs).forEach(function (id) {
         var m = meta.docs[src][id];
         if (!m) return; // Rest eines abgebrochenen Laufs: ohne Eintrag im Verzeichnis nicht anzeigen
+        if (!access.allows(src, id, m.sp)) return; // Zugriffsschutz (Access.gs)
         var d = { source: src, id: id, title: m.t || '', body: '', url: m.u || '', status: m.st || null, stream: m.sr || null,
           epic: m.ep || null, space: m.sp || null, updated: m.up ? new Date(m.up) : null };
         var texts = [], lastHeading = '';

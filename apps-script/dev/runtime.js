@@ -16,6 +16,17 @@ function memoryProperties(initial) {
     setProperty: (k, v) => { store[k] = String(v); return this; },
     getProperties: () => Object.assign({}, store),
     deleteProperty: (k) => { delete store[k]; },
+    // Wie Apps Script: Wert höchstens 9 KB, alle zusammen höchstens 500 KB
+    setProperties: (values, deleteAllOthers) => {
+      if (deleteAllOthers) Object.keys(store).forEach((k) => { delete store[k]; });
+      Object.keys(values).forEach((k) => {
+        const v = String(values[k]);
+        if (Buffer.byteLength(v, 'utf8') > 9 * 1024) throw new Error('Argument too large: ' + k);
+        store[k] = v;
+      });
+      const total = Object.keys(store).reduce((a, k) => a + Buffer.byteLength(k + store[k], 'utf8'), 0);
+      if (total > 500 * 1024) throw new Error('You have exceeded the property storage quota');
+    },
   };
 }
 
@@ -51,6 +62,8 @@ function memoryCache(stats) {
     getAll: (keys) => { if (stats) stats.gets++; const out = {}; keys.forEach((k) => { const e = live(k); if (e) out[k] = e.value; }); return out; },
     put: (k, v, seconds) => { check(k, v); if (stats) stats.puts++; set(k, v, seconds); trim(); },
     putAll: (obj, seconds) => { Object.keys(obj).forEach((k) => check(k, obj[k])); if (stats) stats.puts++; Object.keys(obj).forEach((k) => set(k, obj[k], seconds)); trim(); },
+    remove: (k) => { store.delete(k); },
+    removeAll: (keys) => { keys.forEach((k) => store.delete(k)); },
     size: () => store.size,
     keys: () => [...store.keys()],
     advance: (seconds) => { clock += seconds; },

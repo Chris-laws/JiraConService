@@ -28,7 +28,7 @@
  * langsamer, nie falsch.
  */
 
-var IX_FORMAT_ = 1;
+var IX_FORMAT_ = 2;              // 2: Gruppen mit Radius (Schranke für die Suche), Zahl der Karten
 var IX_ACTIVE_ = 'reqalign-ix-active.json';
 var IX_META_DOCS_ = 2000;        // so viele Tickets/Seiten je Verzeichnis-Teil
 var IX_LEX_SHARDS_ = 128;        // Teile des Stichwort-Index
@@ -36,6 +36,8 @@ var IX_CONT_SHARDS_ = 128;       // Teile der Originaltexte
 var IX_EXACT_BELOW_ = 3000;      // unter so vielen Vektoren: eine Gruppe, genaue Suche
 var IX_NPROBE_ = 12;             // so viele Gruppen durchsucht eine Anfrage mindestens
 var IX_MIN_SCAN_ = 0.12;         // und mindestens dieser Anteil aller Vektoren
+var IX_MAX_SCAN_ = 0.5;          // Suchbudget: höchstens dieser Anteil aller Vektoren (dann meldet die Suche „Budget erreicht“)
+var IX_BOUND_SLACK_ = 0.002;     // Rundungsreserve der Schranke
 var IX_KMEANS_SAMPLE_ = 3000;    // Stichprobe für die Mittelpunkte (Rechenzeit im Abgleich)
 var IX_KMEANS_ITER_ = 6;
 var IX_RECLUSTER_DAYS_ = 7;      // Mittelpunkte spätestens so oft neu
@@ -108,6 +110,30 @@ function ixDot_(a, ao, b, bo, dims) {
   for (var i = 0; i < dims; i++) s += a[ao + i] * b[bo + i];
   return s;
 }
+/**
+ * Reihenfolge der Gruppen für eine Anfrage q (normiert) mit Obergrenze der Ähnlichkeit je Gruppe: Liegt die Anfrage im
+ * Winkel α zum Mittelpunkt und jeder Vektor der Gruppe höchstens im Winkel ρ (Radius), ist kein Vektor der Gruppe
+ * ähnlicher als cos(max(0, α − ρ)) (Dreiecksungleichung auf der Kugel). Liefert {order, bound, first}; first = so viele
+ * Gruppen werden in jedem Fall durchsucht (IX_NPROBE_, IX_MIN_SCAN_), exact: alle.
+ */
+function ixProbePlan_(seg, q, exact) {
+  var m = seg.m;
+  if (!(m.groups > 1)) return { order: [0], bound: [1], first: 1 };
+  var cent = seg.view.centroids(), gs = [], clamp = function (x) { return Math.max(-1, Math.min(1, x)); };
+  for (var g = 0; g < m.groups; g++) {
+    if (!((m.sizes || [])[g] > 0)) continue;
+    var a = ixDot_(cent, g * m.dims, q, 0, m.dims), r = m.rad ? m.rad[g] : -1;
+    var b = Math.cos(Math.max(0, Math.acos(clamp(a)) - Math.acos(clamp(r))));
+    gs.push([b, a, g]);
+  }
+  gs.sort(function (x, y) { return y[0] - x[0] || y[1] - x[1]; });
+  var order = gs.map(function (x) { return x[2]; }), bound = gs.map(function (x) { return x[0]; });
+  if (exact) return { order: order, bound: bound, first: order.length };
+  var first = 0, sum = 0;
+  while (first < order.length && (first < IX_NPROBE_ || sum < m.items * IX_MIN_SCAN_)) { sum += m.sizes[order[first]]; first += 1; }
+  return { order: order, bound: bound, first: Math.max(1, first) };
+}
+
 /** Kleiner Zufallsgenerator mit festem Startwert: derselbe Bestand ergibt dieselben Gruppen (Wiederverwendung der Dateien). */
 function ixRandom_(seed) {
   var x = seed >>> 0 || 1;
@@ -274,7 +300,25 @@ function ixAssemble_(docs, opts) {
       add('part-' + g + (pc ? '-' + pc : ''), { ids: ids, v: ixB64Encode_(bytes) });
     }
   });
-  if (n) { var cb = new Int8Array(groups * dims); for (var c = 0; c < groups; c++) ixQuantize_(cent.subarray(c * dims, c * dims + dims), cb, c * dims); add('cent', { v: ixB64Encode_(cb) }); }
+  // Radius je Gruppe: kleinster Kosinus eines Vektors zu seinem Mittelpunkt, gerechnet mit genau den Werten, die die
+  // Suche sieht (8 Bit, wieder normiert). Daraus folgt eine feste Obergrenze der Ähnlichkeit jeder Gruppe zur Anfrage.
+  var rad = parts.map(function () { return 1; }), cards = 0;
+  if (n) {
+    var cb = new Int8Array(groups * dims);
+    for (var c = 0; c < groups; c++) ixQuantize_(cent.subarray(c * dims, c * dims + dims), cb, c * dims);
+    add('cent', { v: ixB64Encode_(cb) });
+    var centF = ixFloat_(cb, dims), one = new Int8Array(dims);
+    parts.forEach(function (list, g) {
+      list.forEach(function (it) {
+        var v;
+        if (opts.raw) v = flat.subarray(it * dims, it * dims + dims);
+        else { ixQuantize_(vecList[it], one, 0); v = ixFloat_(one, dims); }
+        var cs = groups > 1 ? ixDot_(centF, g * dims, v, 0, dims) : -1;
+        if (cs < rad[g]) rad[g] = cs;
+      });
+    });
+    items.forEach(function (id) { if (id % 1024 === IX_CARD_NO_) cards += 1; });
+  }
   lex.forEach(function (sh, k) { add('lex-' + k, sh); });
   // Originaltexte
   var cont = [];
@@ -293,7 +337,7 @@ function ixAssemble_(docs, opts) {
   }
   var manifest = { format: IX_FORMAT_, ver: opts.ver || '', emb: opts.emb || '', dims: dims, lex_shards: lexN, cont_shards: contN, groups: groups, items: n, docs: docs.length,
     meta_parts: metaParts, avgdl: docs.length ? totalLen / docs.length : 1, clustered: clustered, cent_n: reuse ? prev.cent_n : n,
-    sizes: parts.map(function (l) { return l.length; }), pieces: pieces, store_fp: opts.storeFp || '', built: opts.now || new Date().toISOString() };
+    sizes: parts.map(function (l) { return l.length; }), pieces: pieces, rad: rad.map(function (r) { return Math.round(r * 1e4) / 1e4 - 1e-4; }), cards: cards, store_fp: opts.storeFp || '', built: opts.now || new Date().toISOString() };
   return { files: files, manifest: manifest };
 }
 

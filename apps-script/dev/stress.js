@@ -51,7 +51,7 @@ function makeSystems(n, log) {
       customfield_10008: pick(r, EPICS[stream]) } };
   });
   const pages = Array.from({ length: Math.ceil(n / 5) }, (_, i) => ({ id: String(900 + i), title: sentence(r, 4),
-    body: { storage: { value: '<p>' + sentence(r, 120) + '</p>' } }, _links: { webui: '/x/' + i } }));
+    restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } }, body: { storage: { value: '<p>' + sentence(r, 120) + '</p>' } }, _links: { webui: '/x/' + i } }));
 
   const query = (url) => Object.fromEntries(new URL(url).searchParams);
   const fetch = (url, req, batch) => {

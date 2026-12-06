@@ -69,6 +69,31 @@ function VertexEmbedder(project, location, model, dims) {
 }
 VertexEmbedder.prototype.version = function () { return embeddingVersion_(this.model, this.dims || 0); };
 
+/**
+ * Nur für die Diagnose (quantisierungPruefen): Vektoren in voller Genauigkeit (Float, normiert), ohne Cache und ohne
+ * 8-Bit-Speicherung. Die Suche nutzt das nie.
+ */
+VertexEmbedder.prototype.embedFloat = function (texts, task) {
+  var self = this, url = vertexModelUrl(this.project, this.location, this.model, 'predict'), out = [];
+  for (var i = 0; i < texts.length; i += this.batch) {
+    var part = texts.slice(i, i + this.batch);
+    assertReadOnly_('POST', url);
+    var res, data = null;
+    try {
+      res = UrlFetchApp.fetch(url, { method: 'post', headers: vertexHeaders(self.project), contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify(embBody_(part, self.tasks ? (task === EMB_TASK_QUERY_ ? EMB_TASK_QUERY_ : EMB_TASK_DOC_) : null, self.dims)) });
+    } catch (exc) {
+      throw new LlmUnavailable('POST ' + url + ' fehlgeschlagen: ' + safeFetchMessage_(exc));
+    }
+    if (res.getResponseCode() !== 200) throw new LlmUnavailable('POST ' + url + ' antwortete mit HTTP ' + res.getResponseCode());
+    try { data = JSON.parse(res.getContentText()); } catch (e) { data = null; }
+    if (!data || !Array.isArray(data.predictions) || data.predictions.length !== part.length) throw new LlmUnavailable('Embedding-Antwort unerwartet');
+    PERF_.vx.emb_calls += 1;
+    data.predictions.forEach(function (p) { PERF_.vx.emb_texts += 1; out.push(l2_(p.embeddings.values.slice())); });
+  }
+  return out;
+};
+
 /** Vektor als 8-Bit-Werte (Base64). Beim Lesen wird wieder normiert, die Skalierung fällt dabei heraus. */
 function packVector_(vec) {
   var max = 0;
@@ -180,7 +205,11 @@ VertexEmbedder.prototype.embed = function (texts, task) {
           failure = failure || 'lieferte eine unerwartete Embedding-Antwort';
           return;
         }
+        PERF_.vx.emb_calls += 1;
         chunk.forEach(function (i, k) {
+          var st = data.predictions[k].embeddings.statistics || {};
+          PERF_.vx.emb_texts += 1;
+          PERF_.vx.emb_tokens += Number(st.token_count) || 0;
           var packed = packVector_(l2_(data.predictions[k].embeddings.values.slice()));
           vectors[i] = unpackVector_(packed); // gleiche Genauigkeit wie aus dem Cache
           shards[ids[i].shard][ids[i].hash] = packed;

@@ -61,39 +61,69 @@ function rerank_(c, query, rows) {
 }
 
 /**
- * Gemini bewertet alle Kandidaten in Paketen (gleichzeitig). Jede Zeile trägt eine Nummer; Antworten mit unbekannten
- * Nummern oder ungültigen Werten zählen nicht. Fehlen Bewertungen, wird für diese einmal nachgefragt.
- * Liefert {scores: {doc: 0..1}, note}.
+ * Gemini bewertet alle Kandidaten in Paketen (gleichzeitig). Damit Werte aus verschiedenen Paketen vergleichbar sind,
+ * stehen in jedem Paket dieselben Anker (die zwei besten Kandidaten der Suche). Jedes Paket wird so verschoben, dass
+ * seine Anker im Mittel denselben Wert bekommen wie über alle Pakete (Kalibrierung über gemeinsame Bezugspunkte).
+ * Jede Zeile trägt eine Nummer; Antworten mit unbekannten Nummern oder ungültigen Werten zählen nicht. Fehlen
+ * Bewertungen, wird für diese einmal nachgefragt. Liefert {scores: {doc: 0..1}, note, batches, shift}.
  */
+var RERANK_ANCHORS_ = 2;
 function geminiRerank_(c, query, leads) {
-  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '';
+  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '', info = { batches: 0, shift: 0 };
+  var docOf = function (r) { return r.source + ':' + r.doc_id; };
   var line = function (r, n) {
     return '[' + n + '] ' + r.title + (r.card ? ' | Karte: ' + r.card : '') + ' | ' + (r.heading ? r.heading + ': ' : '') +
       String(r.text || '').replace(/\s+/g, ' ').slice(0, RERANK_CHARS_);
   };
+  var all = leads.map(function (r, n) { return [n + 1, r]; });
+  var anchors = all.length > RERANK_BATCH_ ? all.slice(0, RERANK_ANCHORS_) : [];
   var ask = function (list) { // list: [[nummer, row]]
-    var batches = [];
-    for (var i = 0; i < list.length; i += RERANK_BATCH_) batches.push(list.slice(i, i + RERANK_BATCH_));
+    var batches = [], per = RERANK_BATCH_ - anchors.length, rest = list.filter(function (x) { return anchors.indexOf(x) < 0; });
+    for (var i = 0; i < rest.length; i += per) batches.push(anchors.concat(rest.slice(i, i + per)));
+    if (!batches.length && anchors.length) batches.push(anchors);
+    info.batches += batches.length;
     var prompts = batches.map(function (b) {
       return fill_(RERANK_PROMPT_, { question: redact(query).slice(0, 2000), nonce: redact(nonce), text: redact(b.map(function (x) { return line(x[1], x[0]); }).join('\n')) });
     });
-    var answers = c.llm.generateAll(prompts, true, { fast: true }), open = [];
+    var answers = c.llm.generateAll(prompts, true, { fast: true }), open = [], raw = [];
     answers.forEach(function (text, k) {
-      var data = null;
+      var data = null, got = {};
       if (!(text instanceof Error)) { try { data = JSON.parse(text); } catch (e) { data = null; } }
       if (text instanceof Error) note = 'Gemini als Reranker nicht nutzbar (' + text.message + ').';
       else if (!data || !data.scores || typeof data.scores !== 'object') note = 'Gemini als Reranker nicht nutzbar (Antwort ohne Bewertungen).';
       batches[k].forEach(function (x) {
         var v = data && data.scores ? Number(data.scores[String(x[0])]) : NaN;
-        if (v >= 0 && v <= 100) scores[x[1].source + ':' + x[1].doc_id] = v / 100; else open.push(x);
+        if (v >= 0 && v <= 100) got[x[0]] = v; else if (anchors.indexOf(x) < 0) open.push(x);
       });
+      raw.push(got);
+    });
+    // Kalibrieren: mittlerer Ankerwert je Paket gegen den Mittelwert über alle Pakete
+    var anchorMean = function (got) {
+      var v = anchors.map(function (a) { return got[a[0]]; }).filter(function (x) { return x !== undefined; });
+      return v.length === anchors.length && v.length ? v.reduce(function (a, b) { return a + b; }, 0) / v.length : null;
+    };
+    var means = raw.map(anchorMean), ok = means.filter(function (m) { return m !== null; });
+    var global = ok.length ? ok.reduce(function (a, b) { return a + b; }, 0) / ok.length : null;
+    raw.forEach(function (got, k) {
+      var shift = global !== null && means[k] !== null ? global - means[k] : 0;
+      info.shift = Math.max(info.shift, Math.abs(shift));
+      batches[k].forEach(function (x) {
+        if (got[x[0]] === undefined) return;
+        var v = anchors.indexOf(x) >= 0 ? (global !== null ? global + (got[x[0]] - means[k]) : got[x[0]]) : got[x[0]] + shift;
+        var key = docOf(x[1]), val = Math.max(0, Math.min(100, v)) / 100;
+        if (anchors.indexOf(x) >= 0 && scores[key] !== undefined) val = (scores[key] + val) / 2;
+        scores[key] = val;
+      });
+      if (means[k] === null && anchors.length && Object.keys(got).length) { // Paket ohne Anker: nicht vergleichbar, nicht zählen
+        batches[k].forEach(function (x) { if (anchors.indexOf(x) < 0) { delete scores[docOf(x[1])]; open.push(x); } });
+      }
     });
     return open;
   };
-  var open = ask(leads.map(function (r, n) { return [n + 1, r]; }));
-  if (open.length && open.length < leads.length) open = ask(open);
+  var open = ask(all);
+  if (open.length && Object.keys(scores).length) open = ask(open); // nur nachfragen, wenn das Modell grundsätzlich antwortet
   if (open.length && Object.keys(scores).length) note = (note ? note + ' ' : '') + open.length + ' Kandidaten ohne Bewertung des Rerankers.';
-  return { scores: scores, note: note };
+  return { scores: scores, note: note, batches: info.batches, shift: Math.round(info.shift) };
 }
 
 /**
@@ -110,6 +140,8 @@ VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
+  PERF_.vx.rank_calls += 1;
+  PERF_.vx.rank_records += records.length;
   var scores = {};
   data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
   return scores;

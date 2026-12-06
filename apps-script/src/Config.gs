@@ -192,7 +192,7 @@ function loadSettings(props) {
   if (extra) {
     try {
       var parsed = JSON.parse(extra);
-      Object.keys(parsed).forEach(function (k) { userRoles[k.toLowerCase()] = String(parsed[k]); });
+      Object.keys(parsed).forEach(function (k) { userRoles[k.toLowerCase()] = roleName_(parsed[k]); });
     } catch (e) {
       throw new ConfigError('USER_ROLES ist kein gültiges JSON');
     }
@@ -221,6 +221,8 @@ function loadSettings(props) {
     // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App
     accessMode: String(prop_(props, 'ACCESS_MODE') || '').toLowerCase() === 'domain' ? 'domain' : 'liste',
     explicitRoles: explicitRoles_(props),
+    userScopes: userScopes_(props),
+    blocked: accessReadBlock_(props), // Sperrliste (Access.gs), bei jeder Ausführung frisch
     confluenceSpaces: (prop_(props, 'CONFLUENCE_SPACES') || '').split(',').map(function (s) { return s.trim(); }).filter(String),
     confluenceApiBase: /^https:\/\/[^\s?#]+$/.test(prop_(props, 'CONFLUENCE_API_BASE') || '') ? prop_(props, 'CONFLUENCE_API_BASE').replace(/\/+$/, '') : null,
     confluenceApiKeyHeader: prop_(props, 'CONFLUENCE_API_KEY_HEADER'),
@@ -242,9 +244,14 @@ function explicitRoles_(props) {
   var out = {};
   try {
     var raw = JSON.parse(prop_(props, 'USER_ROLES') || '{}');
-    Object.keys(raw || {}).forEach(function (k) { out[String(k).trim().toLowerCase()] = String(raw[k]); });
+    Object.keys(raw || {}).forEach(function (k) { out[String(k).trim().toLowerCase()] = roleName_(raw[k]); });
   } catch (e) { /* ungültiges JSON: niemand ausdrücklich freigegeben */ }
   return out;
+}
+/** Eintrag in USER_ROLES: "INT" oder {"rolle": "INT", "bereiche": [...]}. */
+function roleName_(v) { return v && typeof v === 'object' ? String(v.rolle || v.role || SETTINGS.default_role) : String(v); }
+function userScopes_(props) {
+  try { return accessUserScopes_(JSON.parse(prop_(props, 'USER_ROLES') || '{}')); } catch (e) { return {}; }
 }
 
 /**

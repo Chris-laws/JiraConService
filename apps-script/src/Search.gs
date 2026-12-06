@@ -34,6 +34,46 @@ function ragFuse_(lexRank, vecRank, wl, wv, cardRank, wc) {
   return f(lexRank, wl) + f(vecRank, wv) + f(cardRank || 0, wc || 0);
 }
 
+/**
+ * Schwächster Wert, der unter den besten RAG_POOL_ eines Vektor-Wegs (Abschnitte, Karten) noch zählt. Solange ein
+ * Weg weniger Kandidaten hat, -Infinity (weitersuchen). Karten zählen nur, wenn der Index welche hat.
+ */
+function ixPoolFloor_(list, seg) {
+  var floor = Infinity, withCards = (seg.m.cards || 0) > 0;
+  [['vec', true], ['card', withCards]].forEach(function (r) {
+    if (!r[1]) return;
+    var vals = [];
+    for (var i = 0; i < list.length; i++) if (list[i][r[0]] !== null) vals.push(list[i][r[0]]);
+    if (vals.length < RAG_POOL_) { floor = -Infinity; return; }
+    vals.sort(function (a, b) { return b - a; });
+    floor = Math.min(floor, vals[RAG_POOL_ - 1]);
+  });
+  return floor === Infinity ? -Infinity : floor;
+}
+
+/** Gültiger Bestand für BM25: Zahl, mittlere Länge (Haupt-Index ohne verdeckte Einträge, plus Delta). */
+function ixLiveStats_(segs) {
+  var N = 0, len = 0;
+  segs.forEach(function (seg) {
+    var meta = seg.view.meta();
+    for (var i = 0; i < meta.key.length; i++) {
+      if (seg.mask[meta.key[i]]) continue;
+      N += 1; len += meta.len[i];
+    }
+  });
+  return { N: N, avgdl: N ? len / N : 1 };
+}
+
+/** Embedder für die Anfrage, passend zur Embedding-Version des Index (auch während einer Umstellung). null: keiner. */
+function ixQueryEmbedder_(c, emb) {
+  if (c.embedder.version() === emb) return c.embedder;
+  if (/^hashing@/.test(emb)) { var h = new HashingEmbedder(); return h.version() === emb ? h : null; }
+  var m = /^(.+)@(\d+)\/qd1$/.exec(String(emb)), s = c.settings;
+  if (!m || !s.vertexProjectId) return null;
+  if (!c.queryEmbedders) c.queryEmbedders = {};
+  return c.queryEmbedders[emb] || (c.queryEmbedders[emb] = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, m[1], Number(m[2])));
+}
+
 function IndexRetriever(c) { this.c = c; this.segs = null; }
 
 /** Haupt-Index und Delta (Drive) oder ein Index im Speicher (Testdaten, Live ohne Drive-Speicher). */
@@ -77,11 +117,13 @@ IndexRetriever.prototype.search = function (text, opts) {
   var qTerms = distinct_(tokens(text)).slice(0, 64);
   var main = segs[0].m, notes = [];
   // Vektor der Anfrage, nur wenn er zum Index passt
-  var q = null, tq = Date.now();
-  if (main.dims && main.emb && main.emb === c.embedder.version()) {
+  // Die Anfrage wird mit genau dem Modell eingebettet, mit dem der aktive Index gebaut ist. Während einer Umstellung
+  // (neues Modell in den Einstellungen, Index wartet noch) ist das das alte Modell, danach das neue.
+  var q = null, tq = Date.now(), qe = main.dims && main.emb ? ixQueryEmbedder_(c, main.emb) : null;
+  if (qe) {
     try {
-      var raw = c.embedder.embed([String(text)], EMB_TASK_QUERY_)[0];
-      if (c.embedder.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
+      var raw = qe.embed([String(text)], EMB_TASK_QUERY_)[0];
+      if (qe.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable)) throw exc;
     }
@@ -95,21 +137,28 @@ IndexRetriever.prototype.search = function (text, opts) {
     if (!d) { d = cand[key] = { key: key, seg: seg, i: i, lex: null, cov: 0, vec: null, vecNo: null, card: null, meta: false }; list.push(d); }
     return d;
   };
+  // Zugriffsschutz (Access.gs) vor allem anderen: gilt für jede Fassung, auch nach indexZurueck und aus dem Cache
+  var access = c.access, ok = {};
   var allowed = function (seg, i) {
     var meta = seg.view.meta(), key = meta.key[i];
-    return sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
+    if (!(key in ok)) ok[key] = access.allows(meta.src[i], meta.id[i], meta.sp[i]);
+    return ok[key] && sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
   };
   // Stichwörter: BM25 je Ticket/Seite
-  var tl = Date.now(), N = 0;
-  segs.forEach(function (seg) { N += seg.m.docs; });
+  // Statistik (Zahl der Tickets/Seiten, Dokumentfrequenz, mittlere Länge) über den gültigen Bestand: Haupt-Index ohne
+  // verdeckte Einträge plus Delta. So bewertet BM25 dasselbe Ticket gleich, ob es im Haupt-Index oder im Delta steht.
+  var tl = Date.now(), stats = ixLiveStats_(segs), N = stats.N, avgdl = stats.avgdl;
   var post = segs.map(function (seg) { return seg.view.lex(qTerms); }), df = {};
   qTerms.forEach(function (t) {
     df[t] = 0;
-    post.forEach(function (p) { if (p[t]) df[t] += p[t].split(' ').length; });
+    post.forEach(function (p, si) {
+      if (!p[t]) return;
+      p[t].split(' ').forEach(function (x) { if (!segs[si].mask[segs[si].view.meta().key[Number(x.slice(0, x.indexOf(':')))]]) df[t] += 1; });
+    });
   });
   var useTerms = qTerms.filter(function (t) { return df[t] > 0 && df[t] <= Math.max(3, N * RAG_TERM_SHARE_MAX_); });
   segs.forEach(function (seg, si) {
-    var meta = seg.view.meta(), avgdl = main.avgdl || 1, hits = {};
+    var meta = seg.view.meta(), hits = {};
     useTerms.forEach(function (t) {
       if (!post[si][t]) return;
       var idf = Math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5));
@@ -129,22 +178,13 @@ IndexRetriever.prototype.search = function (text, opts) {
   });
   var tLex = Date.now() - tl;
   // Bedeutung: Abschnitte und Karten in den Gruppen nahe der Anfrage
-  var td = Date.now(), scanned = 0;
+  var td = Date.now(), scanned = 0, ivf = { groups: 0, probed: 0, pruned: 0, budget: false, exact: !!opts.exact };
   if (q) {
     segs.forEach(function (seg) {
       var m = seg.m;
       if (!m.items) return;
-      var order = [0];
-      if (m.groups > 1) {
-        var cent = seg.view.centroids(), gs = [];
-        for (var g = 0; g < m.groups; g++) gs.push([ixDot_(cent, g * m.dims, q, 0, m.dims), g]);
-        gs.sort(function (a, b) { return b[0] - a[0]; });
-        order = gs.map(function (x) { return x[1]; });
-      }
-      var at = 0, seen = 0, docsHit = {}, nDocs = 0;
-      var scan = function (count) {
-        var take = order.slice(at, at + count);
-        at += take.length;
+      var at = 0, seen = 0;
+      var scan = function (take) {
         seg.view.partitions(take).forEach(function (p) {
           for (var k = 0; k < p.ids.length; k++) {
             var id = p.ids[k], i = Math.floor(id / 1024), no = id % 1024;
@@ -152,16 +192,25 @@ IndexRetriever.prototype.search = function (text, opts) {
             var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = get(seg, i);
             if (no === IX_CARD_NO_) { if (d.card === null || sim > d.card) d.card = sim; }
             else if (d.vec === null || sim > d.vec || (sim === d.vec && no < d.vecNo)) { d.vec = sim; d.vecNo = no; }
-            if (!docsHit[i]) { docsHit[i] = true; nDocs += 1; }
           }
           seen += p.ids.length;
         });
       };
-      // mindestens IX_NPROBE_ Gruppen und IX_MIN_SCAN_ aller Vektoren; reicht es nicht für genug Kandidaten, weitere Gruppen
-      var first = 0, sum = 0;
-      while (first < order.length && (first < IX_NPROBE_ || sum < m.items * IX_MIN_SCAN_)) { sum += (m.sizes || [])[order[first]] || 0; first += 1; }
-      scan(Math.max(1, first));
-      while (at < order.length && nDocs < RAG_POOL_ * 2) scan(4);
+      var plan = ixProbePlan_(seg, q, opts.exact);
+      ivf.groups += plan.order.length;
+      // Erst die sicheren Gruppen, dann so lange weiter, wie eine Gruppe nach ihrer Schranke noch etwas unter die
+      // besten RAG_POOL_ bringen könnte (Schwelle = schwächster Platz je Weg), bis zum Suchbudget.
+      scan(plan.order.slice(0, plan.first));
+      at = plan.first;
+      while (at < plan.order.length) {
+        var theta = ixPoolFloor_(list, seg);
+        if (!opts.exact && plan.bound[at] < theta - IX_BOUND_SLACK_) { ivf.pruned += plan.order.length - at; break; }
+        if (!opts.exact && seen >= m.items * IX_MAX_SCAN_) { ivf.budget = true; ivf.pruned += plan.order.length - at; break; }
+        var step = plan.order.slice(at, at + 4);
+        at += step.length;
+        scan(step);
+      }
+      ivf.probed += at;
       scanned += seen;
     });
   }
@@ -189,13 +238,21 @@ IndexRetriever.prototype.search = function (text, opts) {
   });
   var chosen = {}, pick = [];
   var take = function (d) { if (!chosen[d.key]) { chosen[d.key] = true; pick.push(d); } };
-  list.filter(function (d) { return d.meta; }).forEach(take);
-  var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
-  ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
-  ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
-  ranks.lex.slice(0, lexProtect).forEach(take);
+  if (opts.legacy) {
+    // Vergleichsbasis (Messung): Zusammenführung wie vor dem Index, nur Stichwörter und Abschnitte nach RRF, ohne
+    // Karten, ohne Schlüssel-Weg und ohne geschützte Plätze
+    list.forEach(function (d) { d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_); d.meta = false; });
+  } else {
+    list.filter(function (d) { return d.meta; }).forEach(take);
+    var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
+    ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
+    ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
+    ranks.lex.slice(0, lexProtect).forEach(take);
+  }
+  // Auffüllen bis RAG_RERANK_. Treffer über Ticket-Schlüssel und die geschützten Plätze zählen immer, auch wenn es
+  // zusammen mehr als RAG_RERANK_ werden (höchstens Schlüssel + 30 + 20 + 20).
   sortBy(list.filter(function (d) { return d.rrf > 0; }), function (d) { return [-d.rrf, d.key]; }).forEach(function (d) { if (pick.length < RAG_RERANK_) take(d); });
-  pick = sortBy(pick, function (d) { return [-d.rrf, d.key]; });
+  pick = sortBy(pick, function (d) { return [d.meta ? 0 : 1, -d.rrf, d.key]; });
   var tFuse = Date.now() - tf0;
   // Abschnitte der Kandidaten laden: der beste nach Bedeutung und der beste nach Stichwörtern
   var tc = Date.now(), qSet = {}, rows = [];
@@ -218,7 +275,7 @@ IndexRetriever.prototype.search = function (text, opts) {
     var second = lexBest && lead && lexBest[0] !== lead[0] ? lexBest : null;
     var base = { source: meta.src[i], doc_id: meta.id[i], title: meta.title[i], url: meta.url[i], status: meta.st[i], res: meta.res[i],
       stream: meta.sr[i], epic: meta.ep[i], space: meta.sp[i], updated: meta.up[i] ? new Date(meta.up[i]) : null, card: meta.card[i] || '',
-      card_sim: d.card, rrf: d.rrf, lex: d.lex, cov: d.cov };
+      card_sim: d.card, rrf: d.rrf, lex: d.lex, cov: d.cov, by_key: !!d.meta };
     [lead, second].forEach(function (ch, n) {
       if (!ch && n > 0) return;
       var row = {};
@@ -245,21 +302,23 @@ IndexRetriever.prototype.search = function (text, opts) {
   }
   var load = 0, files = 0, hitsC = 0, parse = 0;
   segs.forEach(function (seg) { load += seg.view.timing.load; files += seg.view.timing.files; hitsC += seg.view.timing.cache_hits; parse += seg.view.timing.parse; });
-  var timing = { docs: N, vectors_scanned: scanned, index: this.loadMs || 0, build: (tSeg - t0) + load, embed: tEmbed, lexical: tLex, dense: tDense,
+  var timing = { docs: N, vectors_scanned: scanned, ivf: ivf, index: this.loadMs || 0, build: (tSeg - t0) + load, embed: tEmbed, lexical: tLex, dense: tDense,
     fuse: tFuse, content: tContent, files: files, cache_hits: hitsC, parse: parse };
   timing.score = Math.max(0, Date.now() - t0 - timing.build - tEmbed);
   if (notes.length) notes.forEach(function (x) { if (c.notices.indexOf(x) < 0) c.notices.push(x); });
   return { rows: rows, vector: !!q, lexical: qTerms.length > 0, terms: qTerms.length, embedder: c.embedder.name, timing: timing, trace: trace,
-    candidates: pick.map(function (d) { return d.key; }) };
+    candidates: pick.map(function (d) { return d.key; }),
+    dense: opts.trace ? ranks.vec.slice(0, RAG_POOL_).map(function (d) { return d.key; }) : null };
 };
 
 /** Volle Texte einzelner Tickets (Vorbilder für die Formulierung), aus den Abschnitten im Index. */
 IndexRetriever.prototype.issueTexts = function (keys) {
-  var segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
+  var self = this, segs = this.segments_(), out = [], want = keys.map(function (k) { return 'jira:' + k; });
   want.forEach(function (key) {
     for (var s = segs.length - 1; s >= 0; s--) {
       var meta = segs[s].view.meta(), i = meta.pos[key];
       if (i === undefined || segs[s].mask[key]) continue;
+      if (!self.c.access.allows(meta.src[i], meta.id[i], meta.sp[i])) break;
       var chunks = segs[s].view.content([key])[key] || [], last = '';
       var body = chunks.map(function (ch) {
         var t = ch[3] && ch[3].length ? storeMarkHeadings_(ch[2], ch[3], 'jira') : (ch[1] && ch[1] !== last ? 'h3. ' + ch[1] + '\n' : '') + ch[2];

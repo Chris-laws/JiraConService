@@ -68,9 +68,11 @@ function route_(method, path, p) {
   var c = buildContainer();
   var req = { method: method, path: path, params: p, c: c };
   // Zugang vor allem anderen: ohne Freigabe keine Suche, keine Seite, kein Abruf
-  if (!mayUse(c.settings, viewer_(c).email)) {
+  var who = viewer_(c);
+  if (!mayUse(c.settings, who.email)) {
     return { fatal: 'Kein Zugang: Diese App ist nur für freigegebene Personen. Bitte an die verantwortliche Person wenden.', denied: true };
   }
+  c.viewerEmail = who.email; // Bereiche dieser Person gelten für jede Suche (c.access)
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
@@ -183,7 +185,8 @@ function matchRun_(req) {
 function dataPage_(req) {
   var c = req.c;
   var cache = CacheService.getScriptCache();
-  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars;
+  var key = 'eda:' + (c.store ? 'drive' : 'mem') + ':' + cacheVersion_(cache, 'jira') + ':' + cacheVersion_(cache, 'confluence') + ':' + chunkMarker_(c.settings).length + chunkConfig_(c.settings).chars +
+    ':' + c.access.fingerprint(); // Sperrliste und Bereiche: nie einen Bericht mit inzwischen gesperrten Inhalten zeigen
   var report = null, error = null;
   if (last_(req.params, 'neu') !== '1') {
     try { report = JSON.parse(cache.get(key) || 'null'); } catch (e) { report = null; }

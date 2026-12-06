@@ -25,7 +25,7 @@ function issue(t) {
 }
 
 function page(p) {
-  return { id: p.id, title: p.title, body: { storage: { value: p.html } }, version: { when: '2026-11-30T10:00:00.000+01:00' },
+  return { id: p.id, title: p.title, restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } }, body: { storage: { value: p.html } }, version: { when: '2026-11-30T10:00:00.000+01:00' },
     ancestors: p.ancestors.map((title) => ({ title })), metadata: { labels: { results: p.labels.map((name) => ({ name })) } }, _links: { webui: '/pages/' + p.id } };
 }
 

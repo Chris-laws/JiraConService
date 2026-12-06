@@ -44,12 +44,13 @@ function groupHits_(rows, th, found, reranked) {
     if (!byDoc[id]) {
       byDoc[id] = { id: r.doc_id, source: r.source, title: r.title, url: r.url, status: r.status || null, stream: r.stream || null,
         epic: r.epic || null, space: r.space || null, updated: r.updated || null, pos: pos, sim: null, cov: 0, rerank: null, rrf: 0,
-        by_keyword: false, by_meaning: false, passages: [] };
+        by_keyword: false, by_meaning: false, by_key: false, passages: [] };
       order.push(id);
     }
     var d = byDoc[id];
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
+    if (r.by_key) d.by_key = true;
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
     d.rrf = Math.max(d.rrf, r.rrf);
@@ -60,6 +61,7 @@ function groupHits_(rows, th, found, reranked) {
   order.forEach(function (id) {
     var d = byDoc[id];
     d.level = ragLevel_(d.sim, d.cov, d.rerank, th, found.vector, found.terms);
+    if (!d.level && d.by_key) d.level = 'related'; // ausdrücklich genannt: immer zeigen
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);
@@ -72,7 +74,8 @@ function groupHits_(rows, th, found, reranked) {
     hits.push(d);
   });
   var weight = { duplicate: 0, similar: 1, related: 2 };
-  return sortBy(hits.map(function (h, n) { h.n = n; return h; }), function (h) { return [reranked ? 0 : weight[h.level], h.n]; })
+  // Ausdrücklich genannte Tickets (Schlüssel in der Anfrage) stehen vorn und fallen nie aus den ersten RAG_DOCS_
+  return sortBy(hits.map(function (h, n) { h.n = n; return h; }), function (h) { return [h.by_key ? 0 : 1, reranked ? 0 : weight[h.level], h.n]; })
     .slice(0, RAG_DOCS_).map(function (h) { delete h.n; return h; });
 }
 
@@ -147,6 +150,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var sources = (opts.sources || []).filter(function (x) { return RAG_SOURCES_.indexOf(x) >= 0; });
   if (!sources.length) sources = RAG_SOURCES_;
   var found = c.retriever.search(text, { sources: sources });
+  found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
   var tRank = Date.now();
   var rr = rerank_(c, text, found.rows);
   var timing = found.timing || {};

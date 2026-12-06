@@ -209,7 +209,10 @@ function indexZurueck() {
   try {
     var ptr = c.store.read_(IX_ACTIVE_);
     if (!ptr || !ptr.prev) { Logger.log('Es gibt keine vorige Fassung.'); return { switched: false }; }
-    ixSwitch_(c.store, { main: ptr.prev.main, delta: ptr.prev.delta, gone: ptr.prev.gone || [] }, ptr);
+    // Was in der aktuellen Fassung entfernt ist, bleibt auch in der vorigen verdeckt (Löschungen nicht rückgängig machen).
+    // Eingeschränktes hält zusätzlich die Sperrliste (Access.gs) fern, unabhängig von der Fassung.
+    var gone = distinct_((ptr.prev.gone || []).concat(ptr.gone || []));
+    ixSwitch_(c.store, { main: ptr.prev.main, delta: ptr.prev.delta, gone: gone }, ptr);
     Logger.log('Zurückgeschaltet auf die Fassung vom ' + (ptr.prev.at || 'unbekannt') + '.');
     return { switched: true, at: ptr.prev.at };
   } finally {

@@ -384,8 +384,20 @@ ConfluenceRest.prototype.page_ = function (r, space) {
     url: ui && r._links && r._links.webui ? ui + r._links.webui : '', updated: r.version && r.version.when ? parseTime(r.version.when) : null,
     path: (r.ancestors || []).map(function (a) { return String(a.title || ''); }).filter(String).slice(-4),
     labels: ((((r.metadata || {}).labels || {}).results) || []).map(function (l) { return String(l.name || ''); }).filter(String).slice(0, 10),
-    jira_keys: jiraKeysIn_(r.body.storage.value) };
+    jira_keys: jiraKeysIn_(r.body.storage.value),
+    anc: (r.ancestors || []).map(function (a) { return String(a.id || ''); }).filter(String),
+    rights: confluenceRights_(r) !== null, restricted: confluenceRights_(r) !== false };
 };
+/**
+ * Leserechte einer Seite (nur die Seite selbst; geerbte prüft der Abgleich über die Elternseiten). true = eingeschränkt,
+ * false = offen, null = nicht lesbar (zählt als eingeschränkt: lieber zu viel ausgelassen als zu viel gezeigt).
+ */
+function confluenceRights_(r) {
+  var read = r && r.restrictions && r.restrictions.read && r.restrictions.read.restrictions;
+  if (!read || !read.user || !read.group) return null;
+  var n = function (x) { return (x.results || []).length || Number(x.size) || 0; };
+  return n(read.user) + n(read.group) > 0;
+}
 /** Blättert durch eine Liste (nur GET). Weiter nur, solange Confluence eine nächste Seite anbietet (_links.next). */
 /** Jira-Schlüssel, die eine Confluence-Seite nennt oder verlinkt (z. B. ABC-123), höchstens 20. */
 function jiraKeysIn_(html) {
@@ -396,7 +408,7 @@ function jiraKeysIn_(html) {
 ConfluenceRest.prototype.paged_ = function (path, params, space, into) {
   var self = this, auth = confluenceAuth_(this.s);
   for (var start = 0, n = 0; n < 200; n++, start += self.limit) {
-    var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels' };
+    var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels,restrictions.read.restrictions.user,restrictions.read.restrictions.group' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
     var data = requestJson('GET', this.rest_() + path, { headers: auth.headers, params: q });
