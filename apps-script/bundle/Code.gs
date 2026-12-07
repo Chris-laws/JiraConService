@@ -4587,6 +4587,7 @@ function kartenErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Karten brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   if (!c.llm.available) throw new ConfigError('Die Karten schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
+  measureNoLimit_(c); // Arbeit im Editor: zählt nicht gegen das KI-Tageslimit je Person
   var started = Date.now(), built = c.corpus.build_(), file = cardsRead_(c.store);
   var docs = built.docs.filter(function (d) { return d.source === 'jira'; }), have = {}, removed = 0;
   docs.forEach(function (d) { have[d.id] = true; });
@@ -4640,7 +4641,7 @@ function kartenErzeugen() {
   var left = open().length, keys = Object.keys(file.cards).filter(function (k) { return file.cards[k].r; }), empty = Object.keys(file.cards).length - keys.length;
   var text = 'Karten: ' + made + ' neu, ' + keys.length + ' von ' + docs.length + ' Tickets haben eine Karte' + (empty ? ', ' + empty + ' Tickets ohne erkennbares Anliegen' : '') +
     (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
-    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes wegeVergleichen ausführen.');
+    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes indexAktualisieren (IndexBuild.gs) ausführen, dann messenNeu und messungVergleichen (Measure.gs).');
   var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
   return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };

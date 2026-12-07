@@ -1241,7 +1241,7 @@ test('Karten erzeugen: je Ticket eine Kurzfassung in Paketen, nur die eigene Dat
   w.llm = w.writer;
   const d = w.rt.kartenErzeugen();
   assert.ok(d.made === 1 && d.total === 30 && d.done, JSON.stringify(d));
-  assert.ok(/Fertig\. Als Nächstes wegeVergleichen/.test(w.rt.__logs.join('\n')));
+  assert.ok(/Fertig\. Als Nächstes indexAktualisieren \(IndexBuild\.gs\)/.test(w.rt.__logs.join('\n')));
   const n = w.prompts.length;
   assert.strictEqual(w.rt.kartenErzeugen().made, 0);
   assert.strictEqual(w.prompts.length, n, 'alles da: kein weiterer Aufruf');
