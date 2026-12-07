@@ -237,3 +237,123 @@ function lasttestSame_(a, b) {
   for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+
+// ---------- Große Qualitätsprüfung in Etappen ----------
+
+/**
+ * Im Editor einmal ausführen (Measure.gs): Karten erzeugen, Index neu bauen, Prüffälle auf QUAL_WISHES_ Wünsche
+ * auffüllen und die App auf allen Fällen messen. Läuft in Etappen von selbst weiter (Zeitauslöser qualitaetWeiter),
+ * jede Etappe unter der 6-Minuten-Grenze. Stand und Ergebnis: qualitaetZeigen.
+ * Schreibt nur die eigenen Dateien (Karten, Index, Prüffälle, Messverlauf); Jira und Confluence werden nicht gefragt.
+ */
+var QUAL_WISHES_ = 100;          // so viele Wunsch-Prüffälle
+var QUAL_CASES_ = 200;           // Fälle insgesamt (Wünsche plus Duplikat- und Stream-Fälle)
+var QUAL_RUN_SECONDS_ = 270;     // Arbeitszeit je Etappe
+var QUAL_RUNS_MAX_ = 40;         // Sicherheitsgrenze für die Kette
+var QUAL_STEPS_ = ['karten', 'index', 'faelle', 'messen'];
+
+function qualitaetPruefen() { return qualRun_(true); }
+function qualitaetWeiter() { return qualRun_(false); }
+
+function qualState_(store) { var h = evalHistory_(store); return h.qual || null; }
+function qualSave_(store, state) {
+  var h = evalHistory_(store);
+  h.qual = state;
+  store.write_(EVAL_FILE_, h);
+  store.save();
+}
+function qualNext_(again) {
+  ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === 'qualitaetWeiter') ScriptApp.deleteTrigger(tr); });
+  if (again) ScriptApp.newTrigger('qualitaetWeiter').timeBased().after(60 * 1000).create();
+}
+
+function qualRun_(fresh) {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Qualitätsprüfung braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  measureNoLimit_(c);
+  var t0 = Date.now(), state = fresh ? null : qualState_(c.store);
+  if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
+  state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
+  state.runs += 1;
+  if (state.runs > QUAL_RUNS_MAX_) {
+    state.step = 'fertig'; state.error = 'nach ' + QUAL_RUNS_MAX_ + ' Etappen angehalten';
+    qualSave_(c.store, state); qualNext_(false); Logger.log('Qualitätsprüfung angehalten: ' + state.error); return state;
+  }
+  qualNext_(true); // Ersatz, falls diese Etappe abbricht; wird am Ende ersetzt
+  var note = '', moveOn = false, lock = LockService.getScriptLock();
+  // Nicht gleichzeitig mit dem Abgleich: beide schreiben in den Speicher. Der Abgleich entfällt solange und holt es danach nach.
+  if (!lock.tryLock(30000)) {
+    note = 'Abgleich läuft gerade, nächste Etappe';
+  } else try {
+    if (state.step === 'karten') {
+      var k = kartenErzeugen();
+      note = 'Karten: ' + k.total + ' von ' + k.tickets + ' Tickets';
+      moveOn = k.done || (!k.made && k.failed);
+    } else if (state.step === 'index') {
+      var r = indexBuild_(c, { full: true, deadline: t0 + QUAL_RUN_SECONDS_ * 1000 });
+      note = indexSummary_(r);
+      moveOn = r.state !== 'teilweise';
+    } else if (state.step === 'faelle') {
+      var g = goldErzeugen();
+      var wishes = goldRead_(c.store).cases.length;
+      note = 'Prüffälle: ' + wishes + ' Wünsche' + (wishes < QUAL_WISHES_ && !g.made ? ' (mehr geeignete Tickets gibt es nicht, Ziel ' + QUAL_WISHES_ + ')' : '');
+      moveOn = wishes >= QUAL_WISHES_ || !g.made;
+    } else if (state.step === 'messen') {
+      var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, from: state.from || 0, carry: state.carry || null, fp: state.fp || null, save: false,
+        label: 'Qualitätsprüfung', deadline: t0 + QUAL_RUN_SECONDS_ * 1000 });
+      state.fp = run.case_fp;
+      note = 'Messung: ' + run.cases + ' von ' + run.planned + ' Fällen' + (run.restarted ? ' (Fälle hatten sich geändert, von vorn)' : '');
+      if (run.stopped) { state.error = run.stopped; moveOn = true; }
+      if (run.next === null || run.stopped) {
+        delete run.carry; delete run.next;
+        var hist = evalHistory_(c.store);
+        hist.runs.push(run);
+        hist.qual = state;
+        state.result = run;
+        state.carry = null; state.from = 0;
+        c.store.write_(EVAL_FILE_, hist);
+        moveOn = true;
+      } else {
+        state.from = run.next; state.carry = run.carry;
+      }
+    }
+  } catch (exc) {
+    if (exc instanceof ConfigError || exc instanceof WriteDisabled) { qualNext_(false); throw exc; }
+    note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
+  } finally { lock.releaseLock(); }
+  if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
+  state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
+  qualSave_(c.store, state);
+  qualNext_(state.step !== 'fertig');
+  var text = 'Qualitätsprüfung, Etappe ' + state.runs + ': ' + note + '. ' + (state.step === 'fertig' ? 'Fertig, Ergebnis mit qualitaetZeigen (Measure.gs).' : 'Weiter mit „' + state.step + '“ in einer Minute, von selbst.');
+  Logger.log(text);
+  if (state.step === 'fertig' && state.result) Logger.log(qualText_(state.result));
+  return state;
+}
+
+/** Wilson-Bereich (95 %) für einen Anteil p aus n Fällen: [unten, oben]. */
+function qualWilson_(p, n) {
+  if (!n) return null;
+  var z = 1.96, d = 1 + z * z / n, mid = (p + z * z / (2 * n)) / d, w = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return [Math.max(0, mid - w), Math.min(1, mid + w)];
+}
+
+function qualText_(run) {
+  var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
+  lines.push('Unsicherheit (95 %-Bereich):');
+  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['recall10', run.dup_cases]].forEach(function (x) {
+    var v = m[x[0]], b = v === null || v === undefined ? null : qualWilson_(v, x[1] || 0);
+    if (b) lines.push('- ' + (EVAL_NAMES_[x[0]] || x[0]) + ': ' + f(v) + ' (' + f(b[0]) + ' bis ' + f(b[1]) + ', ' + x[1] + ' Fälle)');
+  });
+  return lines.join('\n');
+}
+
+/** Im Editor (Measure.gs): Stand der Qualitätsprüfung und, wenn fertig, das Ergebnis. */
+function qualitaetZeigen() {
+  var c = buildContainer(), state = c.store ? qualState_(c.store) : null;
+  if (!state) { Logger.log('Noch keine Qualitätsprüfung. Starten mit qualitaetPruefen (Measure.gs).'); return null; }
+  var lines = ['Qualitätsprüfung gestartet ' + state.started + ', ' + state.runs + ' Etappen, Schritt: ' + state.step + (state.error ? ' (' + state.error + ')' : '')].concat(state.log || []);
+  if (state.result) lines.push('', qualText_(state.result));
+  Logger.log(lines.join('\n'));
+  return state;
+}

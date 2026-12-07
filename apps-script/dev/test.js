@@ -2476,6 +2476,89 @@ test('Bewertung: dieselbe feste Fallmenge mit Fingerabdruck, Kandidaten-Kennzahl
   assert.ok(text.indexOf('[' + a.case_fp + ']') > 0 && /unter den Kandidaten/.test(text), text);
 });
 
+test('Messung in Etappen: gleiche Kennzahlen wie in einem Lauf; geänderte Fallmenge fängt von vorn an', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const whole = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false });
+  assert.ok(whole.next === null && whole.planned > 12, JSON.stringify([whole.next, whole.planned]));
+  // Zeitgrenze als Zähler: jede Etappe schafft 5 Fälle.
+  const budget = (n) => { let k = 0; return { valueOf: () => (k++ < n ? Infinity : 0) }; };
+  let from = 0, carry = null, fp = null, stages = 0, run;
+  do {
+    run = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false, from, carry, fp, deadline: budget(5) });
+    from = run.next; carry = run.carry; fp = run.case_fp; stages += 1;
+  } while (run.next !== null && stages < 50);
+  assert.ok(stages >= 3, 'in mehreren Etappen: ' + stages);
+  assert.strictEqual(run.cases, whole.cases);
+  for (const k of Object.keys(whole.metrics)) if (!/^ms_/.test(k)) assert.strictEqual(run.metrics[k], whole.metrics[k], k);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(run.wish_misses)), JSON.parse(JSON.stringify(whole.wish_misses)));
+  // Zwischenstand zu einer anderen Fallmenge: wird verworfen, die Messung beginnt von vorn.
+  const part = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false, deadline: budget(4) });
+  const again = w.rt.evalRun_(w.rt.buildContainer(), { max: 1000, save: false, from: part.next, carry: part.carry, fp: 'anders' });
+  assert.ok(again.restarted && again.cases === whole.cases, JSON.stringify([again.restarted, again.cases]));
+});
+
+test('Qualitätsprüfung: Karten, Index, Prüffälle und Messung laufen in Etappen von selbst durch; Ergebnis mit 95-%-Bereich', () => {
+  const w = cardsWorld();
+  let n = 0;
+  w.llm = (prompt) => {
+    if (/### ADF-\d+/.test(prompt)) return w.writer(prompt);
+    n += 1;
+    return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+  };
+  const before = w.drive['eval-ordner-0001'].map((f) => f.name);
+  w.log.length = 0;
+  w.rt.QUAL_WISHES_ = 25;
+  // Messung: höchstens 6 Fälle je Etappe, damit sie sich über mehrere Etappen zieht.
+  const inner = w.rt.evalRun_;
+  w.rt.evalRun_ = (c, opts) => { let k = 0; return inner(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 6 ? Infinity : 0) } })); };
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
+  let st = w.rt.qualitaetPruefen(), runs = 1;
+  const steps = [st.step];
+  assert.strictEqual(weiter().length, 1, 'genau ein Folgelauf geplant');
+  assert.strictEqual(weiter()[0].after, 60000);
+  while (weiter().length && runs < 40) { st = w.rt.qualitaetWeiter(); runs += 1; steps.push(st.step); }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  assert.ok(!st.error, st.error);
+  assert.strictEqual(weiter().length, 0, 'am Ende kein Auslöser mehr');
+  assert.ok(steps[0] === 'index' && steps.indexOf('faelle') > steps.indexOf('index') && steps.indexOf('messen') > steps.indexOf('faelle'), steps.join(','));
+  assert.ok(steps.filter((x) => x === 'messen').length >= 3, 'Messung in mehreren Etappen: ' + steps.join(','));
+  assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
+  const names = w.drive['eval-ordner-0001'].map((f) => f.name).filter((x) => before.indexOf(x) < 0);
+  assert.ok(names.every((x) => /^reqalign-/.test(x)), names.join(','));
+  assert.ok(Object.keys(w.cards()).length === 30, 'Karten für alle Tickets');
+  const gold = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text);
+  assert.ok(gold.cases.length >= 10 && /mehr geeignete Tickets gibt es nicht, Ziel 25/.test(st.log.join('\n')), 'Prüffälle aufgefüllt, bis keine Tickets mehr passen: ' + gold.cases.length + ' ' + st.log.join(' | '));
+  const hist = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-eval.json').text);
+  const last = hist.runs[hist.runs.length - 1];
+  assert.strictEqual(last.label, 'Qualitätsprüfung');
+  assert.ok(last.cases === last.planned && last.wish_cases >= 10, JSON.stringify([last.cases, last.planned, last.wish_cases]));
+  assert.ok(!('carry' in last) && !('next' in last) && !hist.qual.carry, 'kein Zwischenstand im Verlauf');
+  w.rt.__logs.length = 0;
+  w.rt.qualitaetZeigen();
+  const text = w.rt.__logs.join('\n');
+  assert.ok(/Schritt: fertig/.test(text) && /95 %-Bereich/.test(text) && /Wunsch@10: [\d,]+ \([\d,]+ bis [\d,]+, \d+ Fälle\)/.test(text), text);
+  // Noch einmal weiter: nichts offen, kein neuer Auslöser.
+  w.rt.qualitaetWeiter();
+  assert.strictEqual(weiter().length, 0);
+});
+
+test('Qualitätsprüfung: läuft der Abgleich, wartet die Etappe; Wilson-Bereich stimmt', () => {
+  const w = cardsWorld();
+  w.llm = w.writer;
+  const lockBusy = w.rt.LockService.getScriptLock;
+  w.rt.LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock: () => {} });
+  const st = w.rt.qualitaetPruefen();
+  assert.strictEqual(st.step, 'karten');
+  assert.ok(/Abgleich läuft gerade/.test(st.log.join('\n')));
+  assert.strictEqual(w.prompts.length, 0, 'nichts gemacht');
+  assert.strictEqual(w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter').length, 1, 'nächste Etappe geplant');
+  w.rt.LockService.getScriptLock = lockBusy;
+  const b = w.rt.qualWilson_(0.7, 100);
+  assert.ok(Math.abs(b[0] - 0.604) < 0.002 && Math.abs(b[1] - 0.781) < 0.002, JSON.stringify(b));
+  assert.strictEqual(w.rt.qualWilson_(0.5, 0), null);
+});
+
 test('Karten Aufbau 2: fachliche Felder im Text der Karte, leere Felder fallen weg; kartenNeuSchreiben markiert nur ältere Karten', () => {
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
   const text = rt.cardText_('Titel', { r: 'Stores need holidays', o: 'Bestellvorschlag', p: 'Disposition', ch: 'Feiertage berücksichtigen', cs: '', ts: 'Vorschlag ohne Feiertage', cn: ['nur AT'], sy: [], kw: ['Feiertag', 'holiday'] });

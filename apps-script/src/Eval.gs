@@ -376,8 +376,8 @@ function evalCaseSet_(c, built, max) {
 function evalRun_(c, opts) {
   opts = opts || {};
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
-  var started = Date.now(), deadline = started + EVAL_SECONDS_ * 1000;
-  var built = c.corpus.build_();
+  var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
+  var built = opts.built || c.corpus.build_();
   var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
@@ -385,8 +385,16 @@ function evalRun_(c, opts) {
   // statt Gruppen (plus Vergleich mit den Gruppen: ANN-Recall). Alle Modi auf denselben Fällen (Fingerabdruck).
   var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
+  // Fortsetzung einer Messung in Etappen (messenGross): Zwischenstand des vorigen Laufs übernehmen.
+  var carry = opts.carry || null, from = opts.from || 0, restarted = false;
+  // Hat sich die Fallmenge zwischen zwei Etappen geändert (Abgleich dazwischen), passt der Zwischenstand nicht mehr: von vorn.
+  if (carry && opts.fp && opts.fp !== set.fp) { carry = null; from = 0; restarted = true; }
+  if (carry) {
+    sums = carry.sums; counts = carry.counts; times = carry.times; streamsSeen = carry.streams; done = carry.done; misses = carry.misses;
+    wishMisses = carry.wishMisses; plain = carry.plain; scanned = carry.scanned; budgetHits = carry.budgetHits; loadMs = carry.loadMs; rerankUsed = carry.rerankUsed;
+  }
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
-  for (var i = 0; i < cases.length; i++) {
+  for (var i = from; i < cases.length; i++) {
     if (Date.now() > deadline) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
@@ -458,14 +466,20 @@ function evalRun_(c, opts) {
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
   var vx = {};
-  Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0); });
+  Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0) + (carry && carry.vx ? carry.vx[k] || 0 : 0); });
   var run = { at: new Date().toISOString(), cases: done, mode: mode, vertex: vx, drive_files: PERF_.driveFiles - files0, index_load_ms: loadMs,
     vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
+  if (restarted) run.restarted = true;
+  // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
+  run.next = i < cases.length && !stopped ? i : null;
+  run.carry = { sums: sums, counts: counts, times: times, streams: streamsSeen, done: done, misses: misses, wishMisses: wishMisses, plain: plain,
+    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx };
   if (opts.save !== false) {
-    var hist = evalHistory_(c.store);
-    hist.runs.push(run);
+    var hist = evalHistory_(c.store), kept = {};
+    Object.keys(run).forEach(function (k) { if (k !== 'carry' && k !== 'next') kept[k] = run[k]; });
+    hist.runs.push(kept);
     if (hist.runs.length > EVAL_KEEP_) {
       var base = evalBaseline_(hist);
       hist.runs = hist.runs.slice(-EVAL_KEEP_);
