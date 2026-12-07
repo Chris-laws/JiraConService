@@ -76,6 +76,7 @@ function route_(method, path, p) {
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
+  if (method === 'POST' && path === '/test') return testRun_(req);
   if (method === 'GET' && path === '/daten') return mayViewData(c.settings, viewer_(c).role) ? dataPage_(req) : render_(req, 'notfound', {});
   return render_(req, 'notfound', {});
 }
@@ -139,7 +140,7 @@ var MATCH_MIN_CHARS_ = 12;
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
+    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings), guideline: TEST_GUIDELINE_, mask: TEST_MASK_, sample: req.c.settings.dataSource === 'mock' };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', ctx);
 }
@@ -180,6 +181,25 @@ function matchRun_(req) {
   var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
   var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
+}
+
+/** Liest eine Liste, die die Oberfläche als JSON-Text schickt; alles andere wird zur leeren Liste. */
+function jsonList_(text) {
+  try { var v = JSON.parse(String(text || '[]')); return Array.isArray(v) ? v : []; } catch (exc) { return []; }
+}
+
+/** Testfälle aus bestätigten Kriterien. Gleicher Zugang und gleicher Überlastschutz wie der Abgleich; es wird nichts gespeichert. */
+function testRun_(req) {
+  var c = req.c, p = req.params;
+  var busy = overloadCheck_(c.viewerEmail, c.settings.dataSource !== 'mock');
+  if (busy) return { json: { error: busy }, status: 200 };
+  try {
+    return { json: testsDerive_(c, { text: last_(p, 'text'), criteria: jsonList_(last_(p, 'kriterien').slice(0, 20000)),
+      parts: jsonList_(last_(p, 'teile').slice(0, 8000)), guideline: last_(p, 'leitlinie') }), status: 200 };
+  } catch (exc) {
+    if (exc.name !== 'ValueError') throw exc;
+    return { json: { error: exc.message }, status: 200 };
+  }
 }
 
 /**

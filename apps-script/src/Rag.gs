@@ -164,9 +164,14 @@ function ragAnalyse_(c, text, modus, opts) {
     // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
-    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.models);
+    var written = extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base;
+    var draft = c.ticketWriter.draft(written, country, guide.models);
     out.guide = { examples: guide.examples, sections: guide.sections };
+    // Testbarkeit: unscharfe Stellen zählen nur, wenn sie wörtlich in dem stehen, was die Person geschrieben hat.
+    var said = text + '\n' + written;
+    var issues = qualityIssues_(said, draft.unclear), criteria = qualityCriteria_(draft.acceptance_criteria);
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
+      story: qualityStory_(draft), criteria: criteria, issues: issues, quality: qualityState_(issues, criteria),
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
       markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points) };
   }

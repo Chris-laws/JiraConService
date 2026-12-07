@@ -404,7 +404,7 @@ test('Seite ohne Kommentare (minify): Skripte bleiben gültig, die Oberfläche z
     return app.innerHTML;
   };
   const full = drawn(false);
-  assert.ok(/ADF-1021/.test(full) && /data-copy=/.test(full) && /h-verdict/.test(full) && /class="composer"/.test(full), full.slice(0, 300));
+  assert.ok(/ADF-1021/.test(full) && /data-go="\/anforderung"/.test(full) && /h-verdict/.test(full) && /class="composer"/.test(full), full.slice(0, 300));
   assert.strictEqual(drawn(true), full);
   assert.strictEqual(stripJs("var a = 1 / 2; // x\nvar r = /\\/\\/[^/]*/g; /* y */ var s = '// z';\nvar t = `a ${ {b: 1}.b } // c`;"),
     "var a = 1 / 2;\nvar r = /\\/\\/[^/]*/g;  var s = '// z';\nvar t = `a ${ {b: 1}.b } // c`;");
@@ -1807,6 +1807,166 @@ test('Confluence-Portal: Schlüssel als Query-Parameter und ohne Schlüssel nur 
   const auth = q.rt.confluenceAuth_({ confluenceApiBase: PORTAL, confluencePat: 'p', confluenceApiKeyHeader: 'x-api-key', confluenceApiKey: '' });
   assert.deepStrictEqual(Object.keys(auth.params), []);
   assert.strictEqual(auth.headers.Authorization, 'Bearer p');
+});
+
+// ---------- Anforderung prüfen und Testfälle ableiten ----------
+
+test('Testbarkeit: Wortregeln finden unscharfe Stellen, Stellen des Sprachmodells zählen nur wörtlich', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Als Dispo möchten wir, dass Aktionsartikel zeitnah im System sichtbar sind, damit die Planung besser wird. Bitte wie bisher in der alten Lösung.';
+  const rules = JSON.parse(JSON.stringify(rt.qualityIssues_(text, [])));
+  assert.deepStrictEqual(rules.map((i) => [i.level, i.quote]), [['rot', 'zeitnah'], ['rot', 'wie bisher'], ['gelb', 'besser']]);
+  assert.ok(rules.every((i) => i.problem && i.suggestion && i.by === 'regel'));
+  // Sprachmodell: wörtliche Stelle zählt und steht vorn, erfundene Stelle fällt weg, doppelte Stelle (Regel) erscheint nur einmal
+  const mixed = JSON.parse(JSON.stringify(rt.qualityIssues_(text, [
+    { quote: '„Dispo“', level: 'gelb', problem: 'Rolle unscharf: Zentrale oder Land?', suggestion: 'Disponent im Land' },
+    { quote: 'in Echtzeit', level: 'rot', problem: 'steht gar nicht im Text', suggestion: '' },
+    { quote: 'zeitnah im System', level: 'rot', problem: 'Nicht messbar.', suggestion: 'spätestens 15 Minuten nach Freigabe' },
+    { quote: 'Planung', level: 'gelb', problem: '', suggestion: 'ohne Problem zählt es nicht' }, 'kein Objekt', null])));
+  assert.deepStrictEqual(mixed.map((i) => i.quote), ['zeitnah im System', 'wie bisher', 'Dispo', 'besser']);
+  assert.strictEqual(mixed[0].by, 'gemini');
+  assert.strictEqual(mixed[0].suggestion, 'spätestens 15 Minuten nach Freigabe');
+  // Klarer Text: keine Befunde. Höchstens QUALITY_MAX_ Einträge.
+  assert.strictEqual(rt.qualityIssues_('Der Artikel erscheint spätestens 15 Minuten nach der Freigabe in der Übersicht.', []).length, 0);
+  const many = 'zeitnah wie bisher irgendwie besser usw mehrere'.split(' ').map((w) => ({ quote: w, level: 'rot', problem: 'x' }));
+  assert.ok(rt.qualityIssues_('zeitnah wie bisher irgendwie besser usw mehrere flexibel oft bald', many.concat([{ quote: 'flexibel', problem: 'y' }, { quote: 'oft', problem: 'y' }, { quote: 'bald', problem: 'y' }])).length <= rt.QUALITY_MAX_);
+});
+
+test('Testbarkeit: Kriterien im Muster Gegeben, Wenn, Dann; die Fassung in einem Satz; Gesamtstand', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const k = JSON.parse(JSON.stringify(rt.qualityCriteria_([
+    'Gegeben ein Aktionsartikel ist freigegeben, wenn der Start 21 Tage entfernt ist, dann erscheint er nach 15 Minuten in der Übersicht.',
+    'Wenn die Aktion storniert wird, dann verschwindet der Artikel',
+    'Die Menge muss größer als null sein', '', null])));
+  assert.deepStrictEqual(k.map((x) => x.id), ['K1', 'K2', 'K3']);
+  assert.deepStrictEqual([k[0].given, k[0].when, k[0].then], ['ein Aktionsartikel ist freigegeben', 'der Start 21 Tage entfernt ist', 'erscheint er nach 15 Minuten in der Übersicht']);
+  assert.deepStrictEqual([k[1].given, k[1].when, k[1].then], ['', 'die Aktion storniert wird', 'verschwindet der Artikel']);
+  assert.deepStrictEqual([k[2].given, k[2].when, k[2].then], ['', '', 'Die Menge muss größer als null sein']);
+  assert.strictEqual(rt.qualityStory_({ role: 'Disponent im Land', goal: 'Aktionsartikel früher sehen.', benefit: 'ich planen kann' }), 'Als Disponent im Land möchte ich Aktionsartikel früher sehen, damit ich planen kann.');
+  assert.strictEqual(rt.qualityStory_({ role: 'Disponent', goal: '', benefit: 'x' }), '');
+  const st = (i, c) => rt.qualityState_(i, c).state;
+  assert.strictEqual(st([{ level: 'rot' }, { level: 'gelb' }], k), 'nicht_testbar');
+  assert.strictEqual(st([{ level: 'gelb' }], k), 'unscharf');
+  assert.strictEqual(st([], k), 'testbar');
+  assert.strictEqual(st([], []), 'ohne_kriterien');
+});
+
+test('Anforderung: der Entwurf trägt Fassung, Kriterien und unscharfe Stellen; ohne Sprachmodell nach festen Regeln', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const text = 'Im Wareneingang sollen Teillieferungen einer Palette zeitnah erfasst werden können, damit offene Restmengen sichtbar bleiben.';
+  const d = call(rt, 'POST', '/abgleich', { text: [text], modus: ['wunsch'] }).ctx.result.draft;
+  assert.ok(d && d.markup && Array.isArray(d.criteria) && Array.isArray(d.issues), JSON.stringify(d).slice(0, 300));
+  assert.ok(d.issues.some((i) => i.quote === 'zeitnah' && i.level === 'rot'), JSON.stringify(d.issues));
+  assert.strictEqual(d.quality.state, 'nicht_testbar');
+  assert.ok(d.criteria.length >= 1 && d.criteria[0].id === 'K1' && d.criteria[0].then, JSON.stringify(d.criteria));
+  assert.ok(/^(Als|Ich) /.test(d.story), d.story);
+  // Ohne Wunsch-Modus bleibt die Prüfung schlank: kein Entwurf
+  assert.strictEqual(call(rt, 'POST', '/abgleich', { text: [text] }).ctx.result.draft, null);
+});
+
+test('Anforderung: unscharfe Stellen des Sprachmodells erreichen die Oberfläche nur, wenn sie wörtlich im Text stehen', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const inner = w.rt.buildContainer;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    c.llm = { available: true, generate: (prompt) => {
+      if (RQ_PROMPT.test(prompt)) throw new w.rt.LlmUnavailable('hier nicht gebraucht');
+      assert.ok(/unclear/.test(prompt) && /Gegeben …, wenn …, dann …/.test(prompt), 'der Auftrag verlangt Kriterien im Muster und unscharfe Stellen');
+      return JSON.stringify({ title: 'Leergut schneller buchen', role: 'Filialmitarbeiter', goal: 'Leergut direkt an der Kasse buchen', benefit: 'die Abrechnung stimmt',
+        acceptance_criteria: ['Gegeben ein Kunde gibt Leergut ab, wenn die Kasse den Bon druckt, dann steht der Pfandbetrag auf dem Bon.'],
+        open_questions: [], unclear: [{ quote: 'möglichst schnell', level: 'rot', problem: 'Keine Zeitangabe.', suggestion: 'innerhalb von 5 Sekunden' },
+          { quote: 'steht nicht im Text', level: 'rot', problem: 'erfunden', suggestion: '' }] });
+    } };
+    return c;
+  };
+  const d = call(w.rt, 'POST', '/abgleich', { text: ['Leergut soll an der Kasse möglichst schnell gebucht werden, damit die Abrechnung stimmt.'], modus: ['wunsch'] }).ctx.result.draft;
+  assert.strictEqual(d.source, 'gemini');
+  assert.deepStrictEqual(d.issues.map((i) => i.quote), ['möglichst schnell']);
+  assert.strictEqual(d.issues[0].suggestion, 'innerhalb von 5 Sekunden');
+  assert.deepStrictEqual([d.criteria[0].given, d.criteria[0].when, d.criteria[0].then], ['ein Kunde gibt Leergut ab', 'die Kasse den Bon druckt', 'steht der Pfandbetrag auf dem Bon']);
+  assert.strictEqual(d.story, 'Als Filialmitarbeiter möchte ich Leergut direkt an der Kasse buchen, damit die Abrechnung stimmt.');
+  assert.ok(/\* Gegeben ein Kunde gibt Leergut ab/.test(d.markup), 'die Kriterien stehen unverändert im Jira-Text');
+});
+
+test('Anforderung ohne Sprachmodell: angehängte Bedingungen werden eigene Akzeptanzkriterien', () => {
+  const rt = createRuntime({ scriptProperties: {} });
+  assert.deepStrictEqual(Array.from(rt.criterionSplit_('Aktionsartikel sollen für die Dispo sichtbar sein, auch ohne Länderzuordnung und bei Storno.')),
+    ['Aktionsartikel sollen für die Dispo sichtbar sein', 'Aktionsartikel sollen für die Dispo sichtbar sein, auch ohne Länderzuordnung', 'Aktionsartikel sollen für die Dispo sichtbar sein, auch bei Storno']);
+  assert.deepStrictEqual(Array.from(rt.criterionSplit_('Die Restmenge soll angefragt werden.')), ['Die Restmenge soll angefragt werden']);
+  assert.deepStrictEqual(Array.from(rt.criterionSplit_('')), []);
+});
+
+const TK = [
+  { given: 'ein Aktionsartikel ist für mein Land freigegeben', when: 'der Aktionsstart 21 Tage oder weniger entfernt ist', then: 'erscheint der Artikel spätestens 15 Minuten später in der Übersicht' },
+  { given: 'ein Aktionsartikel hat keine Länderzuordnung', when: 'die Übersicht geladen wird', then: 'erscheint der Artikel nicht' },
+  { given: 'eine Aktion ist angelegt', when: 'der Abgleich läuft', then: 'steht die Aktion in der Liste' }
+];
+
+test('Testfälle ohne Sprachmodell: je Kriterium ein Fall, bei Zahlen ein Grenzfall, bei Verneinung ein Fehlerfall; Spur vom Teil zum Kriterium', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const r = JSON.parse(JSON.stringify(rt.testsDerive_(rt.buildContainer(), { text: 'Aktionsartikel früher sehen', criteria: TK,
+    parts: ['Freigegebene Aktionsartikel erscheinen in der Übersicht', 'Hat ein Artikel keine Länderzuordnung, erscheint der Artikel nicht'] })));
+  assert.strictEqual(r.method, 'offline');
+  // Positive Kriterien bekommen zusätzlich einen Fehlerfall (Ausgangslage fehlt): so verzweigt die Spur vom Kriterium zu mehreren Tests
+  assert.deepStrictEqual(r.cases.map((t) => [t.id, t.criterion, t.kind]), [['T1', 'K1', 'Normalfall'], ['T2', 'K1', 'Grenzfall'], ['T3', 'K1', 'Fehlerfall'], ['T4', 'K2', 'Fehlerfall'], ['T5', 'K3', 'Normalfall'], ['T6', 'K3', 'Fehlerfall']]);
+  assert.ok(/^Ausgangslage weglassen: ein Aktionsartikel ist für mein Land freigegeben/.test(r.cases[2].steps[0]) && /tritt nicht ein/.test(r.cases[2].expected), JSON.stringify(r.cases[2]));
+  assert.ok(r.cases.every((t) => t.steps.length >= 2 && t.expected), JSON.stringify(r.cases));
+  assert.ok(/21 Tage/.test(r.cases[1].steps[0]), r.cases[1].steps[0]);
+  assert.deepStrictEqual(r.gaps, []);
+  // Ohne Teilanforderungen wird die Anforderung in Satzteile zerlegt
+  const cl = rt.testsDerive_(rt.buildContainer(), { text: 'Als Disponent möchte ich freigegebene Aktionsartikel früher sehen, auch ohne Länderzuordnung und bei Storno, damit die Planung besser wird.', criteria: TK });
+  assert.deepStrictEqual(Array.from(cl.trace, (s) => s.text), ['Als Disponent möchte ich freigegebene Aktionsartikel früher sehen', 'auch ohne Länderzuordnung und bei Storno', 'damit die Planung besser wird']);
+  // K3 teilt kein Wort mit einem Teil: es bekommt keine Linie, statt einer geratenen
+  assert.deepStrictEqual(r.trace.map((s) => [s.id, s.criteria]), [['S1', ['K1']], ['S2', ['K2']]]);
+  // Ohne Kriterien keine Ableitung: klare Meldung statt leerer Liste
+  assert.throws(() => rt.testsDerive_(rt.buildContainer(), { text: 'x', criteria: [{ given: 'a', when: 'b', then: '' }] }), /Ohne Akzeptanzkriterien/);
+});
+
+test('Testfälle mit Sprachmodell: nur vollständige Fälle zu vorhandenen Kriterien, Lücke mit Vorschlag, Leitlinie steht im Auftrag', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const inner = rt.buildContainer, prompts = [];
+  let reply = null;
+  rt.buildContainer = () => { const c = inner(); c.llm = { available: true, generate: (prompt, json) => { prompts.push({ prompt, json }); return reply(prompt); } }; return c; };
+  reply = () => JSON.stringify({ cases: [
+    { criterion: 'K2', kind: 'fehlerfall', steps: ['Artikel ohne Land anlegen', 'Übersicht laden'], expected: 'Artikel erscheint nicht' },
+    { criterion: 'k1', kind: 'Grenzfall', steps: '1. Start in genau 21 Tagen\n2. Freigeben', expected: 'Sichtbar' },
+    { criterion: 'K1', kind: 'Normalfall', steps: ['Artikel freigeben', 'Übersicht nach 15 Minuten prüfen'], expected: 'Sichtbar' },
+    { criterion: 'K9', kind: 'Normalfall', steps: ['x'], expected: 'gehört zu keinem Kriterium' },
+    { criterion: 'K1', kind: 'Lasttest', steps: ['x'], expected: 'unbekannte Art' },
+    { criterion: 'K1', kind: 'Normalfall', steps: [], expected: 'ohne Schritte' },
+    { criterion: 'K1', kind: 'Normalfall', steps: ['x'], expected: '' }, null] });
+  const r = JSON.parse(JSON.stringify(rt.testsDerive_(rt.buildContainer(), { text: 'Aktionsartikel früher sehen', criteria: TK, guideline: '# Meine Leitlinie\n- Nur Sichtbarkeit prüfen' })));
+  assert.strictEqual(r.method, 'gemini');
+  assert.deepStrictEqual(r.cases.map((t) => [t.id, t.criterion, t.kind]), [['T1', 'K1', 'Normalfall'], ['T2', 'K1', 'Grenzfall'], ['T3', 'K2', 'Fehlerfall']]);
+  assert.deepStrictEqual(r.cases[1].steps, ['Start in genau 21 Tagen', 'Freigeben']);
+  assert.deepStrictEqual(r.gaps.map((g) => [g.criterion, g.proposal.id, g.proposal.criterion]), [['K3', 'T4', 'K3']]);
+  assert.ok(prompts[0].json === true && /Meine Leitlinie/.test(prompts[0].prompt) && /K3: Gegeben eine Aktion ist angelegt/.test(prompts[0].prompt));
+  // Unbrauchbare Antwort: feste Regeln mit Hinweis statt Abbruch
+  reply = () => 'kein JSON';
+  const off = rt.testsDerive_(rt.buildContainer(), { text: 'x', criteria: TK });
+  assert.strictEqual(off.method, 'offline');
+  assert.ok(/KI nicht nutzbar/.test(off.note), off.note);
+  reply = () => JSON.stringify({ cases: [{ criterion: 'K7', kind: 'Normalfall', steps: ['x'], expected: 'y' }] });
+  assert.strictEqual(rt.testsDerive_(rt.buildContainer(), { text: 'x', criteria: TK }).method, 'offline');
+  // Ohne eigene Leitlinie gilt die Vorgabe
+  reply = (prompt) => { assert.ok(prompt.indexOf(rt.TEST_GUIDELINE_) >= 0); return JSON.stringify({ cases: [] }); };
+  rt.testsDerive_(rt.buildContainer(), { text: 'x', criteria: TK });
+});
+
+test('Testfälle über die Oberfläche: POST /test liefert Fälle, meldet fehlende Kriterien und gilt nur für zugelassene Personen', () => {
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  const ok = call(rt, 'POST', '/test', { text: 'Aktionsartikel früher sehen', kriterien: JSON.stringify(TK), teile: JSON.stringify(['Aktionsartikel früher sehen']), leitlinie: '' });
+  assert.strictEqual(ok.status, 200);
+  assert.strictEqual(ok.json.cases.length, 6);
+  assert.deepStrictEqual(ok.json.trace[0].criteria, ['K1', 'K2', 'K3']);
+  assert.ok(/Ohne Akzeptanzkriterien/.test(call(rt, 'POST', '/test', { text: 'x', kriterien: 'kein JSON' }).json.error));
+  assert.ok(/Ohne Akzeptanzkriterien/.test(call(rt, 'POST', '/test', { text: 'x' }).json.error));
+  assert.strictEqual(call(rt, 'GET', '/test').template, 'notfound');
+  assert.strictEqual(call(rt, 'GET', '/abgleich').ctx.guideline, rt.TEST_GUIDELINE_);
+  const closed = createRuntime({ scriptProperties: { DATA_SOURCE: 'live', ACCESS_MODE: 'allowlist', USER_ROLES: '{"a@firma.de":"member"}' } });
+  const denied = call(closed, 'POST', '/test', { text: 'x', kriterien: JSON.stringify(TK) });
+  assert.ok(denied.denied && !denied.json, JSON.stringify(denied).slice(0, 200));
 });
 
 Promise.all(pendingAsync).then(() => {

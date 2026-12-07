@@ -64,10 +64,25 @@ var TICKET_PROMPT = 'Du bist Assistent im Anforderungsmanagement. Forme die Anfo
   'Regeln: Erfinde nichts. Fehlende Angaben gehören in "open_questions". Priorität nur aus: {priorities}.\n' +
   'Antworte nur mit JSON mit den Feldern:\n' +
   'title (max. 80 Zeichen), role, goal, benefit, current_state (Ausgangssituation), target_state (Soll-Zustand),\n' +
-  'acceptance_criteria (Liste), affected (betroffene Prozesse/KPI/Maske/Parameter), background, priority,\n' +
-  'open_questions (Liste).\nLand: {country}\nAnforderung:\n"""{text}"""';
+  'acceptance_criteria (Liste; jedes Kriterium prüfbar und möglichst im Muster "Gegeben …, wenn …, dann …"),\n' +
+  'affected (betroffene Prozesse/KPI/Maske/Parameter), background, priority, open_questions (Liste),\n' +
+  'unclear (Liste von Objekten {quote, level, problem, suggestion}: Stellen der Anforderung, die so nicht testbar\n' +
+  '("rot") oder unscharf ("gelb") sind; quote ist die Stelle wörtlich aus der Anforderung).\n' +
+  'Land: {country}\nAnforderung:\n"""{text}"""';
 
 var TICKET_EXAMPLES = '\nSo sind ähnliche, vorhandene Tickets formuliert. Übernimm nur Stil, Begriffe und Detailtiefe, keine Inhalte:\n"""';
+
+/**
+ * Ein Satz mit angehängten Bedingungen („…, auch ohne X und bei Y“) wird zu mehreren Kriterien: der Hauptsatz
+ * und je Bedingung der Hauptsatz mit dieser Bedingung. So bekommt jede Bedingung einen eigenen Testfall.
+ */
+var TW_COND_ = /,\s*(?:auch|selbst|sogar)?\s*(?=(?:ohne|bei|wenn|sobald|nachdem|falls)\b)|\s+und\s+(?:auch\s+)?(?=(?:ohne|bei|wenn|sobald|nachdem|falls)\b)/i;
+function criterionSplit_(sentence) {
+  var s = String(sentence || '').trim().replace(/[.!?]+$/, ''), bits = s.split(TW_COND_).map(function (b) { return b.trim().replace(/^,\s*/, ''); }).filter(String);
+  if (bits.length < 2) return s ? [s] : [];
+  var main = bits[0];
+  return [main].concat(bits.slice(1).map(function (c) { return main + ', auch ' + c; }));
+}
 
 function sentences_(text) {
   return text.split(TW_SENTENCE_).map(function (s) { return s.trim(); }).filter(String);
@@ -90,7 +105,7 @@ function strList_(value) {
 
 function newDraft_(fields) {
   var d = { title: '', role: '', goal: '', benefit: '', acceptance_criteria: [], background: '', priority: '', country: '',
-    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [] };
+    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [], unclear: [] };
   Object.keys(fields).forEach(function (k) { d[k] = fields[k]; });
   return d;
 }
@@ -125,7 +140,7 @@ TicketWriter.prototype.fromLlm_ = function (text, country, examples) {
     acceptance_criteria: strList_(data.acceptance_criteria), background: String(data.background || text).trim(),
     priority: this.priority_(data.priority), country: country, open_questions: strList_(data.open_questions), source: 'gemini',
     current_state: s(data.current_state), target_state: s(data.target_state), affected: s(data.affected),
-    links: text.match(TW_URL_) || []
+    links: text.match(TW_URL_) || [], unclear: Array.isArray(data.unclear) ? data.unclear.slice(0, 12) : []
   });
 };
 TicketWriter.prototype.offline_ = function (text, country) {
@@ -139,7 +154,9 @@ TicketWriter.prototype.offline_ = function (text, country) {
   var goal = (m = TW_GOAL_.exec(text)) ? m[1].trim() : draftTitle_(text);
   var benefit = (m = rx_('TW_BENEFIT_').exec(text)) ? m[1].trim() : '';
   var sents = sentences_(text);
-  var criteria = sents.filter(function (s) { return rx_('TW_CRITERION_').test(s); }).map(function (s) { return s.replace(/\.+$/, ''); });
+  var criteria = [];
+  sents.filter(function (s) { return rx_('TW_CRITERION_').test(s); }).forEach(function (s) { criteria = criteria.concat(criterionSplit_(s)); });
+  criteria = criteria.slice(0, 12);
   var current = sents.filter(function (s) { return rx_('TW_CURRENT_').test(s) && !rx_('TW_TARGET_').test(s); }).join(' ');
   var target = sents.filter(function (s) { return rx_('TW_TARGET_').test(s); }).join(' ');
   var questions = [];

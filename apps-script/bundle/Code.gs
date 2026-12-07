@@ -3476,9 +3476,14 @@ function ragAnalyse_(c, text, modus, opts) {
     // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
-    var draft = c.ticketWriter.draft(extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base, country, guide.models);
+    var written = extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base;
+    var draft = c.ticketWriter.draft(written, country, guide.models);
     out.guide = { examples: guide.examples, sections: guide.sections };
+    // Testbarkeit: unscharfe Stellen zählen nur, wenn sie wörtlich in dem stehen, was die Person geschrieben hat.
+    var said = text + '\n' + written;
+    var issues = qualityIssues_(said, draft.unclear), criteria = qualityCriteria_(draft.acceptance_criteria);
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
+      story: qualityStory_(draft), criteria: criteria, issues: issues, quality: qualityState_(issues, criteria),
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
       markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points) };
   }
@@ -4015,6 +4020,314 @@ function scopeMarkup_(points) {
     return '* ' + it.text + ': ' + (it.status === 'exists' ? 'vorhanden in ' : 'teilweise in ') + link + ' (' + it.ref.title + ')' +
       (it.impl ? ', ' + it.impl.label : '');
   }).join('\n');
+}
+
+// ======================================================= Quality.gs
+
+/**
+ * Prüfung einer Anforderung auf Testbarkeit und Akzeptanzkriterien im Muster „Gegeben, wenn, dann“.
+ *
+ * Unscharfe Stellen kommen aus zwei Quellen: vom Sprachmodell (Feld unclear im Entwurf) und aus festen Wortregeln.
+ * Eine Stelle des Sprachmodells zählt nur, wenn sie wörtlich in der Anforderung steht; alles andere fällt weg.
+ * Stufen: 'rot' = so nicht testbar, 'gelb' = unscharf.
+ */
+
+var QUALITY_MAX_ = 8;
+var QUALITY_QUOTE_MIN_ = 3;
+
+/** Wortregeln mit Stufe, Problem und Vorschlag. Reihenfolge = Rangfolge bei gleicher Stufe. Erst beim ersten Gebrauch gebaut. */
+var QUALITY_RX_ = null;
+function qualityRules_() {
+  if (QUALITY_RX_) return QUALITY_RX_;
+  var rule = function (words, level, problem, suggestion) {
+    return { rx: wordRegex('\\b(?:' + words + ')\\b', 'i'), level: level, problem: problem, suggestion: suggestion };
+  };
+  QUALITY_RX_ = {};
+  QUALITY_RX_.rules = [
+    rule('zeitnah|zügig|schnellstmöglich|schneller|schnell|rasch|baldmöglichst|umgehend|sofort|in echtzeit|rechtzeitig|kurzfristig|bald',
+      'rot', 'Nicht messbar: es fehlt eine Zeitangabe.', 'Frist nennen, zum Beispiel „spätestens 15 Minuten nach …“'),
+    rule('wie bisher|wie früher|wie gehabt|wie gewohnt|wie im alten system|wie in der alten lösung|alten lösung|alte lösung',
+      'rot', 'Verweist auf etwas, das hier nicht beschrieben ist.', 'Das gewünschte Verhalten direkt beschreiben'),
+    rule('irgendwie|irgendwann|gegebenenfalls|ggf|eventuell|evtl|möglichst|nach möglichkeit|am besten|idealerweise|unter umständen',
+      'rot', 'Lässt offen, ob und wann es gelten soll.', 'Bedingung nennen oder streichen'),
+    rule('einfacher|einfach|besser|optimal|optimiert|benutzerfreundlich|übersichtlicher|übersichtlich|intuitiv|flexibel|komfortabel|performant|modern|sinnvoll|angemessen|ausreichend',
+      'gelb', 'Nicht greifbar: woran erkennt man das?', 'Messbares Ergebnis nennen'),
+    rule('usw|etc|und so weiter|unter anderem|und ähnliches|und ähnliche',
+      'gelb', 'Die Aufzählung ist offen.', 'Alle Fälle nennen'),
+    rule('einige|mehrere|viele|wenige|manche|häufig|oft|selten|regelmäßig|gelegentlich',
+      'gelb', 'Menge oder Häufigkeit ist offen.', 'Zahl nennen')
+  ];
+  QUALITY_RX_.gwt = wordRegex('^\\s*gegeben(?:\\s+sei)?[,:]?\\s+(.+?)[,;]?\\s+\\bwenn\\b\\s+(.+?)[,;]?\\s+\\bdann\\b\\s+(.+?)[.\\s]*$', 'is');
+  QUALITY_RX_.wt = wordRegex('^\\s*wenn\\b\\s+(.+?)[,;]?\\s+\\bdann\\b\\s+(.+?)[.\\s]*$', 'is');
+  return QUALITY_RX_;
+}
+
+function qualityNorm_(s) { return String(s || '').toLowerCase().split(/\s+/).filter(String).join(' '); }
+
+/**
+ * Unscharfe Stellen einer Anforderung. text: was die Person geschrieben hat (samt Ergänzungen);
+ * fromLlm: Liste {quote, problem, suggestion, level} aus dem Entwurf. Liefert höchstens QUALITY_MAX_ Einträge, rot zuerst.
+ */
+function qualityIssues_(text, fromLlm) {
+  text = String(text || '');
+  var hay = qualityNorm_(text), out = [], seen = [];
+  var taken = function (q) { return seen.some(function (s) { return s.indexOf(q) >= 0 || q.indexOf(s) >= 0; }); };
+  (Array.isArray(fromLlm) ? fromLlm : []).forEach(function (it) {
+    if (!it || typeof it !== 'object') return;
+    var quote = String(it.quote || '').trim().replace(/^[„“"'‚‘]+|[„“"'‚‘]+$/g, ''), q = qualityNorm_(quote);
+    var problem = String(it.problem || '').trim();
+    if (q.length < QUALITY_QUOTE_MIN_ || !problem || hay.indexOf(q) < 0 || taken(q)) return; // nur wörtliche Stellen
+    seen.push(q);
+    out.push({ level: String(it.level || '').toLowerCase() === 'rot' ? 'rot' : 'gelb', quote: quote.slice(0, 160), problem: problem.slice(0, 240),
+      suggestion: String(it.suggestion || '').trim().slice(0, 240), by: 'gemini' });
+  });
+  qualityRules_().rules.forEach(function (r) {
+    var m = r.rx.exec(text);
+    if (!m) return;
+    var q = qualityNorm_(m[0]);
+    if (taken(q)) return;
+    seen.push(q);
+    out.push({ level: r.level, quote: m[0], problem: r.problem, suggestion: r.suggestion, by: 'regel' });
+  });
+  return sortBy(out, function (it) { return it.level === 'rot' ? 0 : 1; }).slice(0, QUALITY_MAX_);
+}
+
+/** Akzeptanzkriterien als K1, K2 … mit Gegeben, Wenn, Dann. Passt ein Kriterium nicht ins Muster, steht der ganze Satz unter „dann“. */
+function qualityCriteria_(list) {
+  return (Array.isArray(list) ? list : []).map(function (c) { return String(c || '').trim(); }).filter(String).slice(0, 12).map(function (c, i) {
+    var m = qualityRules_().gwt.exec(c), w = m ? null : qualityRules_().wt.exec(c);
+    return { id: 'K' + (i + 1), given: m ? m[1].trim() : '', when: m ? m[2].trim() : w ? w[1].trim() : '',
+      then: (m ? m[3] : w ? w[2] : c).trim().replace(/\.+$/, ''), text: c };
+  });
+}
+
+/** Die Fassung in einem Satz („Als … möchte ich …, damit …“); leer, wenn das Ziel fehlt. */
+function qualityStory_(draft) {
+  var goal = String(draft.goal || '').trim().replace(/[.!?]+$/, '');
+  if (!goal) return '';
+  var role = String(draft.role || '').trim(), benefit = String(draft.benefit || '').trim().replace(/[.!?]+$/, '');
+  return (role ? 'Als ' + role + ' möchte ich ' : 'Ich möchte ') + goal + (benefit ? ', damit ' + benefit : '') + '.';
+}
+
+/** Gesamtstand für die Oberfläche: 'nicht_testbar', 'unscharf', 'ohne_kriterien' oder 'testbar'. */
+function qualityState_(issues, criteria) {
+  var red = issues.filter(function (i) { return i.level === 'rot'; }).length;
+  return { red: red, yellow: issues.length - red,
+    state: red ? 'nicht_testbar' : issues.length ? 'unscharf' : criteria.length ? 'testbar' : 'ohne_kriterien' };
+}
+
+// ======================================================= Tests.gs
+
+/**
+ * Testfälle aus bestätigten Akzeptanzkriterien ableiten.
+ *
+ * Mit Sprachmodell: ein Aufruf, die Leitlinie steht im Auftrag. Jeder Testfall muss zu einem vorhandenen Kriterium gehören
+ * und Schritte samt erwartetem Ergebnis nennen, sonst fällt er weg. Ohne Sprachmodell: feste Regeln je Kriterium.
+ * Ein Kriterium ohne Testfall ist eine Lücke; dazu gibt es einen Vorschlag, den die Person übernehmen kann.
+ * Hier wird nichts ausgeführt und nichts gespeichert: die App hat keinen Zugang zum getesteten System.
+ */
+
+var TEST_KINDS_ = ['Normalfall', 'Grenzfall', 'Fehlerfall'];
+var TEST_MAX_ = 16;
+var TEST_PER_CRITERION_ = 4;
+var TEST_GUIDE_MAX_ = 4000;
+var TEST_STEPS_MAX_ = 6;
+
+/** Vorgabe der Leitlinie. Die Person kann sie in ihrem Browser ändern; sie geht mit jeder Ableitung an den Server. */
+var TEST_GUIDELINE_ = [
+  '# Leitlinie für Testfälle',
+  '## 1. Grundsätze',
+  '- Jeder Testfall nennt Ausgangslage, Schritte und erwartetes Ergebnis.',
+  '- Ein Testfall prüft genau ein Akzeptanzkriterium.',
+  '- Ein Kriterium ohne Testfall ist eine Lücke und wird gemeldet.',
+  '## 2. Testarten',
+  '### Normalfall',
+  'Der erwartete Ablauf, einmal je Hauptkriterium.',
+  '### Grenzfall',
+  'Bei Fristen und Zahlen: genau auf der Grenze und einen Schritt daneben, zum Beispiel 21 und 22 Tage.',
+  '### Fehlerfall',
+  'Wenn etwas fehlt oder zurückgenommen wird: fehlende Länderzuordnung, fehlende Freigabe, Storno.',
+  '## 3. Masken',
+  '- Zentrale: Aktionsartikel (anlegen, freigeben, stornieren)',
+  '- Land: Dispo-Übersicht (Sichtbarkeit prüfen)',
+  '- Reihenfolge je Test: erst Zentrale, dann Abgleich abwarten, dann Land',
+  '- Testartikel: eigener Artikel je Anforderung, nie Echtdaten',
+  '## 4. Ergebnis prüfen',
+  '- Sichtbar oder nicht sichtbar in der Dispo-Übersicht',
+  '- Hinweistext wörtlich vergleichen',
+  '- Zeitgrenze: Abgleich höchstens 15 Minuten',
+  '## 5. Nicht testen',
+  '- Layout und Farben der Maske',
+  '- Fälle ohne Akzeptanzkriterium'
+].join('\n');
+
+/**
+ * Nachbau der Maske, in der die Testfälle durchgeklickt werden (Seite Test). Nur zum Zeigen: die App verbindet sich mit keinem
+ * Zielsystem. Reiter, Navigation und Bestandszeilen lassen sich hier ändern, ohne die Oberfläche anzufassen.
+ */
+var TEST_MASK_ = {
+  system: 'ADFusion', titel: 'Dispo-Übersicht', titelZentral: 'Aktionsartikel', artikel: 'Testartikel', gruppe: 'Aktionsplanung', nutzer: 'Dispo Testnutzer',
+  reiter: ['Stammdaten', 'Aktionen & Sortiment', 'Bestand', 'Berichte'],
+  navigation: ['Aktionsartikel', 'Dispo-Übersicht', 'Länderzuordnung', 'Freigaben', 'Stornierungen'],
+  spalten: { artikel: 'Artikel', aktion: 'Aktion', status: 'Status', start: 'Aktionsstart', land: 'Land', freigabe: 'Freigabe', abgleich: 'Letzter Abgleich' },
+  bestand: [{ artikel: 'Grillkohle 5 kg', start: 'in 4 Tagen', status: 'Freigegeben' }, { artikel: 'Sonnenschirm 3 m', start: 'in 12 Tagen', status: 'Freigegeben' }]
+};
+
+var TEST_PROMPT_ = 'Du leitest Testfälle aus Akzeptanzkriterien ab und hältst dich an die Leitlinie.\n' +
+  'Regeln: Erfinde keine Masken, Felder oder Werte, die nicht in Anforderung, Kriterien oder Leitlinie stehen. ' +
+  'Jeder Testfall prüft genau ein Kriterium. Schließt die Leitlinie ein Kriterium aus, lass es weg.\n' +
+  'Antworte nur mit JSON: {"cases":[{"criterion":"K1","kind":"Normalfall","steps":["…","…"],"expected":"…"}]}\n' +
+  'kind ist eines von: {kinds}. steps sind zwei bis fünf kurze Schritte. Höchstens {per} Testfälle je Kriterium.\n' +
+  'Leitlinie:\n"""{guide}"""\nAnforderung:\n"""{text}"""\nAkzeptanzkriterien:\n{criteria}';
+
+var TEST_NEGATIVE_RX_ = null;
+function testNegative_() { return TEST_NEGATIVE_RX_ || (TEST_NEGATIVE_RX_ = wordRegex('\\b(nicht|kein|keine|keinen|keiner|ohne|fehlt|fehlen|fehlende|fehlender|storniert|stornierte|storno|abgelehnt|ungültig|fehler)\\b', 'i')); }
+var TEST_NUMBER_ = /(\d+(?:[.,]\d+)?)\s*(Tagen|Tage|Tag|Minuten|Minute|Stunden|Stunde|Sekunden|Sekunde|Wochen|Woche|Prozent|%|Stück|Paletten|Palette|Euro|€)/i;
+
+function testValue_(name) { var err = new Error(name); err.name = 'ValueError'; return err; }
+
+/** Kriterien aus der Oberfläche säubern: höchstens zwölf, jedes mit Kennung K1, K2 … und einem „dann“. */
+function testCriteria_(list) {
+  var out = [];
+  (Array.isArray(list) ? list : []).slice(0, 12).forEach(function (c) {
+    if (!c || typeof c !== 'object') return;
+    var s = function (v) { return String(v || '').trim().slice(0, 400); };
+    var then = s(c.then);
+    if (!then) return;
+    out.push({ id: 'K' + (out.length + 1), given: s(c.given), when: s(c.when), then: then });
+  });
+  return out;
+}
+
+function testSteps_(value) {
+  var list = Array.isArray(value) ? value : String(value || '').split(/\n|;\s+/);
+  return list.map(function (x) { return String(x || '').trim().replace(/^\d+[.)]\s*/, '').slice(0, 240); }).filter(String).slice(0, TEST_STEPS_MAX_);
+}
+
+/** Feste Regeln je Kriterium: ein Normal- oder Fehlerfall aus Gegeben, Wenn, Dann; bei einer Zahl mit Einheit zusätzlich ein Grenzfall. */
+function testsOffline_(criteria) {
+  var cases = [];
+  criteria.forEach(function (k) {
+    var all = [k.given, k.when, k.then].join(' ');
+    var steps = [k.given ? 'Ausgangslage herstellen: ' + k.given : '', k.when ? 'Auslösen: ' + k.when : '', 'Ergebnis prüfen'].filter(String);
+    cases.push({ criterion: k.id, kind: testNegative_().test(all) ? 'Fehlerfall' : 'Normalfall', steps: steps, expected: k.then });
+    // Fehlerfall zum positiven Kriterium: die Ausgangslage fehlt, dann darf das Ergebnis nicht eintreten
+    if (!testNegative_().test(all)) {
+      cases.push({ criterion: k.id, kind: 'Fehlerfall',
+        steps: [k.given ? 'Ausgangslage weglassen: ' + k.given : 'Ausgangslage unvollständig herstellen', k.when ? 'Auslösen: ' + k.when : 'Auslösen', 'Ergebnis prüfen'].filter(String),
+        expected: 'Ohne diese Ausgangslage tritt nicht ein: ' + k.then });
+    }
+    var m = TEST_NUMBER_.exec(all);
+    if (m) {
+      cases.push({ criterion: k.id, kind: 'Grenzfall',
+        steps: ['Ausgangslage genau auf der Grenze herstellen: ' + m[1] + ' ' + m[2], 'Wiederholen mit einem Schritt daneben', 'Beide Ergebnisse vergleichen'],
+        expected: 'Auf der Grenze gilt: ' + k.then + '. Daneben gilt es nicht' });
+    }
+  });
+  return cases;
+}
+
+function testsFromLlm_(c, text, criteria, guide) {
+  var lines = criteria.map(function (k) {
+    return k.id + ': ' + (k.given ? 'Gegeben ' + k.given + ', ' : '') + (k.when ? 'wenn ' + k.when + ', ' : '') + 'dann ' + k.then;
+  }).join('\n');
+  var prompt = fill_(TEST_PROMPT_, { kinds: redact(TEST_KINDS_.join(', ')), per: redact(String(TEST_PER_CRITERION_)), guide: redact(guide), text: redact(text), criteria: redact(lines) });
+  var data = JSON.parse(c.llm.generate(prompt, true));
+  if (!data || typeof data !== 'object' || !Array.isArray(data.cases)) throw testValue_('KI-Antwort enthält keine Testfälle');
+  var ids = {}, per = {}, out = [];
+  criteria.forEach(function (k) { ids[k.id] = true; });
+  data.cases.forEach(function (t) {
+    if (!t || typeof t !== 'object') return;
+    var crit = String(t.criterion || '').trim().toUpperCase(), kind = TEST_KINDS_.filter(function (x) { return x.toLowerCase() === String(t.kind || '').trim().toLowerCase(); })[0];
+    var steps = testSteps_(t.steps), expected = String(t.expected || '').trim().slice(0, 400);
+    if (!ids[crit] || !kind || !steps.length || !expected) return; // nur vollständige Testfälle zu einem vorhandenen Kriterium
+    per[crit] = (per[crit] || 0) + 1;
+    if (per[crit] > TEST_PER_CRITERION_ || out.length >= TEST_MAX_) return;
+    out.push({ criterion: crit, kind: kind, steps: steps, expected: expected });
+  });
+  if (!out.length) throw testValue_('KI-Antwort enthält keinen gültigen Testfall');
+  return out;
+}
+
+/**
+ * Anforderung in Satzteile zerlegen, damit die Spur zeigt, welcher Teil zu welchem Kriterium führt:
+ * an Satzgrenzen und vor „damit“, „auch“, „wenn“, „sodass“ und ähnlichen Anschlüssen. Teile unter drei Wörtern hängen am vorigen.
+ */
+var TEST_CLAUSE_ = /(?<=[.!?;])\s+|,\s+(?=(?:damit|auch|wenn|sodass|weil|aber|sobald|nachdem|falls|bevor|wie bisher)\b)/i;
+function testClauses_(text) {
+  var out = [];
+  String(text || '').split(TEST_CLAUSE_).forEach(function (p) {
+    p = String(p || '').trim().replace(/[.;!?]+$/, '');
+    if (!p) return;
+    if (out.length && p.split(/\s+/).length < 3) out[out.length - 1] += ', ' + p; else out.push(p);
+  });
+  return out.map(function (p) { return p.slice(0, 400); }).slice(0, 8);
+}
+
+/** Welcher Teil der Anforderung zu welchem Kriterium führt: der Teil mit den meisten gemeinsamen Wortstämmen. */
+function testTrace_(parts, criteria) {
+  var rows = parts.map(function (p, i) { return { id: 'S' + (i + 1), text: p, criteria: [] }; });
+  var sets = parts.map(function (p) { return tokenSet(p); });
+  criteria.forEach(function (k) {
+    var ks = tokenSet([k.given, k.when, k.then].join(' ')), best = -1, score = 0;
+    sets.forEach(function (s, i) { var n = countIntersection(ks, s); if (n > score) { score = n; best = i; } });
+    if (best < 0 && rows.length === 1) best = 0;
+    if (best >= 0) rows[best].criteria.push(k.id);
+  });
+  return rows;
+}
+
+/**
+ * input: { text, criteria: [{given, when, then}], parts: [Teilanforderungen], guideline }.
+ * Liefert { criteria, cases: [{id, criterion, kind, steps, expected}], gaps: [{criterion, proposal}], trace, method, note }.
+ */
+function testsDerive_(c, input) {
+  input = input || {};
+  var criteria = testCriteria_(input.criteria);
+  if (!criteria.length) throw testValue_('Ohne Akzeptanzkriterien lassen sich keine Testfälle ableiten.');
+  var text = String(input.text || '').trim().slice(0, 6000);
+  var guide = String(input.guideline || '').trim().slice(0, TEST_GUIDE_MAX_) || TEST_GUIDELINE_;
+  var parts = (Array.isArray(input.parts) ? input.parts : []).map(function (p) { return String(p || '').trim().slice(0, 400); }).filter(String).slice(0, 8);
+  if (parts.length < 2 && text) { var cl = testClauses_(text); if (cl.length > parts.length) parts = cl; }
+  if (!parts.length && text) parts = [text.slice(0, 400)];
+  var cases = null, method = 'offline', note = '';
+  if (c.llm.available) {
+    try {
+      cases = testsFromLlm_(c, text, criteria, guide);
+      method = 'gemini';
+    } catch (exc) {
+      if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError || exc.name === 'ValueError')) throw exc;
+      note = 'KI nicht nutzbar (' + exc.message + '); Testfälle wurden nach festen Regeln abgeleitet.';
+    }
+  }
+  if (!cases) cases = testsOffline_(criteria);
+  // Reihenfolge: je Kriterium, darin Normalfall, Grenzfall, Fehlerfall
+  var order = {};
+  criteria.forEach(function (k, i) { order[k.id] = i; });
+  cases = sortBy(cases, function (t) { return order[t.criterion] * 10 + TEST_KINDS_.indexOf(t.kind); }).slice(0, TEST_MAX_);
+  cases.forEach(function (t, i) { t.id = 'T' + (i + 1); });
+  var covered = {};
+  cases.forEach(function (t) { covered[t.criterion] = true; });
+  var n = cases.length;
+  var gaps = criteria.filter(function (k) { return !covered[k.id]; }).map(function (k) {
+    var p = testsOffline_([k])[0];
+    p.id = 'T' + (++n);
+    return { criterion: k.id, proposal: p };
+  });
+  return { criteria: criteria, cases: cases, gaps: gaps, trace: testTrace_(parts, criteria), method: method, note: note };
+}
+
+/** Im Editor ausführen: leitet Testfälle für ein Beispiel ab und zeigt, ob das Sprachmodell oder die festen Regeln gearbeitet haben. */
+function testfaelleTesten() {
+  var c = buildContainer();
+  var r = testsDerive_(c, { text: 'Als Disponent möchte ich freigegebene Aktionsartikel spätestens 15 Minuten nach der Freigabe sehen.',
+    criteria: [{ given: 'ein Aktionsartikel ist freigegeben', when: 'der Aktionsstart 21 Tage oder weniger entfernt ist', then: 'erscheint der Artikel spätestens 15 Minuten später in der Übersicht' },
+      { given: 'ein Aktionsartikel hat keine Länderzuordnung', when: 'die Übersicht geladen wird', then: 'erscheint der Artikel nicht' }] });
+  var lines = ['Abgeleitet: ' + (r.method === 'gemini' ? 'mit Sprachmodell' : 'nach festen Regeln') + (r.note ? ' (' + r.note + ')' : '')];
+  r.cases.forEach(function (t) { lines.push(t.id + ' ' + t.kind + ' prüft ' + t.criterion + ': ' + t.steps.join(' / ') + ' → ' + t.expected); });
+  r.gaps.forEach(function (g) { lines.push('Lücke: ' + g.criterion + ' hat keinen Test'); });
+  Logger.log(lines.join('\n'));
+  return lines;
 }
 
 // ======================================================= Answer.gs
@@ -6487,10 +6800,25 @@ var TICKET_PROMPT = 'Du bist Assistent im Anforderungsmanagement. Forme die Anfo
   'Regeln: Erfinde nichts. Fehlende Angaben gehören in "open_questions". Priorität nur aus: {priorities}.\n' +
   'Antworte nur mit JSON mit den Feldern:\n' +
   'title (max. 80 Zeichen), role, goal, benefit, current_state (Ausgangssituation), target_state (Soll-Zustand),\n' +
-  'acceptance_criteria (Liste), affected (betroffene Prozesse/KPI/Maske/Parameter), background, priority,\n' +
-  'open_questions (Liste).\nLand: {country}\nAnforderung:\n"""{text}"""';
+  'acceptance_criteria (Liste; jedes Kriterium prüfbar und möglichst im Muster "Gegeben …, wenn …, dann …"),\n' +
+  'affected (betroffene Prozesse/KPI/Maske/Parameter), background, priority, open_questions (Liste),\n' +
+  'unclear (Liste von Objekten {quote, level, problem, suggestion}: Stellen der Anforderung, die so nicht testbar\n' +
+  '("rot") oder unscharf ("gelb") sind; quote ist die Stelle wörtlich aus der Anforderung).\n' +
+  'Land: {country}\nAnforderung:\n"""{text}"""';
 
 var TICKET_EXAMPLES = '\nSo sind ähnliche, vorhandene Tickets formuliert. Übernimm nur Stil, Begriffe und Detailtiefe, keine Inhalte:\n"""';
+
+/**
+ * Ein Satz mit angehängten Bedingungen („…, auch ohne X und bei Y“) wird zu mehreren Kriterien: der Hauptsatz
+ * und je Bedingung der Hauptsatz mit dieser Bedingung. So bekommt jede Bedingung einen eigenen Testfall.
+ */
+var TW_COND_ = /,\s*(?:auch|selbst|sogar)?\s*(?=(?:ohne|bei|wenn|sobald|nachdem|falls)\b)|\s+und\s+(?:auch\s+)?(?=(?:ohne|bei|wenn|sobald|nachdem|falls)\b)/i;
+function criterionSplit_(sentence) {
+  var s = String(sentence || '').trim().replace(/[.!?]+$/, ''), bits = s.split(TW_COND_).map(function (b) { return b.trim().replace(/^,\s*/, ''); }).filter(String);
+  if (bits.length < 2) return s ? [s] : [];
+  var main = bits[0];
+  return [main].concat(bits.slice(1).map(function (c) { return main + ', auch ' + c; }));
+}
 
 function sentences_(text) {
   return text.split(TW_SENTENCE_).map(function (s) { return s.trim(); }).filter(String);
@@ -6513,7 +6841,7 @@ function strList_(value) {
 
 function newDraft_(fields) {
   var d = { title: '', role: '', goal: '', benefit: '', acceptance_criteria: [], background: '', priority: '', country: '',
-    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [] };
+    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [], unclear: [] };
   Object.keys(fields).forEach(function (k) { d[k] = fields[k]; });
   return d;
 }
@@ -6548,7 +6876,7 @@ TicketWriter.prototype.fromLlm_ = function (text, country, examples) {
     acceptance_criteria: strList_(data.acceptance_criteria), background: String(data.background || text).trim(),
     priority: this.priority_(data.priority), country: country, open_questions: strList_(data.open_questions), source: 'gemini',
     current_state: s(data.current_state), target_state: s(data.target_state), affected: s(data.affected),
-    links: text.match(TW_URL_) || []
+    links: text.match(TW_URL_) || [], unclear: Array.isArray(data.unclear) ? data.unclear.slice(0, 12) : []
   });
 };
 TicketWriter.prototype.offline_ = function (text, country) {
@@ -6562,7 +6890,9 @@ TicketWriter.prototype.offline_ = function (text, country) {
   var goal = (m = TW_GOAL_.exec(text)) ? m[1].trim() : draftTitle_(text);
   var benefit = (m = rx_('TW_BENEFIT_').exec(text)) ? m[1].trim() : '';
   var sents = sentences_(text);
-  var criteria = sents.filter(function (s) { return rx_('TW_CRITERION_').test(s); }).map(function (s) { return s.replace(/\.+$/, ''); });
+  var criteria = [];
+  sents.filter(function (s) { return rx_('TW_CRITERION_').test(s); }).forEach(function (s) { criteria = criteria.concat(criterionSplit_(s)); });
+  criteria = criteria.slice(0, 12);
   var current = sents.filter(function (s) { return rx_('TW_CURRENT_').test(s) && !rx_('TW_TARGET_').test(s); }).join(' ');
   var target = sents.filter(function (s) { return rx_('TW_TARGET_').test(s); }).join(' ');
   var questions = [];
@@ -6729,6 +7059,7 @@ function route_(method, path, p) {
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
+  if (method === 'POST' && path === '/test') return testRun_(req);
   if (method === 'GET' && path === '/daten') return mayViewData(c.settings, viewer_(c).role) ? dataPage_(req) : render_(req, 'notfound', {});
   return render_(req, 'notfound', {});
 }
@@ -6792,7 +7123,7 @@ var MATCH_MIN_CHARS_ = 12;
 function matchPage_(req, extra) {
   var ctx = { examples: EXAMPLES.map(function (e) { return { label: e[0], text: e[1] }; }), countries: SETTINGS.countries,
     form: { text: '', modus: 'pruefen', country: SETTINGS.countries[0], quellen: RAG_SOURCES_ }, result: null, error: null,
-    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings) };
+    store: req.c.store ? 'drive' : 'memory', board: countryBoardUrl_(req.c.settings), guideline: TEST_GUIDELINE_, mask: TEST_MASK_, sample: req.c.settings.dataSource === 'mock' };
   Object.keys(extra || {}).forEach(function (k) { ctx[k] = extra[k]; });
   return render_(req, 'abgleich', ctx);
 }
@@ -6833,6 +7164,25 @@ function matchRun_(req) {
   var details = last_(p, 'ergaenzung').trim().slice(0, 2000);
   var r = block_(function () { return ragAnalyse_(c, form.text, form.modus, { sources: form.quellen, country: form.country, details: details }); });
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
+}
+
+/** Liest eine Liste, die die Oberfläche als JSON-Text schickt; alles andere wird zur leeren Liste. */
+function jsonList_(text) {
+  try { var v = JSON.parse(String(text || '[]')); return Array.isArray(v) ? v : []; } catch (exc) { return []; }
+}
+
+/** Testfälle aus bestätigten Kriterien. Gleicher Zugang und gleicher Überlastschutz wie der Abgleich; es wird nichts gespeichert. */
+function testRun_(req) {
+  var c = req.c, p = req.params;
+  var busy = overloadCheck_(c.viewerEmail, c.settings.dataSource !== 'mock');
+  if (busy) return { json: { error: busy }, status: 200 };
+  try {
+    return { json: testsDerive_(c, { text: last_(p, 'text'), criteria: jsonList_(last_(p, 'kriterien').slice(0, 20000)),
+      parts: jsonList_(last_(p, 'teile').slice(0, 8000)), guideline: last_(p, 'leitlinie') }), status: 200 };
+  } catch (exc) {
+    if (exc.name !== 'ValueError') throw exc;
+    return { json: { error: exc.message }, status: 200 };
+  }
 }
 
 /**

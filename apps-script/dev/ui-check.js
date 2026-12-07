@@ -29,6 +29,8 @@ const ALLOW = {
   // Glas ist ausdrücklich gewünscht (23.11.2026) und sitzt nur dort, wo Inhalt darunter durchläuft:
   // Kopfzeile, Eingabe über dem Gespräch, Kopf der rechten Hälfte, Abdunklung hinter dem Detailfenster.
   'surface header.top': 'Glas-Kopfzeile', 'surface div.dock': 'Glas-Eingabe', 'surface div.insp-head': 'Glas-Kopf rechts', 'surface button.scrim': 'Abdunklung',
+  // Nachbau der fremden Maske (Mockup vom 07.12.2026): die Landesflagge ist Teil des nachgebauten Systems, kein Schmuck.
+  'surface i.adf-flag': 'Flagge im Masken-Nachbau',
 };
 
 function startServer() {
@@ -162,10 +164,13 @@ function audit() {
     await page.press('#text', 'Enter');
     await page.waitForSelector('[id^=h-verdict]', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Ergebnis wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
-    if (!(await page.locator('.hit').count())) note('js', ['.hit'], tag, 'keine Treffer gezeichnet');
+    if (!(await page.locator('#main .pts.is-flow [data-station]').count())) note('js', ['.pts'], tag, 'keine Stationen gezeichnet');
     await check(page, 'Prüfen ' + tag);
-    // Treffer im Detailbereich
-    await page.click('.hit-main');
+    // Station „Sortieren“ zeigt die Treffer; ein Treffer öffnet seinen Detailbereich
+    await page.click('#main [data-station="4"]');
+    await page.waitForSelector('#insp:not([hidden]) button.hit-main', { timeout: 8000 }).catch(() => note('js', ['[data-station]'], tag, 'Station zeigt keine Treffer'));
+    await check(page, 'Station ' + tag);
+    await page.click('#insp button.hit-main');
     await page.waitForSelector('#insp:not([hidden]) #insp-title', { timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Detailbereich wurde nicht geöffnet'));
     await page.waitForTimeout(700);
     await check(page, 'Treffer ' + tag);
@@ -176,31 +181,58 @@ function audit() {
       '. Außerdem soll das Palettenetikett beim Wareneingang gescannt werden. Die offene Restmenge soll beim Lieferanten angefragt werden.');
     await page.click('#composer button[type=submit]');
     await page.waitForFunction(() => document.querySelectorAll('[data-as-wish]').length && !document.querySelector('.turn:last-child .think'), null, { timeout: 8000 }).catch(() => note('js', ['[data-as-wish]'], tag, 'Knopf „Wunsch“ fehlt'));
-    await page.locator('.turn:last-child .verdict [data-as-wish]').click();
+    await page.waitForTimeout(1200);
+    await check(page, 'Wissen ' + tag);
+    // Was ist wirklich neu? Station „Antworten“: Teilpunkte mit Beleg, neue Punkte markiert
+    await page.click('#main [data-station="5"]');
+    await page.waitForSelector('#insp:not([hidden]) .tps', { timeout: 8000 }).catch(() => note('js', ['.tps'], tag, 'Antworten zeigt keine Teilpunkte'));
+    await page.evaluate(() => document.querySelectorAll('#insp .pt-proof').forEach((d) => { d.open = true; }));
+    const pts = await page.evaluate(() => { const last = [...document.querySelectorAll('.tps')].pop(); return last ? { n: last.querySelectorAll('.tp').length, fresh: last.querySelectorAll('.tp.is-new').length, marks: last.querySelectorAll('.pt-quote mark').length } : null; });
+    if (!pts || pts.n < 3 || !pts.fresh || !pts.marks) note('js', ['.pts'], tag, 'Punkte fehlen oder ohne Beleg: ' + JSON.stringify(pts));
+    // Beleg eines Punkts öffnet die Quelle
+    await page.locator('.tps button.pt-ref').last().click();
+    await page.waitForSelector('#insp:not([hidden]) #insp-title', { timeout: 8000 }).catch(() => note('js', ['.pt-ref'], tag, 'Beleg öffnet die Quelle nicht'));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt die Quelle aus dem Beleg nicht'));
+    // Schritt 2: der Knopf führt auf die Seite „Anforderungen formulieren“
+    await page.locator('#main [data-as-wish]').first().click();
     // Fehlen Angaben, fragt die App zuerst nach: Antwort über das Eingabefeld
-    await page.waitForSelector('[data-draft], .clarify-q', { timeout: 8000 }).catch(() => note('js', ['.clarify'], tag, 'weder Rückfragen noch Entwurf'));
+    await page.waitForSelector('[data-confirm], .clarify-q', { timeout: 8000 }).catch(() => note('js', ['.clarify'], tag, 'weder Rückfragen noch Entwurf'));
     if (await page.$('.clarify-q')) {
       await check(page, 'Rückfragen ' + tag);
       await page.fill('#text', 'Damit die Filiale offene Restmengen nachbestellen kann. Heute wird erst bei vollständiger Lieferung gebucht. ' + EVIL);
       await page.press('#text', 'Enter');
     }
-    await page.waitForSelector('[data-draft]', { timeout: 8000 }).catch(() => note('js', ['[data-draft]'], tag, 'Entwurf wurde nicht gezeichnet'));
+    await page.waitForSelector('[data-confirm]', { timeout: 8000 }).catch(() => note('js', ['[data-confirm]'], tag, 'Anforderung wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
-    // Breit öffnet sich der Entwurf von selbst, schmal per Klick
-    if (!(await page.$('#insp .rich'))) await page.click('[data-draft]');
-    await page.waitForSelector('#insp .rich', { timeout: 8000 }).catch(() => note('js', ['.rich'], tag, 'Entwurf öffnet sich nicht'));
-    await page.waitForTimeout(700);
-    await check(page, 'Wunsch ' + tag);
-    await page.click('#insp [data-insp-close]');
-    await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Schließen-Knopf schließt den Detailbereich nicht'));
-    // Was ist wirklich neu? Punkte mit Beleg, neue Punkte markiert
-    const pts = await page.evaluate(() => { const last = [...document.querySelectorAll('.pts')].pop(); return last ? { n: last.querySelectorAll('.pt').length, fresh: last.querySelectorAll('.pt.is-new').length, marks: last.querySelectorAll('.pt-quote mark').length, bar: last.querySelectorAll('.pt-bar').length } : null; });
-    if (!pts || pts.n < 3 || !pts.fresh || !pts.marks) note('js', ['.pts'], tag, 'Punkte fehlen oder ohne Beleg: ' + JSON.stringify(pts));
-    // Beleg eines Punkts öffnet die Quelle
-    await page.locator('.pts button.pt-ref').last().click();
-    await page.waitForSelector('#insp:not([hidden]) #insp-title', { timeout: 8000 }).catch(() => note('js', ['.pt-ref'], tag, 'Beleg öffnet die Quelle nicht'));
-    await page.keyboard.press('Escape');
-    await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt die Quelle aus dem Beleg nicht'));
+    if (!/#\/anforderung/.test(page.url())) note('js', ['#/anforderung'], tag, 'Anforderung steht nicht auf ihrer Seite');
+    await check(page, 'Anforderung ' + tag);
+    const crit = await page.locator('.is-crit').count();
+    if (!crit) note('js', ['.is-crit'], tag, 'Akzeptanzkriterien fehlen');
+    // Bestätigen bleibt auf der Seite, dann führt „Testfälle ableiten“ zur Spur
+    await page.click('#main [data-confirm]');
+    await page.waitForSelector('#main [data-go="/test"]', { timeout: 8000 }).catch(() => note('js', ['[data-go]'], tag, 'Nach dem Bestätigen fehlt „Testfälle ableiten“'));
+    await page.click('#main [data-go="/test"]');
+    await page.waitForSelector('[data-play-test]', { timeout: 8000 }).catch(() => note('js', ['[data-view]'], tag, 'Test-Seite wurde nicht gezeichnet'));
+    await page.waitForTimeout(900);
+    const spur = await page.evaluate(() => ({ k: document.querySelectorAll('.tr-n').length, t: document.querySelectorAll('[data-test]').length, hash: location.hash }));
+    if (spur.hash !== '#/test' || spur.k < 3 || !spur.t) note('js', ['.tr-grid'], tag, 'Spur unvollständig: ' + JSON.stringify(spur));
+    await check(page, 'Spur ' + tag);
+    // Nachbau der Maske: ein Test wird durchgeklickt und gilt danach als durchgeklickt
+    await page.click('[data-play-test]');
+    await page.waitForSelector('.tr-ok', { timeout: 15000 }).catch(() => note('js', ['.adf'], tag, 'Test im Nachbau läuft nicht durch'));
+    await page.waitForTimeout(600);
+    await check(page, 'Maske ' + tag);
+    if (await page.locator('[data-view="karte"]').count()) note('js', ['[data-view]'], tag, 'Wissenskarte doppelt unter Test');
+    for (const [v, sel, name] of [['leit', '#leit', 'Leitlinie']]) {
+      await page.click('[data-view="' + v + '"]');
+      await page.waitForSelector('#main ' + sel, { timeout: 8000 }).catch(() => note('js', [sel], tag, name + ' wurde nicht gezeichnet'));
+      await page.waitForTimeout(500);
+      await check(page, name + ' ' + tag);
+    }
+    await page.evaluate(() => { location.hash = '#/abgleich'; });
+    await page.waitForSelector('#text', { timeout: 8000 }).catch(() => note('js', ['#text'], tag, 'Rückweg zu „Wissen finden“ fehlt'));
+    await page.waitForTimeout(600);
     // Zu kurze Eingabe: Hinweis unter dem Feld, keine Anfrage
     await page.fill('#text', 'kurz');
     await page.click('#composer button[type=submit]');
@@ -230,7 +262,7 @@ function audit() {
   await browser.close();
   server.close();
   const list = [...found.values()];
-  console.log(`${pagesChecked} Seitenansichten geprüft (Start, Prüfen, Treffer, Wunsch, Fehler, Daten; hell/dunkel, ${WIDTHS.join('/')} px, Englisch)`);
+  console.log(`${pagesChecked} Seitenansichten geprüft (Start, Prüfen, Treffer, Station, Wissen, Anforderung, Spur, Maske, Leitlinie, Fehler, Daten; hell/dunkel, ${WIDTHS.join('/')} px, Englisch)`);
   if (!list.length) { console.log('Keine Befunde'); return; }
   for (const f of list) console.log(`${f.rule.padEnd(8)} ${f.sel} ${f.msg}  [${f.where.slice(0, 3).join(', ')}${f.where.length > 3 ? ' …' : ''}]`);
   process.exitCode = 1;
