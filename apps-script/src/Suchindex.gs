@@ -44,7 +44,7 @@ var IX_RECLUSTER_DAYS_ = 7;      // Mittelpunkte spätestens so oft neu
 var IX_RECLUSTER_GROWTH_ = 0.25; // oder wenn sich die Zahl der Vektoren so stark ändert
 var IX_PIECE_ = 95000;           // Zeichen je Cache-Eintrag (Grenze 100 KB)
 var IX_CACHE_SECONDS_ = 21600;
-var IX_ACTIVE_SECONDS_ = 60;     // so lange gilt der Zeiger auf die aktive Fassung im Cache
+var IX_ACTIVE_SECONDS_ = 600;    // so lange gilt der Zeiger auf die aktive Fassung im Cache
 var IX_KEEP_ = 2;                // so viele Fassungen bleiben erhalten (aktive und eine zum Zurückschalten)
 var IX_CARD_NO_ = 1023;          // Platz der Karte in der Kennung eines Vektors (Abschnitte haben 0 bis 80)
 var IX_TITLE_W_ = 3, IX_CARD_W_ = 2, IX_BODY_W_ = 1, IX_BODY_TERMS_ = 1500, IX_SPLIT_W_ = 0.5;

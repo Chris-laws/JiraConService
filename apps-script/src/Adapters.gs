@@ -413,7 +413,8 @@ function jiraKeysIn_(html) {
   return out;
 }
 /**
- * Blättert durch eine Liste. budget (optional): {calls: höchstens so viele Abrufe, start: Startposition}. Liefert
+ * Blättert durch eine Liste. budget (optional): {calls: höchstens so viele Abrufe, start: Startposition, until:
+ * Zeitpunkt in ms, ab dem nach mindestens einem Abruf aufgehört wird}. Liefert
  * {next: Startposition für den nächsten Lauf oder null, wenn vollständig, calls}. Eine Liste, die an die feste
  * Obergrenze stößt, gilt nie als vollständig (sonst würde ein Vollabgleich den Rest als gelöscht ansehen).
  */
@@ -421,7 +422,7 @@ ConfluenceRest.prototype.paged_ = function (path, params, space, into, budget) {
   var self = this, auth = confluenceAuth_(this.s), calls = 0, max = budget && budget.calls >= 0 ? budget.calls : Infinity;
   var start = budget && budget.start ? budget.start : 0;
   for (var n = 0; n < CONFLUENCE_MAX_PAGES_CALLS_; n++, start += self.limit) {
-    if (calls >= max) return { next: start, calls: calls };
+    if (calls >= max || (calls && budget && budget.until && Date.now() > budget.until)) return { next: start, calls: calls };
     var q = { start: start, limit: self.limit, expand: 'body.storage,version,ancestors,metadata.labels,restrictions.read.restrictions.user,restrictions.read.restrictions.group' };
     Object.keys(params).forEach(function (k) { q[k] = params[k]; });
     Object.keys(auth.params).forEach(function (k) { q[k] = auth.params[k]; });
@@ -451,15 +452,15 @@ ConfluenceRest.prototype.pages = function () {
 };
 
 /**
- * Vollabgleich in Etappen: ab cursor {space: Nummer des Bereichs, start} höchstens maxCalls Abrufe.
+ * Vollabgleich in Etappen: ab cursor {space: Nummer des Bereichs, start} höchstens maxCalls Abrufe, bis until (ms).
  * Liefert {pages, cursor: nächster Stand oder null, wenn alle Bereiche vollständig gelesen sind, calls}.
  */
-ConfluenceRest.prototype.pagesFrom = function (cursor, maxCalls) {
+ConfluenceRest.prototype.pagesFrom = function (cursor, maxCalls, until) {
   var spaces = this.s.confluenceSpaces, pages = [], calls = 0, at = cursor ? cursor.space : 0, start = cursor ? cursor.start : 0;
   while (at < spaces.length) {
     var left = maxCalls - calls;
-    if (left <= 0) return { pages: pages, cursor: { space: at, start: start }, calls: calls };
-    var r = this.paged_('/content', { spaceKey: spaces[at], type: 'page' }, spaces[at], pages, { calls: left, start: start });
+    if (left <= 0 || (calls && until && Date.now() > until)) return { pages: pages, cursor: { space: at, start: start }, calls: calls };
+    var r = this.paged_('/content', { spaceKey: spaces[at], type: 'page' }, spaces[at], pages, { calls: left, start: start, until: until || 0 });
     calls += r.calls;
     if (r.next !== null) return { pages: pages, cursor: { space: at, start: r.next }, calls: calls };
     at += 1; start = 0;

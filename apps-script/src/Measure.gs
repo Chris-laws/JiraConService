@@ -23,14 +23,21 @@ function messenNeu() { return measureRun_('neu', {}); }
 function messenBaseline() { return measureRun_('baseline', {}); }
 function messenExakt() { return measureRun_('exakt', { rerank: false }); }
 
+var MEASURE_CASES_ = 40; // Fälle je Messung (20 Wünsche, 20 übrige): so schaffen alle drei Modi alle Fälle in einem Lauf
+
+/** Messungen im Editor zählen nicht gegen das KI-Tageslimit je Person (sonst liefe „neu“ ohne Reranker). */
+function measureNoLimit_(c) { if (c.llm && c.llm.dailyLimit) c.llm.dailyLimit = 0; }
+
 function measureRun_(mode, extra) {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Messen braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  measureNoLimit_(c);
   perfReset_();
-  var opts = { mode: mode, label: 'Messung ' + mode };
+  var opts = { mode: mode, label: 'Messung ' + mode, max: MEASURE_CASES_ };
   Object.keys(extra || {}).forEach(function (k) { opts[k] = extra[k]; });
   var run = evalRun_(c, opts);
-  Logger.log(evalText_(run, evalHistory_(c.store)) + '\n' + measureCosts_(run));
+  // Ohne Vergleich mit älteren Läufen: verglichen wird nur in messungVergleichen (dieselben Fälle, alle Modi).
+  Logger.log(evalText_(run, { runs: [] }) + '\n' + measureCosts_(run));
   return run;
 }
 
@@ -48,12 +55,16 @@ function messungVergleichen() {
   if (!hist.length) { Logger.log('Noch keine Messung. Erst messenBaseline, messenNeu und messenExakt ausführen.'); return null; }
   var fp = hist[hist.length - 1].case_fp, by = {};
   hist.forEach(function (r) { if (r.case_fp === fp) by[r.mode] = r; });
-  var modes = ['baseline', 'neu', 'exakt'], lines = ['Vergleich auf denselben Fällen [' + fp + ']', ['Kennzahl'].concat(modes).join(' | ')];
+  var modes = ['baseline', 'neu', 'exakt'], lines = ['Vergleich auf denselben Fällen [' + fp + ']. baseline = alte Mischung der Kandidaten auf demselben Index; exakt = ohne Reranker, nur ANN-Recall und Kandidaten-Zeile zählen', ['Kennzahl'].concat(modes).join(' | ')];
+  var counted = modes.filter(function (m) { return by[m]; }).map(function (m) { return by[m].cases; });
+  if (counted.some(function (n) { return n !== counted[0]; })) lines.unshift('Achtung: unterschiedlich viele Fälle je Modus, die Spalten sind nicht vergleichbar. Den Modus mit weniger Fällen noch einmal messen.');
+  if (modes.some(function (m) { return m !== 'exakt' && by[m] && by[m].unranked; })) lines.unshift('Achtung: Fälle ohne Reranker in baseline oder neu (Tageslimit oder Ausfall), die Zeilen ab „Wunsch gefunden@1“ sind nicht vergleichbar.');
+  lines.push('Fälle (davon ohne Reranker) | ' + modes.map(function (m) { return by[m] ? by[m].cases + ' (' + (by[m].unranked || 0) + ')' : 'nicht gemessen'; }).join(' | '));
   var cell = function (r, k) { var v = r ? r.metrics[k] : null; return v === null || v === undefined ? 'nicht gemessen' : String(v); };
   EVAL_KEYS_.concat(['ms_p50', 'ms_p95']).forEach(function (k) {
     lines.push((EVAL_NAMES_[k] || k) + ' | ' + modes.map(function (m) { return cell(by[m], k); }).join(' | '));
   });
-  [['index_load_ms', 'Index laden (ms)'], ['drive_files', 'Drive-Dateien'], ['vectors_scanned_avg', 'Vektoren je Anfrage']].forEach(function (x) {
+  [['index_load_ms', 'Index laden (ms, hängt von der Reihenfolge ab)'], ['drive_files', 'Drive-Dateien (hängt von der Reihenfolge ab)'], ['vectors_scanned_avg', 'Vektoren je Anfrage']].forEach(function (x) {
     lines.push(x[1] + ' | ' + modes.map(function (m) { return by[m] ? String(by[m][x[0]]) : 'nicht gemessen'; }).join(' | '));
   });
   lines.push('Gemini-Token je Fall | ' + modes.map(function (m) {
@@ -100,6 +111,7 @@ function quantisierungPruefen() {
   var c = buildContainer();
   if (!c.store || c.settings.embeddings !== 'vertex') throw new ConfigError('Braucht Drive-Speicher und Vertex.');
   var s = c.settings, emb = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims);
+  emb.batch = Math.min(emb.batch, 12); // lange Abschnitte: unter der Token-Grenze je Anfrage bleiben (wie beim Abgleich)
   var built = c.corpus.build_(), cases = evalCaseSet_(c, built, MEASURE_QUANT_CASES_ * 2).cases.slice(0, MEASURE_QUANT_CASES_);
   var byId = {};
   built.chunks.forEach(function (ch) { byId[ch.chunk_id] = ch; });

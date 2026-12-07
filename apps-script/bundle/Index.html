@@ -1455,7 +1455,7 @@ function caseKey(text) { return String(text || '').slice(0, 600); }
 function remember(turn) {
 var f = turn.form, r = turn.result, key = caseKey(f.text);
 var list = history().filter(function (x) { return x.text !== key; });
-list.unshift({ text: key, modus: f.modus, country: f.country, quellen: f.quellen, level: r && r.verdict ? lvl(r.verdict.level) : 'new', at: Date.now(), result: r || null,
+list.unshift({ text: key, full: f.text, modus: f.modus, country: f.country, quellen: f.quellen, level: r && r.verdict ? lvl(r.verdict.level) : 'new', at: Date.now(), result: r || null,
 ok: !!turn.ok, details: turn.details || '', tests: turn.tests && turn.tests.state === 'done' ? turn.tests : null });
 list = list.slice(0, 30);
 list.forEach(function (x, i) { if (i >= 12) { x.result = null; x.tests = null; } });
@@ -1535,10 +1535,11 @@ return t('v_' + lvl(r.verdict.level));
 function proseHtml(turn) {
 var r = turn.result, v = r.verdict, hits = r.hits || [];
 var level = lvl(v.level);
-var topIdx = 0;
-hits.forEach(function (h, i) { if (v.top && h.id === v.top.id) topIdx = i; });
-var top = hits[topIdx];
-var vars = top ? { c: cite(turn, topIdx), id: esc(top.id), title: esc(top.title), n: num(top.score) } : null;
+var topIdx = -1;
+hits.forEach(function (h, i) { if (v.top && topIdx < 0 && h.id === v.top.id && (!v.top.source || h.source === v.top.source)) topIdx = i; });
+if (topIdx < 0 && !v.top && hits.length) topIdx = 0;
+var top = topIdx >= 0 ? hits[topIdx] : v.top || null;
+var vars = top ? { c: topIdx >= 0 ? cite(turn, topIdx) : '', id: esc(top.id), title: esc(top.title || ''), n: num(top.score || 0) } : null;
 var p = level === 'new' ? t('p_new') + (top ? ' ' + t('p_new_rel', vars) : '') : (top ? t('p_' + level, vars) : '');
 var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]].filter(function (x) { return x[1] > 0; }).map(function (x) { return plural(x[0], x[1]); });
 if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
@@ -1603,7 +1604,7 @@ var link = ref.hit >= 0
 ? '<button type="button" class="pt-ref" data-turn="' + turn.id + '" data-hit="' + ref.hit + '"' + tip + ' aria-label="' + esc(t('details', { id: ref.id })) + '">' + label + '</button>'
 : url ? '<a class="pt-ref" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + tip + '>' + label + '</a>' : '<span class="pt-ref"' + tip + '>' + label + '</span>';
 line = t(via) + ' ' + link + (ref.title ? ' „' + esc(ref.title) + '“' : '') + (it.impl && it.impl.state ? ', ' + esc(t('impl_' + it.impl.state) + (it.impl.status ? ' (' + calm(it.impl.status) + ')' : '')) : '');
-} else line = esc(t(turn.result.modus === 'wunsch' ? 'pt_to_draft' : 'pt_none_found'));
+} else line = v === 'unklar' ? esc(it.why || t('pt_unklar')) : esc(t(turn.result.modus === 'wunsch' ? 'pt_to_draft' : 'pt_none_found'));
 var proof = ref && ref.quote ? '<details class="pt-proof"><summary>' + icon('chevron') + t('pt_proof') + '</summary><blockquote class="pt-quote">' + markQuote(ref.quote, it.text) + '</blockquote></details>' : '';
 return '<li class="hit tp is-' + st + '"><div class="hit-main is-static"><span class="hit-no" aria-hidden="true">' + n + '</span>' +
 '<span class="hit-top">' + icon('check') + '<span>' + t('subpoint') + '</span></span><span class="hit-title">' + esc(it.text) + '</span>' +
@@ -1683,7 +1684,7 @@ if (S.path === '/anforderung') return reqAnswer(turn);
 if (turn.state === 'run') return thinkHtml(t('running')) + stationsHtml(turn);
 if (!turn.result) return failHtml(turn);
 var r = turn.result;
-var notes = [turn.error, (r.search || {}).note].filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
+var notes = [turn.error].concat(turn.notices || []).filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
 return proseHtml(turn) + notes + stationsHtml(turn);
 }
 function mapHtml(turn, link) {
@@ -1787,7 +1788,8 @@ function reqPanelHtml(turn) {
 var d = turn.result.draft, crit = d.criteria || [], gwt = crit.some(function (k) { return k.given || k.when; });
 return '<div class="insp-body in"><div class="insp-head glass is-row"><h2 id="ctx-title">' + t('crit_title') + '</h2></div>' +
 '<section class="sec"><div class="sec-head"><h3>' + icon('check') + plural(gwt ? 'crit_gwt' : 'crit_n', crit.length) + '</h3></div>' + (crit.length ? critList(crit) : '<div class="empty"><b>' + t('crit_none') + '</b></div>') + '</section>' +
-(d.open_questions && d.open_questions.length ? '<section class="sec">' + secHead('alert', t('questions')) + '<ul class="todo">' + d.open_questions.map(function (q) { return '<li>' + esc(q) + '</li>'; }).join('') + '</ul></section>' : '') + '</div>';
+(d.open_questions && d.open_questions.length ? '<section class="sec">' + secHead('alert', t('questions')) + '<ul class="todo">' + d.open_questions.map(function (q) { return '<li>' + esc(q) + '</li>'; }).join('') + '</ul></section>' : '') +
+streamHtml(turn) + '</div>';
 }
 function kindName(k) { return t('kind_' + k); }
 function testById(ts, id) {
@@ -1859,8 +1861,8 @@ out.push({ text: s, frei: frei, storno: storno, zeile: frei && !storno });
 if (!out.length) out.push({ text: x.expected });
 var last = out[out.length - 1], neg = /nicht|kein|ohne|verschwind|not |no /i.test(x.expected);
 last.hinweis = x.expected; last.zeile = !neg && !storno;
-var all = steps.join(' ') + ' ' + x.expected, d = /(?:in|start in)\\s*(?:genau\\s*)?(\\d+)\\s*(Tag|day)/i.exec(all);
-return { ablauf: out, start: d ? t('in_days', { n: d[1] }) : '–', land: /ohne\\s+länder|without country/i.test(all) ? 'ohne' : (cur() && cur().form.country) || 'DE' };
+var all = steps.join(' ') + ' ' + x.expected, d = /(?:in|start in)\s*(?:genau\s*)?(\d+)\s*(Tag|day)/i.exec(all);
+return { ablauf: out, start: d ? t('in_days', { n: d[1] }) : '–', land: /ohne\s+länder|without country/i.test(all) ? 'ohne' : (cur() && cur().form.country) || 'DE' };
 }
 function maskeHtml(turn) {
 var ts = turn.tests, x = testById(ts, ts.sel), K = (S.ctx && S.ctx.mask) || null;
@@ -2131,7 +2133,8 @@ return (items.length ? pointsHtml(turn) : '<section class="sec"><div class="sec-
 function panelHtml() {
 var turn = cur();
 if (!turn) return S.preview ? previewHtml() : '';
-if (turn.state === 'run' || !turn.result) {
+if (turn.state !== 'run' && !turn.result) return S.preview ? previewHtml() : '';
+if (turn.state === 'run') {
 var st = STATIONS[Math.min(turn.step || 0, STATIONS.length - 1)];
 return '<div class="insp-body in"><div class="insp-head glass is-row"><h2 id="ctx-title">' + t('st_' + st[0]) + '</h2></div>' + (turn.result ? '' : thinkHtml(t('running')) + '<div class="skel" aria-hidden="true"><i></i><i></i><i></i></div>') + '</div>';
 }
@@ -2209,7 +2212,13 @@ app.innerHTML = '<a class="skip" href="#main">' + t('skip') + '</a><div class="a
 '<button type="button" class="scrim" data-insp-close tabindex="-1" aria-label="' + t('close') + '"></button><aside class="insp" id="insp" aria-label="' + t('ctx_title') + '" data-view="' + (S.insp ? 'detail' : 'list') + '"' + (insp ? '' : ' hidden') + '>' + insp + '</aside></div><div class="live" id="live" role="status" aria-live="polite"></div><div class="sr-only" id="say" role="status" aria-live="polite"></div>';
 afterMain();
 }
-function drawMain() { var m = $('main'); if (!m) { drawAll(); return; } m.innerHTML = mainHtml(); afterMain(); }
+function drawMain() {
+var m = $('main'); if (!m) { drawAll(); return; }
+var sc = $('scroll'), y = sc ? sc.scrollTop : 0;
+m.innerHTML = mainHtml(); afterMain();
+sc = $('scroll');
+if (sc && y) { sc.style.scrollBehavior = 'auto'; sc.scrollTop = y; sc.style.scrollBehavior = ''; }
+}
 function drawSide() { var s = $('side'), tp = $('top'); if (tp) tp.innerHTML = topHtml(); if (s) { s.innerHTML = sideHtml(); pills(true); } }
 function drawHist() { var h = $('hist'); if (h) h.innerHTML = histHtml(); }
 function drawInsp() {
@@ -2296,6 +2305,7 @@ if (S.path === '/abgleich') paintTurn(turn);
 var f = turn.form;
 api('POST', '/abgleich', { text: [f.text], modus: [f.modus], country: [f.country], quelle: f.quellen }).then(function (d) {
 turn.result = d.ctx.result || null; turn.error = d.ctx.error || '';
+turn.notices = (d.ctx.notices || []).map(function (x) { return x && x.text ? x.text : String(x || ''); }).filter(Boolean);
 }).catch(function (e) { turn.error = msg(e); }).then(function () {
 clearInterval(timer);
 turn.state = turn.result ? 'done' : 'error';
@@ -2311,9 +2321,10 @@ setPlaceholder();
 }
 function submit() {
 if (S.busy) return;
+playStop();
 readForm();
 var text = S.form.text.trim();
-var cl = S.clarify && turnById(S.clarify);
+var cl = S.path === '/anforderung' && S.clarify && turnById(S.clarify);
 if (cl && text.length >= 2) { answerClarify(cl, text); return; }
 var now = cur(), req = S.path === '/anforderung';
 if (req && now && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } refine(now, text); return; }
@@ -2480,6 +2491,7 @@ Array.prototype.forEach.call(el.querySelectorAll('[data-count]'), function (n) {
 });
 }
 function go(path) {
+playStop();
 readForm();
 S.path = pathOf('#' + path);
 S.insp = null;
@@ -2574,7 +2586,7 @@ if (el.hasAttribute('data-new')) { fresh(); return; }
 if (el.hasAttribute('data-hist')) {
 var r = history()[+el.getAttribute('data-hist')];
 if (!r || S.busy) return;
-S.form = { text: r.text, modus: 'pruefen', country: r.country || S.form.country, quellen: Array.isArray(r.quellen) && r.quellen.length ? r.quellen : ['jira', 'confluence'] };
+S.form = { text: r.full || r.text, modus: 'pruefen', country: r.country || S.form.country, quellen: Array.isArray(r.quellen) && r.quellen.length ? r.quellen : ['jira', 'confluence'] };
 S.turns = []; S.insp = null; S.focus = 0; S.clarify = 0; S.reqTab = 'krit';
 if (r.result && r.result.verdict) {
 var f = S.form;
@@ -2584,7 +2596,10 @@ S.form.text = '';
 M.morph(function () { nav(el.getAttribute('data-go')); }, { type: 'dock' }).then(function () { var h = $('h-verdict-' + S.seq); if (h) h.focus({ preventScroll: true }); });
 return;
 }
-nav('/abgleich'); submit();
+nav('/abgleich');
+S.form.text = r.full || r.text;
+var tah = $('text'); if (tah) tah.value = S.form.text;
+submit();
 return;
 }
 if (el.hasAttribute('data-go') && el.tagName === 'BUTTON') { nav(el.getAttribute('data-go')); return; }

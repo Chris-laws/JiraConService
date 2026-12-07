@@ -260,11 +260,11 @@ function groesseMessen() {
   } else {
     lines.push('Confluence: kein Zugang eingerichtet, nicht gemessen');
   }
-  var runs = Math.max(1, Math.ceil(total.chunks / STORE_EMBED_PER_RUN_));
+  var runs = Math.max(1, Math.ceil(total.chunks / STORE_EMBED_RUN_EXPECT_));
   out.chunks = Math.round(total.chunks); out.bytes = Math.round(total.bytes); out.runs = runs;
   out.verdict = total.chunks <= 30000 ? 'passt' : total.chunks <= 80000 ? 'knapp' : 'zu_gross';
   lines.push('Zusammen: rund ' + fmt(total.chunks) + ' Abschnitte, rund ' + mb(total.bytes) + ' in etwa ' + Math.max(1, Math.ceil(total.bytes / STORE_FILE_FILL_)) + ' Dateien');
-  lines.push('Aufbau: etwa ' + runs + ' Läufe (je bis zu ' + fmt(STORE_EMBED_PER_RUN_) + ' Abschnitte), also grob ' + fmt(runs * 5) + ' Minuten, läuft von selbst weiter');
+  lines.push('Aufbau: höchstens etwa ' + runs + ' Läufe (je Lauf rund ' + fmt(STORE_EMBED_RUN_EXPECT_) + ' Abschnitte oder mehr), also grob ' + fmt(runs * 6) + ' Minuten, läuft von selbst weiter');
   var takt = syncMinutes_(s), perDay = takt ? Math.round(1440 / takt) : 0;
   if (fullCalls) lines.push('Portal: ein Vollabgleich kostet etwa ' + fmt(fullCalls) + ' Anfragen, im Monat mit ' + (takt ? 'täglichem Vollabgleich und ' + perDay + ' Teilabgleichen am Tag' : 'einem Vollabgleich am Tag von Hand') + ' etwa ' +
     fmt(fullCalls * 30 + perDay * s.confluenceSpaces.length * 30) + ' von ' + fmt(STORE_MONTH_LIMIT_));

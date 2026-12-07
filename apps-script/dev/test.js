@@ -1748,7 +1748,7 @@ test('Drive-Speicher: großer Bestand baut sich über mehrere Läufe von selbst 
   assert.deepStrictEqual(Object.keys(w.meta().docs.confluence).sort(), ['7', '8']);
 });
 
-test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert; Vertex-Ausfall plant keinen Folgelauf', () => {
+test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert; Vertex-Ausfall: neuer Versuch nach 3 Minuten, nach drei Ausfällen Warnung', () => {
   const w = storeWorld();
   const inner = w.rt.storeSyncConfluence_;
   w.rt.storeSyncConfluence_ = () => { throw new w.rt.ConfigError('Lauf abgebrochen'); };
@@ -1760,11 +1760,159 @@ test('Drive-Speicher: bricht ein Lauf bei Confluence ab, bleibt Jira gespeichert
   w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) ? { getResponseCode: () => 503, getContentText: () => '', getHeaders: () => ({}) } : fetch(url, req));
   w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
   const report = w.rt.abgleich();
-  assert.ok(report.pending && report.notes.some((n) => /Vektoren fehlen/.test(n)), JSON.stringify(report.notes));
-  assert.ok(!w.rt.__triggers.some((t) => t.fn === 'abgleichWeiter'), 'ohne Vertex kein Folgelauf im Minutentakt');
+  assert.ok(report.pending && !report.ok && report.notes.some((n) => /Vektoren fehlen/.test(n)), JSON.stringify(report.notes));
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'abgleichWeiter').map((t) => t.after);
+  assert.deepStrictEqual(weiter(), [180000], 'nach einem Vertex-Ausfall in 3 Minuten wieder, nicht im Minutentakt');
+  w.rt.abgleichWeiter();
+  assert.deepStrictEqual(weiter(), [180000], 'zweiter Versuch');
+  assert.throws(() => w.rt.abgleichWeiter(), /braucht Aufmerksamkeit: 3 Abgleiche in Folge mit Fehler/);
+  assert.deepStrictEqual(weiter(), [], 'nach drei Ausfällen übernimmt der normale Zeitauslöser');
   w.rt.UrlFetchApp.fetch = fetch;
-  assert.ok(!w.rt.abgleich().pending);
+  const ok = w.rt.abgleich();
+  assert.ok(!ok.pending && ok.ok, JSON.stringify(ok.notes));
+  assert.ok(!w.meta().state.vx_fails, 'Zähler nach Erfolg zurückgesetzt');
   assert.deepStrictEqual(Object.keys(w.chunksOf('confluence')).sort(), ['7', '8']);
+});
+
+test('Aufbau: Index erst, wenn alles eingebettet ist (kein Teil-Index je Lauf), danach aktiv und durchsuchbar', () => {
+  const w = storeWorld();
+  for (let i = 100; i < 160; i++) w.pages[i] = { title: 'Seite ' + i, html: '<p>Der Bestellvorschlag berücksichtigt Feiertage in Filiale ' + i + '.</p>' };
+  w.pages[159].html = '<p>Quastenflosser Zeppelin Orgelpfeife im Zentrallager.</p>';
+  w.rt.STORE_EMBED_PER_RUN_ = 20;
+  const ixFiles = () => w.drive['speicher-ordner-1'].filter((f) => /^reqalign-ix-/.test(f.name)).length;
+  const first = w.rt.abgleichEinrichten();
+  assert.ok(first.pending && first.notes.includes('Index folgt, sobald alles eingebettet ist'), JSON.stringify(first.notes));
+  assert.strictEqual(ixFiles(), 0, 'kein Teil-Index während des Aufbaus');
+  let runs = 1;
+  while (w.rt.__triggers.some((t) => t.fn === 'abgleichWeiter') && runs < 20) {
+    const r = w.rt.abgleichWeiter();
+    runs += 1;
+    if (r.pending) assert.strictEqual(ixFiles(), 0, 'Lauf ' + runs + ': noch kein Index');
+  }
+  assert.ok(runs >= 3 && runs < 20, runs + ' Läufe');
+  assert.ok(w.file('reqalign-ix-active.json'), 'Index aktiv, sobald nichts mehr wartet');
+  assert.strictEqual(w.pendingCount(), 0);
+  const hits = call(w.rt, 'POST', '/abgleich', { text: ['Quastenflosser Zeppelin Orgelpfeife im Zentrallager gesucht'] }).ctx.result.hits;
+  assert.ok(hits.some((h) => h.id === '159'), JSON.stringify(hits.map((h) => h.id)));
+  // betriebZeigen: ganzer Stand
+  w.rt.__logs.length = 0;
+  w.rt.betriebZeigen();
+  const text = w.rt.__logs.join('\n');
+  assert.ok(/Speicher: Jira 1 von 1 eingebettet, Confluence 62 von 62 eingebettet, nichts wartet/.test(text), text);
+  assert.ok(/Aufbau: kein Aufbau aktiv, Zeitauslöser aktiv/.test(text), text);
+  assert.ok(/Suchindex aktiv: gebaut \S+, 63 Tickets\/Seiten/.test(text), text);
+  assert.ok(/Letzter Lauf .*neu eingebettet \d+ Abschnitte/.test(text), text);
+});
+
+test('Aufbau: Einbetten in Paketen; fällt Vertex mittendrin aus, bleibt das Fertige; reicht die Zeit nicht, wartet der Rest', () => {
+  const w = storeWorld();
+  w.rt.STORE_EMBED_SLICE_ = 1; // jede Seite ein eigenes Paket
+  const fetch = w.rt.UrlFetchApp.fetch;
+  w.rt.UrlFetchApp.fetch = (url, req) => (/:predict$/.test(url) && /Leergut/.test(req.payload)
+    ? { getResponseCode: () => 503, getContentText: () => '{"error":{"message":"Dienst überlastet"}}', getHeaders: () => ({}) } : fetch(url, req));
+  w.rt.UrlFetchApp.fetchAll = (reqs) => reqs.map((r) => w.rt.UrlFetchApp.fetch(r.url, r));
+  const r = w.rt.abgleichEinrichten();
+  assert.ok(r.embedFailed && r.notes.some((n) => /HTTP 503: Dienst überlastet\), das bis dahin Eingebettete ist gesichert/.test(n)), JSON.stringify(r.notes));
+  let docs = w.meta().docs.confluence;
+  assert.ok(docs['7'].h && !docs['8'].h, 'Seite 7 fertig, Seite 8 wartet');
+  assert.ok(w.chunksOf('confluence')['7'][0][3], 'Seite 7 mit Vektor gespeichert');
+  w.rt.UrlFetchApp.fetch = fetch;
+  // Zeit: passt schon das erste Paket nicht mehr, wird nichts angefangen
+  w.rt.STORE_EMBED_MS_GUESS_ = 1e7;
+  const late = w.rt.abgleich();
+  assert.ok(late.pending && late.embedded === 0 && late.notes.includes('Zeit knapp, Rest im nächsten Lauf'), JSON.stringify(late.notes));
+  w.rt.STORE_EMBED_MS_GUESS_ = 120;
+  assert.ok(!w.rt.abgleich().pending);
+  docs = w.meta().docs.confluence;
+  assert.ok(docs['8'].h);
+});
+
+test('Aufbau: bricht das Speichern nach der Warteliste ab, geht nichts verloren (Fertiges verlässt die Warteliste erst nach dem Verzeichnis)', () => {
+  const w = storeWorld();
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  w.rt.abgleichEinrichten();
+  assert.ok(w.pendingCount() >= 2, 'Seiten warten');
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  // Drive-Fehler beim Schreiben des Verzeichnisses (wie ein Abbruch zwischen zwei Dateien)
+  const f = w.file('reqalign-docs-confluence.json');
+  let text = f.text, fail = true;
+  Object.defineProperty(f, 'text', { configurable: true, enumerable: true, get: () => text,
+    set: (v) => { if (fail) { fail = false; throw new Error('Service error: Drive'); } text = v; } });
+  assert.throws(() => w.rt.abgleich(), /Service error: Drive/);
+  assert.ok(!w.json('reqalign-docs-confluence.json').docs['7'].h, 'Verzeichnis nicht geschrieben');
+  assert.ok(w.pendingCount() >= 2, 'die Seiten stehen noch in der Warteliste');
+  assert.ok(!w.rt.PropertiesService.getScriptProperties().getProperty('REQALIGN_LAUF'), 'ein Fehler ist kein Abbruch durch Google');
+  const r = w.rt.abgleich();
+  assert.ok(!r.pending, JSON.stringify(r.notes));
+  assert.ok(w.json('reqalign-docs-confluence.json').docs['7'].h && w.json('reqalign-docs-confluence.json').docs['8'].h);
+  assert.strictEqual(w.pendingCount(), 0);
+});
+
+test('Aufbau: Ersatz-Folgelauf ist ab Laufbeginn geplant; ein von Google abgebrochener Lauf wird erkannt', () => {
+  const w = storeWorld();
+  w.rt.STORE_EMBED_PER_RUN_ = 1;
+  w.rt.abgleichEinrichten();
+  const save = w.rt.DriveStore.prototype.save;
+  w.rt.DriveStore.prototype.save = function () { throw new Error('Exceeded maximum execution time'); };
+  assert.throws(() => w.rt.abgleichWeiter(), /Exceeded/);
+  w.rt.DriveStore.prototype.save = save;
+  assert.deepStrictEqual(w.rt.__triggers.filter((t) => t.fn === 'abgleichWeiter').map((t) => t.after), [7 * 60000], 'Ersatz-Folgelauf nach 7 Minuten');
+  // echter Abbruch: Google beendet den Lauf, der Startvermerk bleibt stehen
+  const props = w.rt.PropertiesService.getScriptProperties();
+  props.setProperty('REQALIGN_LAUF', String(Date.now() - 400000));
+  w.rt.STORE_EMBED_PER_RUN_ = 2500;
+  const r = w.rt.abgleichWeiter();
+  assert.ok(r.killed && r.notes.some((n) => /vorige Lauf wurde abgebrochen/.test(n)), JSON.stringify(r.notes));
+  assert.ok(!props.getProperty('REQALIGN_LAUF'), 'Vermerk nach dem Lauf weg');
+  assert.ok(w.json('reqalign-health.json').killed);
+});
+
+test('Abgleich läuft schon: Einrichten meldet das verständlich statt mit einem Fehler', () => {
+  const w = storeWorld({ lockBusy: true });
+  const r = w.rt.abgleichEinrichten();
+  assert.ok(r.skipped);
+  assert.ok(/läuft gerade schon .*betriebZeigen/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+});
+
+test('Vollabgleich Confluence: Lesen hört vor Laufende auf und macht in der nächsten Etappe weiter; Portal-Anfragen zählen auch bei Fehlern', () => {
+  const w = storeWorld();
+  for (let i = 100; i < 200; i++) w.pages[i] = { title: 'Seite ' + i, html: '<p>Text ' + i + '</p>' };
+  const rest = new w.rt.ConfluenceRest(w.rt.loadSettings());
+  const got = rest.pagesFrom(null, 120, Date.now() - 1);
+  assert.strictEqual(got.calls, 1, 'nach dem ersten Abruf Schluss');
+  assert.strictEqual(JSON.stringify(got.cursor), JSON.stringify({ space: 0, start: 50 }));
+  const all = rest.pagesFrom(got.cursor, 120, Date.now() + 60000);
+  assert.strictEqual(all.cursor, null);
+  assert.strictEqual(got.pages.length + all.pages.length, 102);
+  // Fehler mitten im Lesen: die Anfragen bis dahin werden trotzdem gezählt
+  w.rt.abgleichEinrichten();
+  const before = JSON.stringify(w.json('reqalign-store.json').usage);
+  const page = w.rt.ConfluenceRest.prototype.page_;
+  let n = 0;
+  w.rt.ConfluenceRest.prototype.page_ = function (r, sp) { if (++n > 60) throw new Error('kaputt'); return page.call(this, r, sp); };
+  w.rt.abgleichVoll();
+  w.rt.ConfluenceRest.prototype.page_ = page;
+  assert.notStrictEqual(JSON.stringify(w.json('reqalign-store.json').usage), before, 'Zähler gewachsen');
+});
+
+test('Vertex-Embeddings: 429 zweimal wiederholt, danach weniger gleichzeitig; Fehlertext mit Grund', () => {
+  const log = [];
+  let tries = 0;
+  const twice429 = Object.assign(() => ++tries <= 2, { code: 429 });
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex(log, twice429) });
+  const emb = new rt.VertexEmbedder('p', 'global', 'm');
+  assert.strictEqual(emb.embed(texts(10)).length, 10);
+  assert.strictEqual(log.length, 3);
+  assert.ok(emb.parallel < 6, 'danach weniger gleichzeitig: ' + emb.parallel);
+  const always = Object.assign(() => true, { code: 429 });
+  const rt2 = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex([], always) });
+  assert.throws(() => new rt2.VertexEmbedder('p', 'global', 'm').embed(texts(10)), /HTTP 429/);
+  // ohne Cache (Abgleich): nichts wird im Cache abgelegt
+  const rt3 = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, fetch: fakeVertex([]) });
+  const e3 = new rt3.VertexEmbedder('p', 'global', 'm');
+  e3.useCache = false;
+  e3.embed(texts(30));
+  assert.strictEqual(rt3.__cache.size(), 0);
 });
 
 test('Takt des Abgleichs: SYNC_MINUTES stellt den Zeitauslöser, 0 schaltet ihn ab, der Aufbau läuft trotzdem zu Ende', () => {

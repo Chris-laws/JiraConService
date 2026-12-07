@@ -134,9 +134,14 @@ Speicher: JSON-Dateien `reqalign-*.json` in diesem Drive-Ordner (`Store.gs`, `Sy
   per CQL. `portalTesten()` prüft den Zugang mit genau einem Lesezugriff.
 - **Vektoren:** Für neue oder geänderte Texte rechnet Vertex beim Abgleich die Embeddings (256 Werte, 8 Bit).
   Eine Suche bettet nur noch die Anfrage ein.
-- **Aufbau in Etappen:** Ein Lauf bettet höchstens 2.500 Abschnitte ein. Wartet danach noch Text, startet eine
-  Minute später der nächste Lauf von selbst (`abgleichWeiter`), bis alles fertig ist. Nach jeder Quelle wird
-  gespeichert, ein Abbruch kostet also nur den laufenden Teil. Die Seite „Daten“ zeigt „x von y fertig“.
+- **Aufbau in Etappen:** Ein Lauf bettet in Paketen ein, solange seine Zeit reicht (die Dauer des nächsten Pakets
+  wird aus den bisherigen geschätzt, 12 Anfragen gleichzeitig, bei HTTP 429 weniger). Wartet danach noch Text,
+  startet eine Minute später der nächste Lauf von selbst (`abgleichWeiter`), bis alles fertig ist. Der Suchindex wird
+  erst gebaut, wenn nichts mehr wartet. Ein Ersatz-Folgelauf ist ab Laufbeginn geplant, falls Google einen Lauf nach
+  6 Minuten abbricht; der nächste Lauf erkennt den Abbruch und nimmt sich weniger vor. Fällt Vertex aus, kommt der
+  nächste Versuch nach 3 Minuten, nach drei Ausfällen in Folge übernimmt der normale Zeitauslöser und es gibt eine
+  Warnung. Fertiges verlässt die Warteliste erst, wenn das Verzeichnis geschrieben ist, ein Abbruch kostet also nur
+  den laufenden Teil. Die Seite „Daten“ zeigt „x von y fertig“, `betriebZeigen` im Editor den ganzen Stand.
 - **Dateigrößen:** Drive erlaubt 10 MB je Datei. Jeder Teil des Speichers (Abschnitte, Warteliste, Verzeichnis)
   bekommt deshalb Folgedateien (`…-1.json`, `…-2.json`), sobald er zu groß wird; gezählt wird in Bytes.
 - **Sicherheit:** Geschrieben wird nur in die eigenen Dateien im Ordner (Speicher-Sperre `assertStoreFile_`).
@@ -171,7 +176,7 @@ So läuft die Suche (`Rag.gs` setzt die Bausteine zusammen: `Chunking.gs`, `Embe
 
 Im Editor: `datenanalyse()` schreibt die Auswertung ins Protokoll, `sucheTesten()` macht eine Probesuche und zeigt,
 ob Stichwörter, Vektoren und Reranker arbeiten. Nach einer neuen Chunk-Größe `abgleichVoll()` ausführen; große
-Bestände verteilen sich auf mehrere Läufe (2.500 Chunks je Lauf).
+Bestände verteilen sich auf mehrere Läufe.
 
 **Wissensfrage** (`Answer.gs`): `answerQuestion_` beantwortet eine freie Frage nur aus den besten Fundstellen der
 Suche und nennt zu jeder Aussage die Quelle; ohne Beleg gibt es keine Antwort. Im Editor: `frageTesten()` (Frage in

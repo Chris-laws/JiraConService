@@ -25,8 +25,11 @@
  */
 
 var STORE_SHARDS_ = { jira: 4, confluence: 8 };  // so viele Teildateien je Quelle
-var STORE_EMBED_PER_RUN_ = 2500;                 // höchstens so viele neue Vektoren je Lauf (6-Minuten-Grenze)
+var STORE_EMBED_PER_RUN_ = 12000;                // Sicherheitsnetz: höchstens so viele neue Vektoren je Lauf; sonst entscheidet die Zeit
+var STORE_EMBED_SLICE_ = 800;                    // so viele Abschnitte je Paket; ein Vertex-Ausfall kostet höchstens ein Paket
+var STORE_EMBED_RUN_EXPECT_ = 2500;              // Schätzung für die Vorabmessung (QAS 07.12.2026: rund 2.500 je Lauf, damals mit Index im selben Lauf)
 var STORE_RUN_SECONDS_ = 270;                    // danach nichts Neues mehr anfangen, Rest im nächsten Lauf
+var STORE_RUN_SECONDS_KILLED_ = 180;             // nach einem abgebrochenen Lauf nimmt sich der nächste weniger vor
 var STORE_FULL_EVERY_HOURS_ = 20;                // spätestens so oft ein Vollabgleich (entfernt Gelöschtes)
 var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabgleich von Jira
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
@@ -124,10 +127,25 @@ DriveStore.prototype.write_ = function (name, value) {
   this.dirty[name] = true;
 };
 /**
- * Schreibt alle geänderten Dateien. Erst Abschnitte und Warteliste, dann das Verzeichnis, zuletzt den Stand:
- * bricht etwas ab, fehlt höchstens ein Fingerabdruck und der nächste Lauf holt es nach.
+ * Schreibt alle geänderten Dateien. Erst Abschnitte und Warteliste, dann das Verzeichnis, zuletzt den Stand. Was in
+ * diesem Lauf fertig wurde (pendingDone), verlässt die Warteliste erst danach in einem zweiten Durchgang: bricht
+ * etwas ab, steht es noch in der Warteliste und der nächste Lauf holt es nach, statt es zu verlieren.
  */
 DriveStore.prototype.save = function () {
+  this.save_();
+  if (this.pendingDrop && this.pendingDrop.length) {
+    var pend = this.pending();
+    this.pendingDrop.forEach(function (x) { delete pend.docs[x[0]][x[1]]; });
+    this.pendingDrop = [];
+    this.touchPending();
+    this.save_();
+  }
+};
+/** Fertig eingebettet: aus der Warteliste, sobald das Verzeichnis mit dem Fingerabdruck geschrieben ist (save). */
+DriveStore.prototype.pendingDone = function (source, k) {
+  if (this.pending().docs[source][k]) (this.pendingDrop || (this.pendingDrop = [])).push([source, k]);
+};
+DriveStore.prototype.save_ = function () {
   var self = this;
   this.flushPending_();
   Object.keys(this.buckets).forEach(function (stem) { if (self.buckets[stem].dirty) self.flushBucket_(self.buckets[stem]); });

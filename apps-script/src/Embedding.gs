@@ -54,6 +54,7 @@ function embeddingVersion_(model, dims) { return String(model) + '@' + dims + '/
 var EMB_SHARDS_ = 128;
 var EMB_SHARD_MAX_ = 98000; // Zeichen je Fach (Base64, also Bytes), unter der Grenze von 100 KB je Cache-Eintrag
 var EMB_SECONDS_ = 21600;
+var EMB_RETRY_WAIT_MS_ = [2000, 6000]; // Wartezeiten bei HTTP 429, bevor ein Paket erneut geschickt wird
 
 function VertexEmbedder(project, location, model, dims) {
   var prof = embProfile_(model);
@@ -66,6 +67,7 @@ function VertexEmbedder(project, location, model, dims) {
   this.chars = prof.chars;
   this.tasks = prof.tasks;
   this.parallel = prof.batch === 1 ? 20 : 6; // Modelle mit einem Text je Anfrage: mehr Anfragen gleichzeitig
+  this.useCache = true; // Der Abgleich schaltet ihn ab: beim Aufbau ist fast jeder Text neu, der Cache kostet dort nur Zeit
 }
 VertexEmbedder.prototype.version = function () { return embeddingVersion_(this.model, this.dims || 0); };
 
@@ -149,7 +151,7 @@ VertexEmbedder.prototype.embed = function (texts, task) {
   });
   var shardKeys = ids.map(function (x) { return x.shard; }).filter(function (k, i, all) { return all.indexOf(k) === i; });
   var shards = {};
-  var raw = cache.getAll(shardKeys);
+  var raw = this.useCache ? cache.getAll(shardKeys) : {};
   shardKeys.forEach(function (k) {
     try { shards[k] = raw[k] ? JSON.parse(raw[k]) : {}; } catch (e) { shards[k] = {}; }
   });
@@ -181,13 +183,16 @@ VertexEmbedder.prototype.embed = function (texts, task) {
   };
   try {
     // Mehrere Pakete gleichzeitig (UrlFetchApp.fetchAll): 2.000 neue Texte dauern so Sekunden statt einer Minute.
-    for (var g = 0; g < chunks.length; g += this.parallel) {
-      var group = chunks.slice(g, g + this.parallel);
+    for (var g = 0, group; g < chunks.length; g += group.length) {
+      group = chunks.slice(g, g + this.parallel);
       var responses = send(group);
-      // Zu viele Anfragen (429): kurz warten und die betroffenen Pakete einmal wiederholen.
-      var limited = group.filter(function (chunk, n) { return responses[n].getResponseCode() === 429; });
-      if (limited.length) {
-        Utilities.sleep(1500);
+      // Zu viele Anfragen (429): warten, die betroffenen Pakete wiederholen (bis zu zweimal) und mit diesem Embedder
+      // danach weniger gleichzeitig schicken. Gebremst wird also nur, wenn Vertex es verlangt.
+      for (var retry = 0; retry < EMB_RETRY_WAIT_MS_.length; retry++) {
+        var limited = group.filter(function (chunk, n) { return responses[n].getResponseCode() === 429; });
+        if (!limited.length) break;
+        this.parallel = Math.max(2, Math.ceil(this.parallel / 2));
+        Utilities.sleep(EMB_RETRY_WAIT_MS_[retry]);
         var again = send(limited);
         limited.forEach(function (chunk, n) { responses[group.indexOf(chunk)] = again[n]; });
       }
@@ -196,7 +201,7 @@ VertexEmbedder.prototype.embed = function (texts, task) {
       group.forEach(function (chunk, n) {
         var code = responses[n].getResponseCode();
         var data = null;
-        if (code < 200 || code >= 300) failure = failure || 'antwortete mit HTTP ' + code;
+        if (code < 200 || code >= 300) failure = failure || 'antwortete mit HTTP ' + code + errorDetail_(responses[n]);
         else {
           try { data = JSON.parse(responses[n].getContentText()); } catch (e) { failure = failure || 'lieferte kein JSON'; }
         }
@@ -226,7 +231,7 @@ VertexEmbedder.prototype.embed = function (texts, task) {
       while (text.length > EMB_SHARD_MAX_ && names.length) { delete map[names.shift()]; text = JSON.stringify(map); }
       out[k] = text;
     });
-    try { if (Object.keys(out).length) cache.putAll(out, EMB_SECONDS_); } catch (e) { /* Cache voll: egal */ }
+    try { if (self.useCache && Object.keys(out).length) cache.putAll(out, EMB_SECONDS_); } catch (e) { /* Cache voll: egal */ }
   }
   return vectors;
 };

@@ -315,6 +315,7 @@ function goldCases_(store, meta, built) {
 function goldErzeugen() {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  measureNoLimit_(c);
   if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
   var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
   file.cases.forEach(function (g) { used[g.from] = true; });
@@ -340,7 +341,7 @@ function goldErzeugen() {
   }
   if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); }
   var text = 'Prüffälle: ' + made + ' neu, ' + file.cases.length + ' insgesamt in ' + GOLD_FILE_ + (failed ? ' (' + failed + ' ohne brauchbare Antwort)' : '') +
-    '. Als Nächstes bewertenNeueBaseline ausführen.' + (made ? '\nBeispiel: ' + file.cases[file.cases.length - 1].from + ' → „' + file.cases[file.cases.length - 1].query.slice(0, 200) + '“' : '');
+    '. Als Nächstes messenBaseline, messenNeu und messenExakt ausführen.' + (made ? '\nBeispiel: ' + file.cases[file.cases.length - 1].from + ' → „' + file.cases[file.cases.length - 1].query.slice(0, 200) + '“' : '');
   Logger.log(text);
   return { made: made, total: file.cases.length, failed: failed };
 }
@@ -387,6 +388,7 @@ function evalRun_(c, opts) {
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = 0; i < cases.length; i++) {
     if (Date.now() > deadline) break;
+    if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
     var found, rr;
     try {
@@ -513,7 +515,8 @@ function evalText_(run, hist) {
   }
   if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
   if (!run.none_cases) lines.push('Hinweis: Keine Wünsche ohne passendes Ticket in reqalign-gold.json ("from": null). Ohne sie ist nicht gemessen, wie oft die App fälschlich „gibt es schon“ sagt.');
-  if (run.unranked && run.unranked < run.cases) lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall). Die Zahlen mischen beides.');
+  if (run.unranked && run.mode !== 'exakt') lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall)' + (run.unranked < run.cases ? '. Die Zahlen mischen beides.' : '.'));
+  if (run.planned && run.cases < run.planned) lines.push('Hinweis: ' + run.cases + ' von ' + run.planned + ' geplanten Fällen geschafft (Zeitgrenze).');
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
   if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));

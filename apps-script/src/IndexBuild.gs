@@ -160,7 +160,7 @@ function ixSwitch_(store, next, ptr) {
   next.prev = ptr && ptr.main ? { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: ptr.at || null } : null;
   store.write_(IX_ACTIVE_, next);
   store.save();
-  try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach einer Minute ab */ }
+  try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
   return next;
 }
 

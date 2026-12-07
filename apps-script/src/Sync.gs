@@ -48,8 +48,18 @@ function textHash_(text) {
 }
 
 function syncSummary_(r) {
-  return 'Abgleich ' + (r.ok ? 'fertig' : 'mit Fehlern') + ': Jira ' + r.jira + ' Tickets, Confluence ' + r.confluence + ' Seiten' +
+  if (r.skipped) return 'Ein Abgleich läuft gerade schon (Aufbau oder Zeitauslöser), dieser Aufruf entfällt. Den Stand zeigt betriebZeigen.';
+  return 'Abgleich ' + (r.ok ? 'fertig' : 'mit Fehlern') + (r.seconds ? ' in ' + r.seconds + ' s' + syncTimes_(r) : '') +
+    ': Jira ' + r.jira + ' Tickets, Confluence ' + r.confluence + ' Seiten (in diesem Lauf gelesen)' +
     ', neu eingebettet ' + r.embedded + ' Abschnitte' + (r.notes.length ? '. Hinweise: ' + r.notes.join(' | ') : '');
+}
+/** „(Einbetten 190 s, Speichern 40 s)“: wohin die Zeit eines Laufs ging. */
+function syncTimes_(r) {
+  var ms = r.ms || {}, parts = [];
+  [['embed', 'Einbetten'], ['save', 'Speichern'], ['index', 'Index']].forEach(function (x) {
+    if (ms[x[0]] >= 1000) parts.push(x[1] + ' ' + Math.round(ms[x[0]] / 1000) + ' s');
+  });
+  return parts.length ? ' (' + parts.join(', ') + ')' : '';
 }
 
 /** Echter Zeitpunkt als „2026-11-03 14:05“ in der Zeitzone des Skripts. */
@@ -63,12 +73,18 @@ function formatLocal_(date) {
 /** Fingerabdruck der Einstellungen, mit denen ein Abschnitt zerlegt und eingebettet wurde (Zerlegen plus Embedding-Version). */
 function storeMarker_(s) { return chunkMarker_(s) + '|' + (s.embeddings === 'vertex' ? embeddingVersion_(s.vertexEmbeddingModel, s.embeddingDims) : 0); }
 
+var STORE_EMBED_PARALLEL_ = 12; // gleichzeitige Vertex-Anfragen beim Abgleich (je bis zu 12 Texte)
+
 /** Nur Vertex (die Vektoren müssen zur Suche passen); ohne Vertex wird ohne Vektoren gespeichert. */
 function storeSyncEmbedder_(c) {
   var s = c.settings;
   if (s.embeddings !== 'vertex') return null;
   var e = new VertexEmbedder(s.vertexProjectId, s.vertexLocation, s.vertexEmbeddingModel, s.embeddingDims);
   e.batch = Math.min(e.batch, 12); // lange Texte: so bleibt jedes Paket unter der Token-Grenze je Anfrage
+  // Beim Aufbau ist fast jeder Text neu: mehr Anfragen gleichzeitig (bei HTTP 429 drosselt der Embedder von selbst)
+  // und ohne Cache (der kostet dort nur Zeit; Fertiges sichert der Speicher paketweise).
+  if (e.batch > 1) e.parallel = STORE_EMBED_PARALLEL_;
+  e.useCache = false;
   return e;
 }
 
@@ -102,47 +118,65 @@ function storeUpsert_(store, source, docs, s, embedder, report) {
   if (!todo.length) return;
   var done = storeChunks_(store, source, todo, s, embedder, report);
   todo.forEach(function (d) {
-    if (done[d.k]) { delete pend.docs[source][d.k]; return; }
+    if (done[d.k]) { store.pendingDone(source, d.k); return; }
     pend.docs[source][d.k] = d;
     report.pending = true;
   });
   store.touchPending();
 }
 
-/** Zerlegen, einbetten, ablegen. Liefert {k: true} für alles, was fertig ist. */
+/**
+ * Zerlegen, einbetten, ablegen. Liefert {k: true} für alles, was fertig ist. Eingebettet wird in Paketen
+ * (STORE_EMBED_SLICE_), solange die Zeit des Laufs reicht: die Dauer des nächsten Pakets wird aus den bisherigen
+ * geschätzt. Fällt Vertex bei einem Paket aus, bleibt alles Fertige erhalten.
+ */
+var STORE_EMBED_MS_GUESS_ = 120; // angenommene Zeit je Abschnitt, bis im Lauf gemessen ist
 function storeChunks_(store, source, list, s, embedder, report) {
-  var cfg = chunkConfig_(s), meta = store.meta(), marker = storeMarker_(s), taken = [], texts = [];
-  for (var i = 0; i < list.length; i++) {
-    if (Date.now() > report.deadline) { report.notes.push('Zeit knapp, Rest im nächsten Lauf'); break; }
-    var chunks = chunkDoc_({ source: source, title: list[i].title, body: list[i].body }, cfg);
-    if (embedder && chunks.length > report.embedBudget) break;
-    if (embedder) report.embedBudget -= chunks.length;
-    taken.push({ d: list[i], chunks: chunks });
-    chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, EMBED_CHARS_)); });
-  }
-  var vecs = null;
-  if (embedder && texts.length) {
-    try {
-      vecs = embedder.embed(texts);
-      report.embedded += texts.length;
-    } catch (exc) {
-      if (!(exc instanceof LlmUnavailable)) throw exc;
-      report.notes.push('Vektoren fehlen (' + exc.message + '), nächster Lauf versucht es wieder');
-      report.embedFailed = true;
-      return {};
+  var cfg = chunkConfig_(s), meta = store.meta(), marker = storeMarker_(s), done = {}, i = 0, stop = '';
+  var ms = report.ms || (report.ms = { embed: 0, save: 0, index: 0 });
+  while (i < list.length && !stop) {
+    var taken = [], texts = [];
+    for (; i < list.length; i++) {
+      if (Date.now() > report.deadline) { stop = 'Zeit'; break; }
+      var chunks = chunkDoc_({ source: source, title: list[i].title, body: list[i].body }, cfg);
+      if (embedder && chunks.length > report.embedBudget) { stop = 'Budget'; break; }
+      if (embedder && texts.length && texts.length + chunks.length > STORE_EMBED_SLICE_) break; // nächstes Paket
+      if (embedder) report.embedBudget -= chunks.length;
+      taken.push({ d: list[i], chunks: chunks });
+      chunks.forEach(function (ch) { texts.push(ch.embed_text.slice(0, EMBED_CHARS_)); });
     }
+    var vecs = null;
+    if (embedder && texts.length) {
+      // Passt das Paket noch in die Zeit? Geschätzt aus den Paketen dieses Laufs (mit Reserve).
+      var per = report.embedded ? ms.embed / report.embedded : STORE_EMBED_MS_GUESS_;
+      if (Date.now() + per * texts.length * 1.3 > report.deadline + (report.embedded ? 0 : 30000)) { stop = 'Zeit'; break; }
+      var e0 = Date.now();
+      try {
+        vecs = embedder.embed(texts);
+      } catch (exc) {
+        if (!(exc instanceof LlmUnavailable)) throw exc;
+        report.notes.push('Vektoren fehlen (' + exc.message + '), ' + (Object.keys(done).length ? 'das bis dahin Eingebettete ist gesichert, ' : '') +
+          'der nächste Lauf versucht es wieder');
+        report.embedFailed = true;
+        break;
+      } finally {
+        ms.embed += Date.now() - e0;
+      }
+      report.embedded += texts.length;
+    }
+    var n = 0;
+    taken.forEach(function (t) {
+      store.putChunks(source, t.d.k, t.chunks.map(function (ch) {
+        var v = vecs ? packVector_(vecs[n]) : '';
+        n += 1;
+        return ch.heads && ch.heads.length ? [ch.chunk_no, ch.heading || '', ch.text, v, ch.heads] : [ch.chunk_no, ch.heading || '', ch.text, v];
+      }));
+      if (meta.docs[source][t.d.k]) { meta.docs[source][t.d.k].h = t.d.h; meta.docs[source][t.d.k].m = marker; }
+      done[t.d.k] = true;
+    });
+    store.touchMeta();
   }
-  var n = 0, done = {};
-  taken.forEach(function (t) {
-    store.putChunks(source, t.d.k, t.chunks.map(function (ch) {
-      var v = vecs ? packVector_(vecs[n]) : '';
-      n += 1;
-      return ch.heads && ch.heads.length ? [ch.chunk_no, ch.heading || '', ch.text, v, ch.heads] : [ch.chunk_no, ch.heading || '', ch.text, v];
-    }));
-    if (meta.docs[source][t.d.k]) { meta.docs[source][t.d.k].h = t.d.h; meta.docs[source][t.d.k].m = marker; }
-    done[t.d.k] = true;
-  });
-  store.touchMeta();
+  if (stop === 'Zeit' && report.notes.indexOf('Zeit knapp, Rest im nächsten Lauf') < 0) report.notes.push('Zeit knapp, Rest im nächsten Lauf');
   return done;
 }
 
@@ -255,15 +289,21 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
   var syncFile = store.read_(SYNC_FILE_) || {}, pass = syncFile.confluence || null;
   full = full || !prev.mark || !!pass;
   var pages, complete = true;
-  if (full) {
-    pass = pass || { started: runAt.toISOString(), cursor: null, seen: [] };
-    var got = rest.pagesFrom(pass.cursor, budget.calls);
-    pages = got.pages; pass.cursor = got.cursor; complete = got.cursor === null;
-  } else {
-    // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
-    pages = rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+  try {
+    if (full) {
+      pass = pass || { started: runAt.toISOString(), cursor: null, seen: [] };
+      // Lesen höchstens bis STORE_READ_RESERVE_ vor dem Ende des Laufs: der Rest bleibt fürs Einbetten und Speichern,
+      // die nächste Etappe liest ab derselben Stelle weiter.
+      var got = rest.pagesFrom(pass.cursor, budget.calls, report.deadline ? report.deadline - STORE_READ_RESERVE_ * 1000 : 0);
+      pages = got.pages; pass.cursor = got.cursor; complete = got.cursor === null;
+    } else {
+      // Teilabgleich: nur Seiten, die seit dem letzten Lauf geändert wurden (Tag davor mit, wegen der Zeitzone).
+      pages = rest.changedSince(new Date(new Date(prev.mark).getTime() - 36 * 3600000));
+    }
+  } finally {
+    // Auch bei einem Abbruch mitten im Lesen zählen die Anfragen fürs Portal-Limit.
+    if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   }
-  if (s.confluenceApiBase) storeCountCalls_(store, PERF_.fetches - calls0, runAt);
   // Seiten mit Leserechten (auf der Seite oder geerbt von einer Elternseite) kommen nicht in den Speicher. Geerbt:
   // eine Elternseite ist in diesem Lauf eingeschränkt oder steht schon auf der Sperrliste. Gespeicherte Unterseiten
   // einer neu eingeschränkten Seite fliegen mit raus, auch wenn sie selbst unverändert sind.
@@ -308,6 +348,8 @@ function storeSyncConfluence_(c, store, prev, full, runAt, report) {
       (hiddenP.length ? ', ' + hiddenP.length + ' mit Leserechten ausgelassen' : '') + (unknown ? ', ' + unknown + ' ohne lesbare Leserechte (gesperrt)' : ''),
     row_count: Object.keys(store.meta().docs.confluence).length };
 }
+
+var STORE_READ_RESERVE_ = 120; // Sekunden vor Laufende, ab denen der Vollabgleich nicht weiterliest
 
 /** Anfragen an das API-Portal je Tag (das Portal hat ein Monatslimit). Hält die letzten 62 Tage. */
 var STORE_MONTH_LIMIT_ = 10000;
@@ -375,7 +417,13 @@ function storeHealth_(store, report, runAt) {
   try { var act = ixActive_(store); built = act ? act.main.built : null; } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; }
   if (built && runAt - new Date(built) > HEALTH_INDEX_HOURS_ * 3600000) alerts.push('Suchindex ist älter als ' + HEALTH_INDEX_HOURS_ + ' Stunden (gebaut ' + built + ')');
   var key = alerts.length ? String(storeHash_(alerts.map(function (a) { return a.replace(/\d+/g, '#'); }).join('|'))) : '';
+  var docs = store.meta().docs, stock = {};
+  RAG_SOURCES_.forEach(function (src) {
+    var all = Object.keys(docs[src] || {}), ready = all.filter(function (k) { return docs[src][k].h; }).length;
+    stock[src] = { total: all.length, ready: ready };
+  });
   var h = { v: 1, at: new Date(runAt).toISOString(), ok: report.ok, failures: fails, index: report.index || null, index_built: built,
+    seconds: report.seconds || null, ms: report.ms || null, chain: report.chain || 0, killed: !!report.killed, embedded: report.embedded || 0, stock: stock,
     portal: usage, pending: !!report.pending, notes: report.notes.slice(0, 12).map(function (n) { return String(n).slice(0, 300); }),
     alerts: alerts, alert_key: key, alert_new: !!key && key !== prev.alert_key, last_ok: report.ok ? new Date(runAt).toISOString() : prev.last_ok || null };
   store.write_(HEALTH_FILE_, h);
@@ -389,26 +437,85 @@ function storeAlert_(report) {
   return report;
 }
 
-/** Im Editor: Zustand des Betriebs (letzter Lauf, Fehler in Folge, Warnungen, Portal-Verbrauch, Alter des Index). */
+/**
+ * Im Editor: ganzer Stand in einem Blick. Wie weit der Speicher eingebettet ist (je Quelle), ob der Aufbau noch läuft
+ * und wann der nächste Lauf kommt, was der letzte Lauf getan hat, welcher Index aktiv ist, Portal und Warnungen.
+ */
 function betriebZeigen() {
-  var c = buildContainer(), h = c.store ? c.store.read_(HEALTH_FILE_) : null;
+  var c = buildContainer(), store = c.store, h = store ? store.read_(HEALTH_FILE_) : null;
   if (!h) { Logger.log('Noch kein Zustand. Er entsteht mit dem nächsten Abgleich.'); return null; }
-  Logger.log(['Letzter Abgleich ' + h.at + (h.ok ? ' ohne Fehler' : ' mit Fehler') + ', zuletzt fehlerfrei ' + (h.last_ok || 'nie') + ', Fehler in Folge ' + h.failures,
-    'Index: ' + (h.index || 'unverändert') + ', gebaut ' + (h.index_built || 'unbekannt'),
-    'API-Portal: ' + (h.portal ? h.portal.today + ' heute, ' + h.portal.month + ' im Monat von ' + h.portal.limit : 'nicht genutzt'),
-    h.alerts.length ? 'Warnungen:\n- ' + h.alerts.join('\n- ') : 'Keine Warnungen.'].join('\n'));
+  var lines = [], fmt = function (n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
+  // Speicher je Quelle, frisch aus dem Verzeichnis (nicht aus dem letzten Lauf)
+  var docs = store.meta().docs, waitingAll = 0;
+  lines.push('Speicher: ' + RAG_SOURCES_.map(function (src) {
+    var all = Object.keys(docs[src] || {}), ready = all.filter(function (k) { return docs[src][k].h; }).length;
+    waitingAll += all.length - ready;
+    return (src === 'jira' ? 'Jira ' : 'Confluence ') + fmt(ready) + ' von ' + fmt(all.length) + ' eingebettet';
+  }).join(', ') + (waitingAll ? ', ' + fmt(waitingAll) + ' warten noch' : ', nichts wartet'));
+  var next = [];
+  try {
+    ScriptApp.getProjectTriggers().forEach(function (tr) { next.push(tr.getHandlerFunction()); });
+  } catch (e) { /* ohne Berechtigung: nur der Rest */ }
+  var weiter = next.indexOf('abgleichWeiter') >= 0;
+  lines.push('Aufbau: ' + (h.chain ? 'läuft, ' + h.chain + '. Lauf in Folge (höchstens ' + STORE_CHAIN_MAX_ + ')' : 'kein Aufbau aktiv') +
+    (weiter ? ', nächster Lauf ist geplant' : '') + (next.indexOf('abgleich') >= 0 ? ', Zeitauslöser aktiv' : ', kein Zeitauslöser (abgleichEinrichten ausführen)'));
+  if (PropertiesService.getScriptProperties().getProperty(STORE_RUN_MARK_)) lines.push('Gerade läuft ein Abgleich (oder der letzte wurde abgebrochen).');
+  lines.push('Letzter Lauf ' + h.at + (h.seconds ? ', ' + h.seconds + ' s' + syncTimes_(h) : '') + (h.ok ? ', ohne Fehler' : ', mit Fehler') +
+    ', neu eingebettet ' + fmt(h.embedded || 0) + ' Abschnitte' + (h.killed ? ', der Lauf davor wurde abgebrochen' : '') +
+    ', zuletzt fehlerfrei ' + (h.last_ok || 'nie') + ', Fehler in Folge ' + (h.failures || 0));
+  if (h.notes && h.notes.length) lines.push('Hinweise des letzten Laufs:\n- ' + h.notes.join('\n- '));
+  var act = null;
+  try { act = ixActive_(store); } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; }
+  lines.push(act ? 'Suchindex aktiv: gebaut ' + act.main.built + ', ' + fmt(act.main.docs || 0) + ' Tickets/Seiten' +
+      (act.main.waiting ? ' (' + fmt(act.main.waiting) + ' fehlten beim Bau noch)' : '') + (act.delta ? ', mit Änderungen seit dem Bau' : '') +
+      (h.index ? '. Letzter Lauf: ' + h.index : '')
+    : 'Suchindex: noch keiner aktiv' + (waitingAll ? ', er wird gebaut, sobald nichts mehr wartet' : ', im Editor indexAktualisieren ausführen'));
+  lines.push('API-Portal: ' + (h.portal ? h.portal.today + ' heute, ' + h.portal.month + ' im Monat von ' + h.portal.limit : 'nicht genutzt'));
+  lines.push(h.alerts && h.alerts.length ? 'Warnungen:\n- ' + h.alerts.join('\n- ') : 'Keine Warnungen.');
+  Logger.log(lines.join('\n'));
   return h;
 }
+
+/**
+ * Merkt den Start eines Laufs in den Skripteigenschaften. Steht beim nächsten Start noch einer da, kam der vorige
+ * Lauf nicht bis zum Ende (Google bricht nach 6 Minuten ab): dann liefert die Funktion true.
+ */
+var STORE_RUN_MARK_ = 'REQALIGN_LAUF';
+function storeRunMarkStart_(t0) {
+  var props = PropertiesService.getScriptProperties(), prev = props.getProperty(STORE_RUN_MARK_);
+  props.setProperty(STORE_RUN_MARK_, String(t0));
+  return !!prev;
+}
+function storeRunMarkEnd_() {
+  try { PropertiesService.getScriptProperties().deleteProperty(STORE_RUN_MARK_); } catch (e) { /* nächster Lauf meldet dann einen Abbruch zu viel */ }
+}
+
+var STORE_GUARD_MINUTES_ = 7;  // Ersatz-Folgelauf beim Aufbau, falls Google diesen Lauf nach 6 Minuten abbricht
+var STORE_RETRY_MINUTES_ = 3;  // nach einem Vertex-Ausfall beim Aufbau: nächster Versuch
+var STORE_VX_TRIES_ = 3;       // so viele Vertex-Ausfälle in Folge, dann übernimmt wieder der normale Zeitauslöser
 
 /** Ein Abgleich in den Drive-Speicher. */
 function runStoreSync_(c, forceFull) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) { Logger.log('Abgleich läuft schon, dieser Lauf entfällt.'); return { skipped: true }; }
-  var report = { jira: 0, confluence: '-', embedded: 0, notes: [], ok: true, pending: false,
-    embedBudget: STORE_EMBED_PER_RUN_, deadline: Date.now() + STORE_RUN_SECONDS_ * 1000 };
+  if (!lock.tryLock(5000)) {
+    Logger.log('Abgleich läuft schon, dieser Lauf entfällt.');
+    return { skipped: true, ok: true, jira: 0, confluence: '-', embedded: 0, notes: [] };
+  }
+  var t0 = Date.now();
+  var report = { jira: 0, confluence: '-', embedded: 0, notes: [], ok: true, pending: false, started: t0,
+    embedBudget: STORE_EMBED_PER_RUN_, deadline: t0 + STORE_RUN_SECONDS_ * 1000, ms: { embed: 0, save: 0, index: 0 } };
+  var saveTimed = function (store) { var s0 = Date.now(); store.save(); report.ms.save += Date.now() - s0; };
   try {
+    if (storeRunMarkStart_(t0)) {
+      report.killed = true;
+      report.deadline = t0 + STORE_RUN_SECONDS_KILLED_ * 1000;
+      report.notes.push('Der vorige Lauf wurde abgebrochen (6-Minuten-Grenze), dieser nimmt sich weniger vor');
+    }
     var store = c.store, meta = store.meta(), runAt = new Date();
     var st = meta.state || (meta.state = {});
+    // Beim Aufbau: Ersatz-Folgelauf schon jetzt planen. Bricht Google diesen Lauf ab, geht es trotzdem weiter;
+    // kommt der Lauf zu Ende, ersetzt storeFollowUp_ ihn.
+    if (st.chain > 0) storeFollowUp_(true, report, STORE_GUARD_MINUTES_ * 60000);
     var jiraPrev = st.jira || {};
     var full = forceFull || !jiraPrev.last_full || (runAt - new Date(jiraPrev.last_full)) > STORE_FULL_EVERY_HOURS_ * 3600000;
     var s = c.settings;
@@ -432,34 +539,55 @@ function runStoreSync_(c, forceFull) {
       }
       // Zwischenstand sichern: scheitert die nächste Quelle oder läuft die Zeit ab, ist diese Arbeit nicht verloren.
       store.touchMeta();
-      store.save();
+      saveTimed(store);
     });
     store.touchMeta();
-    store.save();
+    saveTimed(store);
     if (report.pending) report.notes.push('Noch nicht alles zerlegt und eingebettet, geht im nächsten Lauf weiter');
-    // Suchindex (IndexBuild.gs) im selben Lauf, wenn Zeit bleibt. Ein Fehler hier lässt den alten Index aktiv.
-    var started = report.deadline - STORE_RUN_SECONDS_ * 1000, ix = null;
-    if (Date.now() < started + STORE_INDEX_START_SECONDS_ * 1000) {
+    // Suchindex (IndexBuild.gs) erst, wenn nichts mehr aufs Einbetten wartet: solange sich der Bestand von Lauf zu
+    // Lauf ändert, wäre jeder Teil-Index im nächsten Lauf wieder veraltet. Fällt Vertex aus, wird mit dem Vorhandenen
+    // gebaut. Ein Fehler hier lässt den alten Index aktiv.
+    var building = report.pending && !report.embedFailed, late = false, ix = null;
+    if (building) {
+      report.notes.push('Index folgt, sobald alles eingebettet ist');
+    } else if (Date.now() < t0 + STORE_INDEX_START_SECONDS_ * 1000) {
+      var i0 = Date.now();
       try {
-        ix = indexBuild_(c, { full: full && !report.pending, deadline: started + STORE_INDEX_END_SECONDS_ * 1000 });
+        ix = indexBuild_(c, { full: full && !report.pending, deadline: t0 + STORE_INDEX_END_SECONDS_ * 1000 });
         report.index = ix.state;
         report.notes.push(indexSummary_(ix));
       } catch (exc) {
         if (exc instanceof WriteDisabled || exc instanceof ConfigError) throw exc;
         report.notes.push('Index nicht aktualisiert (' + safeFetchMessage_(exc) + '), der alte bleibt aktiv');
+      } finally {
+        report.ms.index += Date.now() - i0;
       }
     } else {
+      late = true;
       report.notes.push('Index im nächsten Lauf (Zeit)');
     }
-    var more = (report.pending && !report.embedFailed) || (ix && ix.state === 'teilweise');
+    // Weiter in einer Minute, solange der Aufbau läuft oder der Index noch fehlt. Nach einem Vertex-Ausfall nach
+    // STORE_RETRY_MINUTES_, höchstens STORE_VX_TRIES_ Mal in Folge (dann der normale Zeitauslöser).
+    var more = building || (ix && ix.state === 'teilweise') || late, delay = 60000;
+    if (report.embedFailed) {
+      report.ok = false;
+      st.vx_fails = (st.vx_fails || 0) + 1;
+      if (report.pending && st.vx_fails < STORE_VX_TRIES_) { more = true; delay = STORE_RETRY_MINUTES_ * 60000; }
+    } else if (st.vx_fails) {
+      delete st.vx_fails;
+    }
     st.chain = more ? (st.chain || 0) + 1 : 0;
+    if (more && st.chain > STORE_CHAIN_MAX_) report.notes.push('Aufbau nach ' + STORE_CHAIN_MAX_ + ' Läufen in Folge angehalten, der normale Zeitauslöser macht weiter');
+    report.chain = st.chain;
     store.touchMeta();
+    report.seconds = Math.round((Date.now() - t0) / 1000);
     report.health = storeHealth_(store, report, runAt);
-    store.save();
-    storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report);
+    saveTimed(store);
+    storeFollowUp_(more && st.chain <= STORE_CHAIN_MAX_, report, delay);
     if (full || report.jira) bumpCacheVersion_('jira');
     if (typeof report.confluence === 'number') bumpCacheVersion_('confluence');
   } finally {
+    storeRunMarkEnd_();
     lock.releaseLock();
   }
   Logger.log(syncSummary_(report));
@@ -474,12 +602,12 @@ function runStoreSync_(c, forceFull) {
 var STORE_CHAIN_MAX_ = 40;
 var STORE_INDEX_START_SECONDS_ = 240; // Index nur anfangen, wenn der Abgleich bis hier fertig ist
 var STORE_INDEX_END_SECONDS_ = 320;   // und spätestens hier aufhören (6-Minuten-Grenze)
-function storeFollowUp_(again, report) {
+function storeFollowUp_(again, report, delayMs) {
   try {
     ScriptApp.getProjectTriggers().forEach(function (tr) {
       if (tr.getHandlerFunction() === 'abgleichWeiter') ScriptApp.deleteTrigger(tr);
     });
-    if (again) ScriptApp.newTrigger('abgleichWeiter').timeBased().after(60 * 1000).create();
+    if (again) ScriptApp.newTrigger('abgleichWeiter').timeBased().after(delayMs || 60 * 1000).create();
   } catch (exc) {
     if (report) report.notes.push('Folgelauf nicht geplant (' + safeFetchMessage_(exc) + '), der normale Zeitauslöser macht weiter');
   }
