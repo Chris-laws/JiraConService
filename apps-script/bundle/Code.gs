@@ -2040,7 +2040,7 @@ StoreRetriever.prototype.build_ = function () {
   return this.built;
 };
 
-// ======================================================= Index.gs
+// ======================================================= Suchindex.gs
 
 /**
  * Index: die Lesefassung für die Suche, getrennt vom Speicher des Abgleichs (Store.gs).

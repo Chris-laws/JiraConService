@@ -1969,6 +1969,13 @@ test('Testfälle über die Oberfläche: POST /test liefert Fälle, meldet fehlen
   assert.ok(denied.denied && !denied.json, JSON.stringify(denied).slice(0, 200));
 });
 
+test('Apps Script: keine .gs- und .html-Datei mit gleichem Namen (der Editor lässt das nicht zu)', () => {
+  const fs = require('fs'), path = require('path'), src = path.join(__dirname, '..', 'src');
+  const names = fs.readdirSync(src).filter((f) => /\.(gs|html)$/.test(f)).map((f) => f.replace(/\.(gs|html)$/, '').toLowerCase());
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  assert.deepStrictEqual(twice, [], 'doppelte Dateinamen: ' + twice.join(', '));
+});
+
 Promise.all(pendingAsync).then(() => {
   console.log(failed ? '\n' + failed + ' Test(s) fehlgeschlagen' : '\nAlle Tests bestanden');
   process.exit(failed ? 1 : 0);
@@ -2017,7 +2024,7 @@ test('Antworten auf Rückfragen fließen in den Entwurf, nicht in Suche und Punk
   assert.ok(/Teillieferungen/.test(more.draft.title), more.draft.title);
 });
 
-// ---------- Suchindex (Index.gs, IndexBuild.gs, Search.gs) ----------
+// ---------- Suchindex (Suchindex.gs, IndexBuild.gs, Search.gs) ----------
 
 const ixFiles = (w) => w.drive['speicher-ordner-1'].filter((f) => /^reqalign-ix-/.test(f.name));
 const ixPointer = (w) => JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-active.json').text);
