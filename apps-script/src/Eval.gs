@@ -13,10 +13,13 @@
  * Kennzahlen (Mittelwert über alle Fälle):
  *   Wunsch@1 / @5 / @10    Anteil der Wünsche, deren Ticket an erster Stelle bzw. unter den ersten 5 / 10 der ANGEZEIGTEN Treffer steht
  *   Wunsch gefunden@10     dasselbe vor der Anzeige-Schwelle: liegt es weit über Wunsch@10, findet die Suche, aber die Schwelle blendet aus
- *   Recall@5 / Recall@10   Duplikate: Anteil der erwarteten Treffer unter den ersten 5 bzw. 10
+ *   Duplikat-Recall@5/@10  Duplikate: Anteil der in Jira als Duplikat verlinkten Tickets unter den ersten 5 bzw. 10
+ *   Recall@5 / Recall@10   dasselbe über alle Links (auch „relates“, „blocks“); schwerer, nicht mit den Kandidaten vergleichbar
+ *   Falsches „gibt es schon“  Wunsch ohne Duplikat, eigenes Ticket herausgenommen: Urteil der App über die Teilanforderungen
  *   MRR@10                 1 / Rang des ersten erwarteten Treffers (0, wenn nicht unter den ersten 10)
  *   nDCG@10                Reihenfolge-Güte mit Gewichten (1 = perfekt)
- *   Stream@1 / Stream@3    erwarteter Stream an erster Stelle bzw. unter den ersten drei Vorschlägen
+ *   Stream@1 / Stream@3    erwarteter Stream an erster Stelle bzw. unter den ersten drei Vorschlägen (offen gelassen zählt als falsch;
+ *                          deshalb zusätzlich: erster Vorschlag, Anteil offen, Trefferquote wo zugeordnet, Vergleichswert nur Wünsche)
  *   Laufzeit p50 / p95     je Anfrage (Suche, Reranker, Einstufung)
  *
  * Jeder Lauf landet mit seiner Einstellung (Chunk-Größe, Embedder, Reranker …) in reqalign-eval.json. Der erste Lauf
@@ -26,11 +29,13 @@
 
 var EVAL_FILE_ = 'reqalign-eval.json';
 var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je Fall eine Einbettung, ggf. ein Rerank)
+var EVAL_MISSES_ = 40;          // so viele verfehlte Fälle je Lauf werden genannt
+var EVAL_VERDICT_RESERVE_MS_ = 40000; // so viel Zeit vor dem Ende beginnt kein Fall mehr, wenn das Urteil mitläuft
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
-var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Fälschlich Stufe „Duplikat“ (eigenes Ticket herausgenommen, es gibt kein Duplikat)', wish_holdout_new: 'Richtig als neu (eigenes Ticket herausgenommen: kein Duplikat und nichts Ähnliches)', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_false_dup_app', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream3', 'wish_stream_major', 'dup_cand', 'dup_found10', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
+var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Richtig als neu (eigenes Ticket herausgenommen: kein Duplikat und nichts Ähnliches)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -385,6 +390,7 @@ function evalRun_(c, opts) {
   var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
+  var streamsWish = {}, rerankKinds = {}, fullTimes = [];
   // Modus (Messung, Measure.gs): neu = Suche wie in der App; baseline = Zusammenführung wie früher; exakt = genaue Suche
   // statt Gruppen (plus Vergleich mit den Gruppen: ANN-Recall). Alle Modi auf denselben Fällen (Fingerabdruck).
   var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
@@ -396,10 +402,14 @@ function evalRun_(c, opts) {
   if (carry) {
     sums = carry.sums; counts = carry.counts; times = carry.times; streamsSeen = carry.streams; done = carry.done; misses = carry.misses;
     wishMisses = carry.wishMisses; plain = carry.plain; scanned = carry.scanned; budgetHits = carry.budgetHits; loadMs = carry.loadMs; rerankUsed = carry.rerankUsed;
+    streamsWish = carry.streamsWish || {}; rerankKinds = carry.rerankKinds || {}; fullTimes = carry.fullTimes || [];
+    EVAL_KEYS_.forEach(function (k) { if (typeof sums[k] !== 'number') { sums[k] = 0; counts[k] = 0; } }); // Zwischenstand aus älterer Fassung
   }
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
   for (var i = from; i < cases.length; i++) {
-    if (Date.now() > deadline) break;
+    // Mit dem Urteil der App (zwei Gemini-Aufrufe) braucht ein Fall länger: Reserve, damit die Etappe sicher unter
+    // Googles sechs Minuten bleibt.
+    if (Date.now() > deadline - (opts.verdict !== false && mode === 'neu' ? EVAL_VERDICT_RESERVE_MS_ : 0)) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
     var found, rr;
@@ -426,6 +436,7 @@ function evalRun_(c, opts) {
       break;
     }
     if (rr.used === 'none') plain += 1;
+    rerankKinds[rr.used] = (rerankKinds[rr.used] || 0) + 1;
     var th = thresholdsFor(found.vector ? found.embedder : 'default');
     var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
     times.push(Date.now() - t0);
@@ -443,27 +454,47 @@ function evalRun_(c, opts) {
       var raw = all.indexOf('jira:' + cs.from) + 1;
       add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
       add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
-      if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
+      if (!(pos && pos <= 10) && wishMisses.length < EVAL_MISSES_) wishMisses.push(cs.from);
       // Als wäre der Wunsch neu: das eigene Ticket aus denselben Treffern nehmen (keine weitere Anfrage). Ohne verlinktes
       // Duplikat ist dann „gibt es schon“ falsch. Misst die gefährlichste Fehlaussage der App.
       if (!cs.dups) {
         var held = groupHits_(rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); }), th, found, rr.used !== 'none');
         add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
           wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
+        // Das Urteil, das die App zeigt: Teilanforderungen gegen die Treffer ohne das eigene Ticket (auch in den Suchen je Teil).
+        if (opts.verdict !== false && mode === 'neu') {
+          var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
+          try {
+            var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] });
+            add({ wish_false_dup_app: pts.overall.state === 'abgedeckt' ? 1 : 0 });
+            fullTimes.push(times[times.length - 1] + Date.now() - tv); // Suche plus Urteil: näher an der Wartezeit in der App
+          } catch (exc3) { if (!(exc3 instanceof LlmUnavailable)) throw exc3; }
+        }
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
       if (cs.stream) {
         var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from] }), sv = evalStream_(sc, cs.stream);
         add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1,
           wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
+        if (sc.assigned.length) add({ wish_stream_prec: sv.stream1 });
+        streamsWish[cs.stream] = (streamsWish[cs.stream] || 0) + 1;
       }
     } else {
       if (cs.gold) {
         var g2 = Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; });
-        if (g2.length) add({ dup_cand: g2.filter(function (k) { return cand.indexOf(k) >= 0; }).length / g2.length });
-        var m = evalRanking_(ranked, cs.gold);
-        add(m);
-        if (m && m.mrr10 === 0 && misses.length < 10) misses.push(cs.id);
+        if (g2.length) {
+          add({ dup_cand: g2.filter(function (k) { return cand.indexOf(k) >= 0; }).length / g2.length });
+          // Nach dem Reranker, vor der Anzeige-Schwelle: trennt Verlust durch die Rangfolge von Verlust durch die Schwelle.
+          var allR = [];
+          rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (allR.indexOf(k) < 0) allR.push(k); });
+          add({ dup_found10: g2.filter(function (k) { var p = allR.indexOf(k); return p >= 0 && p < 10; }).length / g2.length });
+          var only2 = {};
+          g2.forEach(function (k) { only2[k] = 2; });
+          var m2 = evalRanking_(ranked, only2);
+          add({ dup_recall5: m2.recall5, dup_recall10: m2.recall10, dup_mrr10: m2.mrr10 });
+          if (m2.recall10 < 1 && misses.length < EVAL_MISSES_) misses.push(cs.id);
+        }
+        add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) add(evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.from ? [cs.from] : [] }), cs.stream));
     }
@@ -473,21 +504,25 @@ function evalRun_(c, opts) {
   var nStream = 0, top = 0;
   Object.keys(streamsSeen).forEach(function (k) { nStream += streamsSeen[k]; top = Math.max(top, streamsSeen[k]); });
   if (nStream) { sums.stream_major = top; counts.stream_major = nStream; }
+  var nW = 0, topW = 0;
+  Object.keys(streamsWish).forEach(function (k) { nW += streamsWish[k]; topW = Math.max(topW, streamsWish[k]); });
+  if (nW) { sums.wish_stream_major = topW; counts.wish_stream_major = nW; }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
   metrics.ms_p95 = evalQuantile_(times, 0.95);
+  if (fullTimes.length) { metrics.ms_full_p50 = evalQuantile_(fullTimes, 0.5); metrics.ms_full_p95 = evalQuantile_(fullTimes, 0.95); }
   var vx = {};
   Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0) + (carry && carry.vx ? carry.vx[k] || 0 : 0); });
   var run = { at: new Date().toISOString(), cases: done, mode: mode, vertex: vx, drive_files: PERF_.driveFiles - files0, index_load_ms: loadMs,
-    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, holdout_cases: counts.wish_false_dup, wish_misses: wishMisses,
+    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, holdout_cases: counts.wish_false_dup, verdict_cases: counts.wish_false_dup_app, dup_link_cases: counts.dup_recall10, rerank_kinds: rerankKinds, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (restarted) run.restarted = true;
   // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
   run.next = i < cases.length && !stopped ? i : null;
   run.carry = { sums: sums, counts: counts, times: times, streams: streamsSeen, done: done, misses: misses, wishMisses: wishMisses, plain: plain,
-    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx };
+    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx, streamsWish: streamsWish, rerankKinds: rerankKinds, fullTimes: fullTimes };
   if (opts.save !== false) {
     var hist = evalHistory_(c.store), kept = {};
     Object.keys(run).forEach(function (k) { if (k !== 'carry' && k !== 'next') kept[k] = run[k]; });
@@ -526,7 +561,8 @@ function evalText_(run, hist) {
   var base = evalBaseline_(hist);
   var name = EVAL_NAMES_;
   var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen [' + (run.case_fp || '-') + '] (' + (run.wish_cases || 0) + ' Wünsche, ' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
-    'Laufzeit je Anfrage p50 ' + run.metrics.ms_p50 + ' ms, p95 ' + run.metrics.ms_p95 + ' ms.'];
+    'Laufzeit der Suche je Anfrage p50 ' + run.metrics.ms_p50 + ' ms, p95 ' + run.metrics.ms_p95 + ' ms' +
+    (run.metrics.ms_full_p50 ? '; mit Urteil über die Teilanforderungen p50 ' + run.metrics.ms_full_p50 + ' ms, p95 ' + run.metrics.ms_full_p95 + ' ms' : '') + '.'];
   EVAL_KEYS_.forEach(function (k) {
     var v = run.metrics[k];
     if (v === null || v === undefined) return;
@@ -540,12 +576,14 @@ function evalText_(run, hist) {
     lines.push('Achtung: weniger Wünsche unter den Kandidaten als unter den ersten 10, das darf nicht sein. Bitte melden.');
   }
   if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
-  if (!run.none_cases) lines.push('Hinweis: Keine Wünsche ohne passendes Ticket in reqalign-gold.json ("from": null). Ohne sie ist nicht gemessen, wie oft die App fälschlich „gibt es schon“ sagt.');
+  if (!run.none_cases && !run.verdict_cases) lines.push('Hinweis: Keine Wünsche ohne passendes Ticket in reqalign-gold.json ("from": null). Ohne sie ist nicht gemessen, wie oft die App fälschlich „gibt es schon“ sagt.');
+  var kinds = Object.keys(run.rerank_kinds || {}).filter(function (k) { return k !== 'none'; });
+  if (kinds.length > 1) lines.push('Hinweis: Reranker wechselte im Lauf (' + kinds.map(function (k) { return k + ' ' + run.rerank_kinds[k]; }).join(', ') + ' Fälle). Die Zahlen mischen beides.');
   if (run.unranked && run.mode !== 'exakt') lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall)' + (run.unranked < run.cases ? '. Die Zahlen mischen beides.' : '.'));
   if (run.planned && run.cases < run.planned) lines.push('Hinweis: ' + run.cases + ' von ' + run.planned + ' geplanten Fällen geschafft (Zeitgrenze).');
   if (!run.dup_cases) lines.push('Hinweis: Keine Tickets mit Duplikat-Link gefunden. Recall, MRR und nDCG brauchen in Jira verlinkte Duplikate.');
   if (!run.wish_cases) lines.push('Hinweis: Noch keine Wunsch-Prüffälle. goldErzeugen legt sie an (prüft den Abgleich nach Bedeutung).');
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));
-  if (run.misses.length) lines.push('Nicht gefunden (Duplikat fehlte unter den ersten 10): ' + run.misses.join(', '));
+  if (run.misses.length) lines.push('Duplikat nicht unter den ersten 10: ' + run.misses.join(', '));
   return lines.join('\n');
 }

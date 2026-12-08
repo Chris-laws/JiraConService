@@ -57,7 +57,8 @@ var PROPERTY_DEFAULTS = {
   JIRA_BOARD_STAMMDATEN: '',
   JIRA_BOARD_REPORTING: '',
   JIRA_BOARD_ADFCR: '',
-  JIRA_ADFCR_JQL: 'project = ADFCR ORDER BY updated DESC',
+  JIRA_ADFCR_JQL: '',                  // optional: weitere JQL-Abfrage zusätzlich zu JIRA_JQL
+  JIRA_BOARDS: '',                     // optional: weitere Boards (IDs, Komma), z. B. wenn neue Boards einfließen sollen
   CONFLUENCE_URL: 'PLATZHALTER-https://confluence.example.com',
   CONFLUENCE_PAT: 'PLATZHALTER-confluence-pat',
   CONFLUENCE_SPACES: 'ADF',
@@ -70,7 +71,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_API_KEY_HEADER: '',       // Name des Schlüssels im Portal (z. B. apikey oder request.queryparam.apikey)
   CONFLUENCE_API_KEY: '',              // der Schlüssel aus dem Portal (geheim, nur hier eintragen)
   STORE_FOLDER_ID: '',                 // eigener Drive-Ordner als Vektorspeicher; schaltet den Abgleich ein (im Editor: einrichten)
-  JIRA_STREAM_FIELD: '',               // Jira-Feld, in dem der Stream steht (Name oder customfield_…); leer = „Functionally responsible“, sonst die Komponente
+  JIRA_STREAM_FIELD: '',               // Jira-Feld(er), in dem der Stream steht (Name oder customfield_…, mehrere mit Komma: das erste gefüllte gilt); leer = „Functionally responsible“, sonst die Komponente
   TEST_FRAGE: '',                      // Frage für frageTesten im Editor; leer = eine Beispielfrage
   SYNC_MINUTES: '',                    // Takt des Abgleichs: leer = 15; 30, 60, 120, 240, 360, 720, 1440 (täglich) oder 0 = aus
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
@@ -163,7 +164,8 @@ function loadSettings(props) {
     jiraStreamField: prop_(props, 'JIRA_STREAM_FIELD') || 'Functionally responsible',
     jiraBoardIds: streamBoards,
     jiraAdfcrBoardId: boardId_(props, 'JIRA_BOARD_ADFCR'),
-    jiraAdfcrJql: prop_(props, 'JIRA_ADFCR_JQL') || 'project = ADFCR ORDER BY updated DESC',
+    jiraAdfcrJql: prop_(props, 'JIRA_ADFCR_JQL') || '',
+    jiraBoards: (prop_(props, 'JIRA_BOARDS') || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return /^\d{1,9}$/.test(x); }),
     confluenceUrl: baseUrl_(prop_(props, 'CONFLUENCE_URL')),
     confluencePat: prop_(props, 'CONFLUENCE_PAT'),
     // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App

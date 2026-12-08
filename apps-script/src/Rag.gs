@@ -44,13 +44,14 @@ function groupHits_(rows, th, found, reranked) {
     if (!byDoc[id]) {
       byDoc[id] = { id: r.doc_id, source: r.source, title: r.title, url: r.url, status: r.status || null, stream: r.stream || null,
         epic: r.epic || null, space: r.space || null, updated: r.updated || null, pos: pos, sim: null, cov: 0, rerank: null, rrf: 0,
-        by_keyword: false, by_meaning: false, by_key: false, passages: [] };
+        by_keyword: false, by_meaning: false, by_key: false, card_sim: null, passages: [] };
       order.push(id);
     }
     var d = byDoc[id];
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
     if (r.by_key) d.by_key = true;
+    if (typeof r.card_sim === 'number') d.card_sim = d.card_sim === null ? r.card_sim : Math.max(d.card_sim, r.card_sim);
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
     d.rrf = Math.max(d.rrf, r.rrf);
@@ -62,6 +63,9 @@ function groupHits_(rows, th, found, reranked) {
     var d = byDoc[id];
     d.level = ragLevel_(d.sim, d.cov, d.rerank, th, found.vector, found.terms);
     if (!d.level && d.by_key) d.level = 'related'; // ausdrücklich genannt: immer zeigen
+    // Nur über die Karte gefunden (kein Abschnitt aus den durchsuchten Gruppen): nach der Karte als verwandt zeigen,
+    // nie als ähnlich oder Duplikat (die Karte ist eine Zusammenfassung, kein belegter Text).
+    if (!d.level && d.sim === null && d.card_sim !== null && d.card_sim >= th.similar * 0.8) d.level = 'related';
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);
@@ -70,7 +74,7 @@ function groupHits_(rows, th, found, reranked) {
     d.sim = d.sim === null ? null : pyRound(d.sim, 4);
     d.cov = pyRound(d.cov, 2);
     d.rerank = d.rerank === null ? null : pyRound(d.rerank, 3);
-    delete d.rrf; delete d.pos;
+    delete d.rrf; delete d.pos; delete d.card_sim;
     hits.push(d);
   });
   var weight = { duplicate: 0, similar: 1, related: 2 };

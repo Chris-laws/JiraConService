@@ -226,21 +226,27 @@ JiraRestReader.prototype.base_ = function () { return requireUrl_(this.s.jiraUrl
  */
 JiraRestReader.prototype.fieldIds_ = function () {
   if (this.ids) return this.ids;
-  var base = this.base_(), want = String(this.s.jiraStreamField || '').trim(), isId = /^customfield_\d+$/.test(want);
-  var cache = CacheService.getScriptCache(), key = 'jira:felder:' + textHash_(base + '|' + want);
+  // Mehrere Felder möglich (Komma), z. B. wenn ein weiteres Board den Stream in einem anderen Feld führt: das erste
+  // gefüllte Feld gilt.
+  var base = this.base_(), wants = String(this.s.jiraStreamField || '').split(',').map(function (x) { return x.trim(); }).filter(String);
+  var cache = CacheService.getScriptCache(), key = 'jira:felder2:' + textHash_(base + '|' + wants.join(','));
   var ids = null;
   try { ids = JSON.parse(cache.get(key) || 'null'); } catch (e) { ids = null; }
-  if (!ids || !ids.epic) {
-    ids = { epic: SETTINGS.jira.epic_link_field, stream: isId ? want : null };
+  if (!ids || !ids.epic || !Array.isArray(ids.streams)) {
+    var found = {};
+    wants.forEach(function (w) { if (/^customfield_\d+$/.test(w)) found[w.toLowerCase()] = w; });
+    ids = { epic: SETTINGS.jira.epic_link_field, streams: [] };
     try {
       var all = requestJson('GET', base + '/rest/api/2/field', { headers: bearer_(this.s.jiraPat) });
       (Array.isArray(all) ? all : []).forEach(function (f) {
         var name = String((f && f.name) || '').trim().toLowerCase();
         if (name === 'epic link') ids.epic = String(f.id);
-        if (want && !isId && name === want.toLowerCase()) ids.stream = String(f.id);
+        if (wants.some(function (w) { return w.toLowerCase() === name; }) && !found[name]) found[name] = String(f.id);
       });
+      ids.streams = wants.map(function (w) { return found[w.toLowerCase()]; }).filter(Boolean);
       try { cache.put(key, JSON.stringify(ids), 21600); } catch (e) { /* egal */ }
     } catch (exc) {
+      ids.streams = wants.map(function (w) { return found[w.toLowerCase()]; }).filter(Boolean);
       if (!(exc instanceof SourceUnavailable)) throw exc;
       try { cache.put(key, JSON.stringify(ids), 600); } catch (e) { /* egal */ } // nicht bei jeder Anfrage neu versuchen
     }
@@ -263,7 +269,7 @@ function jiraStreamValue_(v) {
 
 JiraRestReader.prototype.paged_ = function (path, params) {
   var base = this.base_(), self = this, ids = this.fieldIds_();
-  var fields = JIRA_FIELDS_ + ',' + ids.epic + (ids.stream ? ',' + ids.stream : '');
+  var fields = JIRA_FIELDS_ + ',' + ids.epic + (ids.streams.length ? ',' + ids.streams.join(',') : '');
   var query = function (start) {
     var p = { startAt: start, maxResults: self.max, fields: fields };
     Object.keys(params).forEach(function (k) { p[k] = params[k]; });
@@ -310,7 +316,7 @@ JiraRestReader.prototype.toIssue_ = function (raw, base) {
     reporter: (f.reporter || {}).emailAddress || '',
     updated: updated,
     url: base + '/browse/' + raw.key,
-    stream: (ids.stream && jiraStreamValue_(f[ids.stream])) || (components.length ? String(components[0].name).toLowerCase() : null),
+    stream: ids.streams.map(function (id) { return jiraStreamValue_(f[id]); }).filter(Boolean)[0] || (components.length ? String(components[0].name).toLowerCase() : null),
     epic: f[ids.epic] || null,
     issue_type: (f.issuetype || {}).name || 'Story',
     created: parseTime(f.created),
@@ -353,10 +359,18 @@ JiraRestReader.prototype.searchIssues = function () {
   }
   return this.search_(this.s.jiraJql);
 };
-/** Country Report: Board, sonst JQL. */
+/**
+ * Weitere Quellen neben JIRA_JQL: JIRA_BOARD_ADFCR (ein Board) und JIRA_BOARDS (beliebig viele Board-IDs, Komma);
+ * ohne Board JIRA_ADFCR_JQL.
+ * Alles nach Schlüssel entdoppelt. Ohne Einstellung nichts: welche Projekte einfließen, steht nur in den Eigenschaften.
+ */
 JiraRestReader.prototype.countryIssues = function () {
-  return this.s.jiraAdfcrBoardId !== null ? this.board_(this.s.jiraAdfcrBoardId)
-    : this.s.jiraAdfcrJql ? this.search_(this.s.jiraAdfcrJql) : [];
+  var self = this, byKey = {}, out = [];
+  var add = function (list) { list.forEach(function (i) { if (!byKey[i.key]) { byKey[i.key] = true; out.push(i); } }); };
+  var boards = (this.s.jiraAdfcrBoardId !== null ? [this.s.jiraAdfcrBoardId] : []).concat(this.s.jiraBoards || []);
+  distinct_(boards.map(String)).forEach(function (id) { add(self.board_(id)); });
+  if (!boards.length && this.s.jiraAdfcrJql) add(this.search_(this.s.jiraAdfcrJql)); // wie bisher: JQL nur ohne Board
+  return out;
 };
 /** Vier Stream-Boards plus Country Report, nach Jira-Key entdoppelt. */
 JiraRestReader.prototype.dashboardIssues = function () {

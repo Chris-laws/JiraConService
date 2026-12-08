@@ -9,6 +9,9 @@ const pendingAsync = [];
 // Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
 const RQ_PROMPT = /fachliche Teilanforderungen|Prüfe für jede Teilanforderung/;
 
+// Nur die Aufrufe, die Karten oder Prüffälle schreiben (die Messung ruft Gemini für das Urteil der App auf).
+const genPrompts = (w) => w.prompts.filter((p) => /Schreibe zu jedem eine Karte|Unten steht ein vorhandenes Ticket/.test(typeof p === 'string' ? p : p.prompt)).length;
+
 function test(name, fn) {
   try { fn(); console.log('ok   ' + name); } catch (err) { failed += 1; console.log('FAIL ' + name + '\n     ' + (err.stack || err).toString().split("\n").slice(0, 8).join('\n     ')); }
 }
@@ -210,7 +213,21 @@ test('Jira: Stream aus dem Feld „Functionally responsible“, Epic aus „Epic
   assert.deepStrictEqual([...byId.read().map((i) => i.stream)], ['anderes', 'logistik', null, null, null]);
   assert.ok(/customfield_10008,customfield_777/.test(byId.log[1]), 'Feldliste nicht lesbar: Vorgabe für das Epic, Kennung wie eingestellt');
   byId.read();
-  assert.strictEqual(byId.log.filter((u) => /\/field$/.test(u)).length, 1, 'auch der Fehlschlag wird kurz gemerkt');
+  assert.strictEqual(byId.log.filter((u) => /\/field$/.test(u)).length, 1, 'auch der Fehlschlag wird kurz gemerkt');  // Weitere Boards mit anderem Stream-Feld: mehrere Felder, das erste gefüllte gilt
+  const multi = world({ JIRA_STREAM_FIELD: 'Team, Functionally responsible' });
+  issues.push(mk('B-1', { customfield_5: { value: 'Team Nord' }, customfield_28000: { value: 'Team Filiale' } }));
+  const mg = multi.read();
+  issues.pop();
+  assert.ok(/customfield_5,customfield_28000/.test(multi.log[1]), multi.log[1]);
+  assert.deepStrictEqual([...mg.map((i) => i.stream)], ['Team Filiale', 'logistik', 'Team Reporting', null, null, 'Team Nord']);
+  // Beliebig viele Boards (JIRA_BOARDS), entdoppelt; ohne Einstellung kein verstecktes Projekt
+  const none = world({});
+  assert.strictEqual(new none.rt.JiraRestReader(none.rt.loadSettings()).countryIssues().length, 0, 'keine Vorgabe-Abfrage auf ein festes Projekt');
+  const boards = world({ JIRA_BOARD_ADFCR: '42', JIRA_BOARDS: '7, 42, x, 9' });
+  const bi = new boards.rt.JiraRestReader(boards.rt.loadSettings()).countryIssues();
+  const boardCalls = boards.log.filter((u) => /\/board\//.test(u)).map((u) => u.match(/\/board\/(\d+)/)[1]);
+  assert.deepStrictEqual([...new Set(boardCalls)], ['42', '7', '9'], boardCalls.join());
+  assert.strictEqual(bi.length, issues.length, 'nach Schlüssel entdoppelt');
 });
 
 test('Kein JSON: Seitentitel und Weiterleitungsziel werden genannt (z. B. SSO statt PAT)', () => {
@@ -766,6 +783,37 @@ test('Reranker fällt aus: Gemini springt ein, sonst bleibt die Reihenfolge der 
   assert.ok(res2.hits.length >= 2 && /Gemini als Reranker nicht nutzbar/.test(res2.search.note), res2.search.note);
 });
 
+test('Reranker: Personendaten auch in Titel und Text geschwärzt; Überlast (429) schaltet die Ranking API nicht 10 Minuten ab', () => {
+  const w = ragWorld();
+  w.board.push({ key: 'ADFCR-10', fields: { summary: 'Feiertage Rückfrage an max.muster@firma.de', description: 'Feiertage im Bestellvorschlag, Rückruf +49 171 1234567 [~mmuster]',
+    status: { name: 'NEW REQUIREMENT' }, reporter: { emailAddress: 'a@firma.de' }, updated: '2026-11-02T09:00:00.000+0100', created: '2026-11-01T09:00:00.000+0100',
+    resolutiondate: null, components: [{ name: 'Disposition' }], issuetype: { name: 'Story' } } });
+  const ranks = [];
+  let code = 429;
+  withRanker(w, (body) => (code === 200 ? { code, text: JSON.stringify({ records: body.records.map((r) => ({ id: r.id, score: 0.5 })) }) } : { code, text: '{}' }), ranks);
+  w.rt.abgleichEinrichten();
+  call(w.rt, 'POST', '/abgleich', { text: [WISH] });
+  assert.strictEqual(ranks.length, 1);
+  code = 200;
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+  assert.strictEqual(ranks.length, 2, 'nach 429 sofort wieder versucht');
+  assert.strictEqual(res.search.reranker, 'ranking');
+  const sent = JSON.stringify(JSON.parse(ranks[1].req.payload).records);
+  assert.ok(/ADFCR-10|Rückfrage/.test(sent), 'das Ticket ging mit');
+  assert.ok(!/max\.muster@firma\.de|171 1234567|~mmuster/.test(sent), sent);
+});
+
+test('Suche: genannte Ticketnummer holt das Ticket selbst nach vorn; Seiten, die sie nur erwähnen, verdrängen das Ergebnis nicht', () => {
+  // Index-Welt aus der Bewertung: eine Confluence-Seite erwähnt ADF-101
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const c2 = w.rt.buildContainer();
+  const found = c2.retriever.search('Bestellvorschlag Feiertage wie in ADF-101', { sources: ['jira', 'confluence'] });
+  const keyed = found.rows.filter((r) => r.by_key).map((r) => r.source + ':' + r.doc_id);
+  assert.ok(keyed.length >= 1 && keyed.every((k) => k === 'jira:ADF-101'), 'nur das genannte Ticket selbst hat Vorrang: ' + keyed.join());
+  assert.ok(found.rows.some((r) => r.source === 'confluence' && !r.by_key), 'die erwähnende Seite bleibt Kandidat, ohne Vorrang');
+});
+
 test('Sperre: beim Reranker ist nur die Methode rank frei, sonst bleibt alles gesperrt', () => {
   const rt = createRuntime({ scriptProperties: LIVE, fetch: () => ({ code: 200, text: '{"records":[]}' }) });
   rt.requestJson('POST', RANK_URL, { json: {} });
@@ -1020,6 +1068,75 @@ test('Streams: Profile mit mehreren Prototypen aus echten Tickets; Mehrfachzuord
   assert.strictEqual(x.assigned.map((s) => s.id).join(), 'Logistik');
 });
 
+test('Streams: mit Reranker zählt dessen Reihenfolge, nicht die rohe Ähnlichkeit; Abstand entscheidet; Häufigkeit bricht Gleichstand', () => {
+  const rt = createRuntime({});
+  // Nach Kosinus liegen Disposition-Tickets vorn, der Reranker setzt Logistik-Tickets nach oben (rows in seiner Reihenfolge).
+  const rows = [
+    { source: 'jira', doc_id: 'L-1', stream: 'Logistik', vec: 0.74, rerank: 0.92 },
+    { source: 'jira', doc_id: 'L-2', stream: 'Logistik', vec: 0.73, rerank: 0.85 },
+    { source: 'jira', doc_id: 'L-3', stream: 'Logistik', vec: 0.72, rerank: 0.7 },
+    { source: 'jira', doc_id: 'D-1', stream: 'Disposition', vec: 0.9, rerank: 0.2 },
+    { source: 'jira', doc_id: 'D-2', stream: 'Disposition', vec: 0.89, rerank: 0.1 },
+    { source: 'jira', doc_id: 'D-3', stream: 'Disposition', vec: 0.88, rerank: null }];
+  const r = rt.streamClassify_({ streamProfiles: null }, null, rows, {});
+  assert.ok(!r.open && r.assigned[0].id === 'Logistik' && r.assigned.length === 1 && r.by === 'reranker', JSON.stringify(r));
+  // Ohne Reranker-Urteil: nach Ähnlichkeit (keine Vermischung der Skalen)
+  const plain = rows.map((x) => Object.assign({}, x, { rerank: null }));
+  const p = rt.streamClassify_({ streamProfiles: null }, null, plain, {});
+  assert.ok(p.assigned[0].id === 'Disposition' && p.by === 'aehnlichkeit', JSON.stringify(p));
+  // Ein Treffer nur mit Reranker-Wert (ohne Vektor) mischt sich nicht in die Kosinus-Gewichte
+  const mixed = [{ source: 'jira', doc_id: 'X-1', stream: 'X', vec: null, card_sim: null, rerank: null }].concat(plain);
+  assert.strictEqual(rt.streamClassify_({ streamProfiles: null }, null, mixed, {}).candidates.some((x) => x.id === 'X'), false);
+  // Abstand: 45 % gegen 20 % wird zugeordnet (früher nötig: 35 % Anteil), 40 % gegen 35 % bleibt offen
+  const at = (pairs) => pairs.flatMap(([st, n, w]) => Array.from({ length: n }, (_, i) => ({ source: 'jira', doc_id: st + '-' + i + '-' + w, stream: st, rerank: w })));
+  const clear = rt.streamClassify_({ streamProfiles: null }, null, at([['A', 1, 0.45], ['B', 1, 0.2], ['C', 1, 0.18], ['D', 1, 0.17]]), {});
+  assert.ok(!clear.open && clear.assigned[0].id === 'A', JSON.stringify(clear));
+  const close = rt.streamClassify_({ streamProfiles: null }, null, at([['A', 1, 0.4], ['B', 1, 0.35], ['C', 1, 0.25]]), {});
+  assert.ok(close.open && close.candidates[0].id === 'A', JSON.stringify(close));
+  // Gleichstand bei den Nachbarn: der häufigere Stream im Bestand liegt vorn
+  const prof = { streams: { Gross: { n: 90, protos: [] }, Klein: { n: 10, protos: [] } }, dims: 0 };
+  const tie = rt.streamClassify_({ streamProfiles: prof }, null, at([['Gross', 1, 0.5], ['Klein', 1, 0.5]]), {});
+  assert.strictEqual(tie.candidates[0].id, 'Gross', JSON.stringify(tie));
+  // Ausschluss mit und ohne Quelle
+  const ex = rt.streamClassify_({ streamProfiles: null }, null, rows, { exclude: ['jira:L-1', 'L-2', 'jira:L-3'] });
+  assert.ok(ex.candidates.every((x) => x.id !== 'Logistik'), JSON.stringify(ex));
+});
+
+test('Messung ehrlich: Duplikat-Recall nur über Duplikat-Links, Urteil der App für falsches „gibt es schon“, Stream-Vergleich nur über Wünsche', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const c = w.rt.buildContainer();
+  const calls = [];
+  const inner = w.rt.requirementsAnalyse_;
+  w.rt.requirementsAnalyse_ = (cc, text, rows, hits, sources, o) => { calls.push({ rows, o }); return inner(cc, text, rows, hits, sources, o); };
+  const run = w.rt.evalRun_(c, { max: 1000, save: false });
+  const m = run.metrics;
+  ['dup_recall10', 'dup_found10', 'wish_false_dup_app', 'wish_stream_major', 'wish_stream_top'].forEach((k) => assert.ok(typeof m[k] === 'number', k + ' fehlt'));
+  assert.ok(run.verdict_cases > 0 && run.verdict_cases === calls.length, 'Urteil je Holdout-Fall');
+  calls.forEach((x) => {
+    const own = x.o.exclude[0].replace('jira:', '');
+    assert.ok(!x.rows.some((r) => r.source === 'jira' && r.doc_id === own), 'eigenes Ticket herausgenommen');
+  });
+  assert.ok(m.dup_found10 >= m.dup_recall10 - 1e-9 && m.dup_cand >= m.dup_found10 - 1e-9, 'Kandidaten ≥ nach Reranker ≥ angezeigt');
+  assert.ok(run.rerank_kinds && run.rerank_kinds.none === run.cases);
+  // „relates“ zählt nicht im Duplikat-Recall: Duplikat auf Platz 1, zwei relates fehlen
+  const all = w.rt.evalRanking_(['jira:A'], { 'jira:A': 2, 'jira:B': 1, 'jira:C': 1 });
+  assert.ok(all.recall10 < 0.5);
+  assert.strictEqual(w.rt.evalRanking_(['jira:A'], { 'jira:A': 2 }).recall10, 1);
+  const text = w.rt.evalText_(run, { runs: [run] });
+  assert.ok(/Duplikat-Recall@10 \(nur Duplikat-Links\)/.test(text) && /Urteil der App/.test(text), text);
+});
+
+test('Treffer nur über die Karte (kein Abschnitt durchsucht) fallen nicht weg, sondern zählen als verwandt, nie als Duplikat', () => {
+  const rt = createRuntime({});
+  const th = { similar: 0.7, duplicate: 0.85 };
+  const row = (id, extra) => Object.assign({ source: 'jira', doc_id: id, title: id, url: '', text: 't', vec: null, lex: null, cov: 0, rerank: null, rrf: 0.01, card_sim: null }, extra);
+  const hits = rt.groupHits_([row('K-1', { card_sim: 0.93 }), row('K-2', { card_sim: 0.3 }), row('V-1', { vec: 0.9 })], th, { vector: true, terms: 2 }, false);
+  const lv = Object.fromEntries(hits.map((h) => [h.id, h.level]));
+  assert.deepStrictEqual(lv, { 'V-1': 'duplicate', 'K-1': 'related' });
+  assert.ok(hits.every((h) => !('card_sim' in h)));
+});
+
 test('Anforderungen: Gesamturteil aus der Abdeckung aller Teile; Widerspruch, Unklarheit und Umsetzungsstatus', () => {
   const rt = createRuntime({});
   const it = (verdict, id) => ({ verdict, ref: id ? { source: 'jira', id, title: 't' + id, url: '' } : null });
@@ -1105,7 +1222,7 @@ test('Bewertung im Speicher: sich selbst nicht finden, Lauf mit Baseline speiche
   const ctx = call(w.rt, 'GET', '/daten').ctx;
   assert.strictEqual(ctx.evaluation.baseline.at, first.at);
   assert.strictEqual(ctx.evaluation.runs, 2);
-  assert.ok(/Recall@5: \d/.test(w.rt.__logs.join('\n')));
+  assert.ok(/Recall@5 \(alle Links\): \d/.test(w.rt.__logs.join('\n')) && /Duplikat-Recall@10 \(nur Duplikat-Links\): \d/.test(w.rt.__logs.join('\n')));
   const nb = w.rt.bewertenNeueBaseline();
   assert.strictEqual(call(w.rt, 'GET', '/daten').ctx.evaluation.baseline.at, nb.at);
 });
@@ -1393,8 +1510,9 @@ test('Bewertung mit Wünschen: das Ticket selbst wird gesucht, der Stream kommt 
   assert.strictEqual(run.metrics.wish_mrr, 1);
   assert.deepStrictEqual([...run.wish_misses], []);
   assert.ok(run.metrics.wish_stream1 !== null, 'Stream des Wunsches kommt aus dem Ticket im Speicher');
-  assert.strictEqual(votes[0][0], 'ADF-107');
-  assert.ok(votes[0].indexOf('ADF-107', 1) < 0, 'das Ticket selbst stimmt beim Stream nicht mit');
+  const own = votes.filter((v) => v[0] === 'ADF-107' || v[0] === 'jira:ADF-107');
+  assert.ok(own.length >= 1, JSON.stringify(votes));
+  own.forEach((v) => assert.ok(v.indexOf('ADF-107', 1) < 0, 'das Ticket selbst stimmt beim Stream nicht mit: ' + JSON.stringify(v)));
   assert.ok(run.dup_cases >= 10, 'die übrigen Fälle laufen weiter mit');
   const text = w.rt.evalText_(run, { runs: [run] });
   assert.ok(/1 Wünsche/.test(text) && /Wunsch@1: 1\.000/.test(text) && !/goldErzeugen/.test(text), text);
@@ -2613,13 +2731,13 @@ test('Qualitätsprüfung: Karten, Index, Prüffälle und Messung laufen in Etapp
   w.rt.qualitaetWeiter();
   assert.strictEqual(weiter().length, 0);
   // Nur messen: beginnt direkt bei der Messung, ohne Karten, Index und Prüffälle.
-  const p0 = w.prompts.length;
+  const p0 = genPrompts(w);
   let m = w.rt.qualitaetNurMessen(), k = 0;
   assert.strictEqual(m.log.length, 1);
   assert.ok(/^\d\d:\d\d Messung:/.test(m.log[0]), m.log[0]);
   while (weiter().length && k++ < 60) m = w.rt.qualitaetWeiter();
   assert.ok(m.step === 'fertig' && m.result && !m.error, JSON.stringify([m.step, m.error]));
-  assert.strictEqual(w.prompts.length, p0, 'keine Karten, keine Prüffälle');
+  assert.strictEqual(genPrompts(w), p0, 'keine Karten, keine Prüffälle');
 });
 
 test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weiter; viele Etappen mit Fortschritt laufen durch', () => {
@@ -2651,10 +2769,10 @@ test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weite
   assert.ok(/es geht bei „messen“ weiter/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
   // Von Hand fortsetzen: gleicher Messstand, nichts wird neu gemacht.
   frozen = false;
-  const prompts = w.prompts.length;
+  const prompts = genPrompts(w);
   st = w.rt.qualitaetPruefen();
   assert.ok(st.step === 'messen' && !st.error && st.from > from, JSON.stringify([st.step, st.error, st.from, from]));
-  assert.strictEqual(w.prompts.length, prompts, 'Karten und Prüffälle nicht noch einmal');
+  assert.strictEqual(genPrompts(w), prompts, 'Karten und Prüffälle nicht noch einmal');
   for (let i = 0; i < 300 && weiter().length; i++) st = w.rt.qualitaetWeiter();
   assert.ok(st.step === 'fertig' && !st.error && st.result && st.result.cases === st.result.planned, JSON.stringify([st.step, st.error]));
   assert.ok(st.result.planned > 40, 'mehr als 40 Etappen: ' + st.result.planned);
@@ -2664,7 +2782,7 @@ test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weite
   c.store.write_('reqalign-eval.json', h); c.store.save();
   st = w.rt.qualitaetPruefen();
   assert.strictEqual(st.step, 'index', 'ohne Zwischenstand: Karten sind fertig und in einer Etappe übersprungen');
-  assert.strictEqual(w.prompts.length, prompts, 'keine Karte neu geschrieben');
+  assert.strictEqual(genPrompts(w), prompts, 'keine Karte neu geschrieben');
 });
 
 test('Qualitätsprüfung: läuft der Abgleich, wartet die Etappe; Wilson-Bereich stimmt', () => {

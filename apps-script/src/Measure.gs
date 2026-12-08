@@ -401,7 +401,10 @@ function qualWilson_(p, n) {
 function qualText_(run) {
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
   lines.push('Unsicherheit (95 %-Bereich):');
-  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['wish_false_dup', run.holdout_cases], ['wish_stream_top', run.wish_cases], ['recall10', run.dup_cases]].forEach(function (x) {
+  var stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
+  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['wish_false_dup_app', run.verdict_cases],
+    ['wish_stream_top', run.wish_cases], ['wish_stream_major', run.wish_cases], ['wish_stream_prec', stream],
+    ['dup_recall10', run.dup_link_cases], ['dup_found10', run.dup_link_cases], ['dup_cand', run.dup_link_cases]].forEach(function (x) {
     var v = m[x[0]], b = v === null || v === undefined ? null : qualWilson_(v, x[1] || 0);
     if (b) lines.push('- ' + (EVAL_NAMES_[x[0]] || x[0]) + ': ' + f(v) + ' (' + f(b[0]) + ' bis ' + f(b[1]) + ', ' + x[1] + ' Fälle)');
   });

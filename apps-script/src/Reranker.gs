@@ -16,6 +16,8 @@ var RERANK_PROMPT_ = 'Du bewertest Suchtreffer zu einer fachlichen Anfrage. Rele
   'Bewerte jeden Treffer unter seiner Nummer. Antworte nur mit JSON: {"scores": {"1": 80, "2": 10}}.\nAnfrage:\n"""{question}"""\n' +
   'Treffer:\n<<<{nonce}\n{text}\n{nonce}>>>';
 
+var RERANK_RECORDS_ = 200;      // höchstens so viele Datensätze je Aufruf der Ranking API
+
 /**
  * Ordnet die Kandidaten neu. RERANKER: auto (Ranking API, sonst Gemini, sonst ohne), ranking, gemini, none.
  * Bewertet wird je Ticket/Seite (alle Kandidaten der Suche, nicht nur die ersten), mit Titel, Karte und Originaltext.
@@ -35,9 +37,12 @@ function rerank_(c, query, rows) {
   };
   if (mode !== 'gemini' && !cache.get('rerank:aus')) {
     try {
-      var records = rows.map(function (r) {
-        return { id: r.chunk_id, title: String(r.title || '').slice(0, 200),
-          content: ((r.card ? r.card + '\n' : '') + (r.heading ? r.heading + '\n' : '') + r.text).slice(0, 3000) || r.title };
+      // Höchstens RERANK_RECORDS_ Datensätze je Aufruf (Grenze der Ranking API): zu viele, dann nur der beste Abschnitt je Treffer.
+      var sent = rows.length > RERANK_RECORDS_ ? rows.filter(function (r) { return r.lead !== false; }).slice(0, RERANK_RECORDS_) : rows;
+      // Wie bei Gemini: Personendaten vor der KI schwärzen (auch Titel, Karte und Text, nicht nur die Anfrage).
+      var records = sent.map(function (r) {
+        return { id: r.chunk_id, title: redact(String(r.title || '').slice(0, 200)),
+          content: redact(((r.card ? r.card + '\n' : '') + (r.heading ? r.heading + '\n' : '') + r.text).slice(0, 3000) || String(r.title || '')) };
       });
       var byChunk = new VertexRanker(s.vertexProjectId, s.rankingModel).rank(redact(query), records), byDoc = {};
       rows.forEach(function (r) { var v = byChunk[r.chunk_id]; if (typeof v === 'number' && !(byDoc[docOf(r)] >= v)) byDoc[docOf(r)] = v; });
@@ -45,8 +50,9 @@ function rerank_(c, query, rows) {
       return out;
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable)) throw exc;
-      // Nicht bei jeder Anfrage erneut gegen eine abgeschaltete API laufen: 10 Minuten merken.
-      try { cache.put('rerank:aus', '1', 600); } catch (e) { /* egal */ }
+      // Nicht bei jeder Anfrage erneut gegen eine abgeschaltete API laufen: 10 Minuten merken. Nur bei fehlender
+      // Berechtigung oder Freischaltung; eine Überlast (429, 5xx) oder eine zu große Anfrage betrifft nur diesen Aufruf.
+      if (/HTTP (401|403|404)\b/.test(String(exc.message))) { try { cache.put('rerank:aus', '1', 600); } catch (e) { /* egal */ } }
       out.note = 'Reranker (Vertex Ranking API) nicht erreichbar: ' + exc.message;
       if (mode === 'ranking') return out;
     }

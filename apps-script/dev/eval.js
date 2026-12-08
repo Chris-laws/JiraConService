@@ -79,6 +79,9 @@ if (require.main === module) {
     const v = run.metrics[k], b = base && base.metrics[k];
     console.log(k.padEnd(13) + ' ' + v.toFixed(3) + (b !== undefined && b !== null ? '   Baseline ' + b.toFixed(3) + '   ' + (v - b >= 0 ? '+' : '') + (v - b).toFixed(3) : ''));
   });
+  ['wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream_major', 'dup_recall10'].forEach((k) => {
+    if (typeof run.metrics[k] === 'number') console.log(k.padEnd(13) + ' ' + run.metrics[k].toFixed(3) + '   (nur Anzeige)');
+  });
   if (process.argv.includes('--baseline')) {
     const next = { note: 'Untergrenzen für dev/test.js. Nur mit node apps-script/dev/eval.js --baseline anheben, nie von Hand senken.', metrics: {} };
     KEYS.forEach((k) => { next.metrics[k] = Math.max(run.metrics[k], base && base.metrics[k] !== undefined ? base.metrics[k] : 0); });

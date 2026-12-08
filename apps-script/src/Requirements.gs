@@ -135,14 +135,14 @@ function rqSplitLlm_(c, text) {
 }
 
 /** Kandidaten je Teil: eigene Suche (beste RQ_CANDS_) plus die besten RQ_GLOBAL_ des ganzen Wunsches. */
-function rqCandidates_(c, parts, globalRows, sources) {
+function rqCandidates_(c, parts, globalRows, sources, exclude) {
   var lead = function (rows) { return rows.filter(function (r) { return r.lead !== false; }); };
   var glob = lead(globalRows).slice(0, RQ_GLOBAL_);
   if (parts.length > 1 && c.embedder.name === 'vertex') {
     try { c.embedder.embed(parts.map(function (p) { return p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   }
   return parts.map(function (p) {
-    var f = parts.length > 1 ? c.retriever.search(p.text, { sources: sources }) : null;
+    var f = parts.length > 1 ? c.retriever.search(p.text, { sources: sources, exclude: exclude || [] }) : null;
     var own = f ? c.access.filter(f.rows) : globalRows;
     var seen = {}, list = [];
     lead(own).slice(0, RQ_CANDS_).concat(glob).forEach(function (r) {
@@ -253,7 +253,8 @@ function rqOverall_(items) {
  * Der ganze Abgleich je Teilanforderung. rows: gereihte Treffer der Suche über den ganzen Wunsch, hits: Treffer je
  * Ticket/Seite (für den Sprung zur Quelle). Liefert {method, items, counts, coverage, overall, note}.
  */
-function requirementsAnalyse_(c, text, rows, hits, sources) {
+function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
+  opts = opts || {};
   var method = 'offline', note = '', parts = null;
   if (c.llm.available && rows.length) {
     try { parts = rqSplitLlm_(c, text); method = 'gemini'; } catch (exc) {
@@ -263,7 +264,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources) {
   }
   if (!parts) parts = splitPoints_(text).map(function (t) { var f = {}; RQ_FIELDS_.forEach(function (k) { f[k] = ''; }); return { text: t, fields: f }; });
   if (!parts.length) parts = [{ text: cleanPoint_(text).slice(0, 300) || String(text).slice(0, 300), fields: {} }];
-  var cands = rqCandidates_(c, parts, rows, sources || RAG_SOURCES_), matches = null;
+  var cands = rqCandidates_(c, parts, rows, sources || RAG_SOURCES_, opts.exclude), matches = null;
   if (method === 'gemini') {
     try { matches = rqMatchLlm_(c, parts, cands); } catch (exc2) {
       if (!(exc2 instanceof LlmUnavailable || exc2 instanceof SyntaxError || exc2 instanceof TypeError)) throw exc2;
@@ -277,7 +278,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources) {
       ref.hit = -1;
       hits.forEach(function (h, k) { if (ref.hit < 0 && h.id === ref.id && h.source === ref.source) ref.hit = k; });
     }
-    var sc = streamClassify_(c, p.qvec, p.rows || rows, { emb: p.emb });
+    var sc = streamClassify_(c, p.qvec, p.rows || rows, { emb: p.emb, exclude: opts.exclude });
     return { text: p.text, fields: p.fields, verdict: m.verdict, verdict_label: RQ_LABELS_[m.verdict], same: m.same, why: m.why || '',
       status: RQ_STATUS_[m.verdict] || 'new', ref: ref, impl: m.row ? implStatus_(m.row) : null,
       streams: sc.assigned, stream_open: sc.open, stream_note: sc.reason };

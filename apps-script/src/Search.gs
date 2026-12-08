@@ -27,6 +27,8 @@ var RAG_PROTECT_ = { vec: 30, card: 20, lex: 10, lexShort: 20 }; // sichere Plä
 var RAG_SHORT_TERMS_ = 4;        // bis zu so vielen Wörtern gilt eine Anfrage als kurz
 var RAG_TERM_SHARE_MAX_ = 0.4;   // Wörter in mehr als diesem Anteil aller Tickets/Seiten tragen nichts bei
 var RAG_KEY_ = /\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b/g;
+var RAG_KEY_MENTIONS_ = 5;       // so viele Seiten/Tickets, die einen genannten Schlüssel nur erwähnen, kommen sicher in die Kandidaten
+var RAG_RRF_MIN_ = 15;           // so viele Plätze nach RRF (von allen Wegen gestützt) gibt es immer, auch wenn die geschützten Plätze voll sind
 
 /** Reciprocal Rank Fusion (0 = nicht unter den Kandidaten dieses Wegs). */
 function ragFuse_(lexRank, vecRank, wl, wv, cardRank, wc) {
@@ -222,7 +224,11 @@ IndexRetriever.prototype.search = function (text, opts) {
       var meta = seg.view.meta();
       for (var i = 0; i < meta.key.length; i++) {
         if (!allowed(seg, i)) continue;
-        if ((meta.src[i] === 'jira' && keys.indexOf(meta.id[i]) >= 0) || (meta.jk[i] && meta.jk[i].some(function (k) { return keys.indexOf(k) >= 0; }))) get(seg, i).meta = true;
+        // Das genannte Ticket selbst steht immer vorn. Was es nur erwähnt (Seiten, andere Tickets), bekommt höchstens
+        // RAG_KEY_MENTIONS_ Plätze unter den Kandidaten und keinen Vorrang: sonst verdrängen lange Listen von Erwähnungen
+        // das eigentliche Ergebnis (Duplikat-Anfragen enthalten oft Ticketnummern).
+        if (meta.src[i] === 'jira' && keys.indexOf(meta.id[i]) >= 0) get(seg, i).meta = true;
+        else if (meta.jk[i] && meta.jk[i].some(function (k) { return keys.indexOf(k) >= 0; })) get(seg, i).mention = true;
       }
     });
   }
@@ -244,14 +250,17 @@ IndexRetriever.prototype.search = function (text, opts) {
     list.forEach(function (d) { d.rrf = ragFuse_(d.lexRank, d.vecRank, RAG_LEX_WEIGHT_, RAG_VEC_WEIGHT_); d.meta = false; });
   } else {
     list.filter(function (d) { return d.meta; }).forEach(take);
+    sortBy(list.filter(function (d) { return d.mention && !d.meta; }), function (d) { return [-d.rrf, d.key]; }).slice(0, RAG_KEY_MENTIONS_).forEach(take);
     var lexProtect = qTerms.length <= RAG_SHORT_TERMS_ ? RAG_PROTECT_.lexShort : RAG_PROTECT_.lex;
     ranks.vec.slice(0, RAG_PROTECT_.vec).forEach(take);
     ranks.card.slice(0, RAG_PROTECT_.card).forEach(take);
     ranks.lex.slice(0, lexProtect).forEach(take);
   }
-  // Auffüllen bis RAG_RERANK_. Treffer über Ticket-Schlüssel und die geschützten Plätze zählen immer, auch wenn es
-  // zusammen mehr als RAG_RERANK_ werden (höchstens Schlüssel + 30 + 20 + 20).
-  sortBy(list.filter(function (d) { return d.rrf > 0; }), function (d) { return [-d.rrf, d.key]; }).forEach(function (d) { if (pick.length < RAG_RERANK_) take(d); });
+  // Auffüllen nach RRF bis RAG_RERANK_, mindestens aber RAG_RRF_MIN_ Plätze über die geschützten hinaus: ein Treffer, den
+  // alle Wege stützen, aber keiner ganz vorn hat (z. B. Rang 35, 25 und 15), fiele sonst heraus. Treffer über
+  // Ticket-Schlüssel und die geschützten Plätze zählen immer.
+  var fillTo = opts.legacy ? RAG_RERANK_ : Math.max(RAG_RERANK_, pick.length + RAG_RRF_MIN_);
+  sortBy(list.filter(function (d) { return d.rrf > 0; }), function (d) { return [-d.rrf, d.key]; }).forEach(function (d) { if (pick.length < fillTo) take(d); });
   pick = sortBy(pick, function (d) { return [d.meta ? 0 : 1, -d.rrf, d.key]; });
   var tFuse = Date.now() - tf0;
   // Abschnitte der Kandidaten laden: der beste nach Bedeutung und der beste nach Stichwörtern

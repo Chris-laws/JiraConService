@@ -8,11 +8,12 @@
  * Optional beschreibt STREAM_BESCHREIBUNG (Skripteigenschaft, JSON {"Stream": "Zuständig für …"}) die fachliche
  * Zuständigkeit; die Beschreibung wird ein weiterer Prototyp.
  *
- * Zuordnung eines Textes (je Teilanforderung):
- *   Nachbarn    die ähnlichsten Tickets aus der Suche, gewichtet nach Ähnlichkeit (weich, relativ zum besten)
- *   Prototypen  Ähnlichkeit zum nächsten Prototyp je Stream
- * Beides zusammen ergibt einen Anteil je Stream. Zugeordnet wird nur, was klar vorn liegt; mehrere Streams, wenn sie
- * nah beieinander liegen (Multi-Label). Liegt nichts klar vorn, bleibt die Zuordnung offen (keine erzwungene Wahl).
+ * Zuordnung eines Textes (je Teilanforderung), Einzelheiten bei streamClassify_:
+ *   Nachbarn    die ersten Tickets in der Reihenfolge des Rerankers (ohne Reranker: die ähnlichsten)
+ *   Prototypen  Ähnlichkeit zum nächsten Prototyp je Stream (geringes Gewicht)
+ *   Häufigkeit  Anteil des Streams am Bestand
+ * Zusammen ein Anteil je Stream. Zugeordnet wird, was klar vorn liegt (Anteil oder Abstand zum zweiten); mehrere
+ * Streams, wenn sie nah beieinander liegen (Multi-Label). Sonst bleibt die Zuordnung offen (keine erzwungene Wahl).
  * Jede Zuordnung nennt Beispieltickets als Begründung.
  */
 
@@ -20,11 +21,15 @@ var STREAMS_FILE_ = 'reqalign-streams.json';
 var STREAM_PROTOS_ = 3;          // höchstens so viele Prototypen je Stream
 var STREAM_PER_PROTO_ = 15;      // ein weiterer Prototyp erst ab so vielen Tickets je Prototyp
 var STREAM_MIN_TICKETS_ = 3;     // Streams mit weniger Tickets bekommen kein Profil
-var STREAM_NEIGHBOURS_ = 10;     // so viele ähnlichste Tickets stimmen ab
-var STREAM_T_KNN_ = 0.05;        // Weichheit der Nachbar-Gewichte (Kosinus-Abstand zum besten Nachbarn)
+var STREAM_NEIGHBOURS_ = 8;      // so viele erste Tickets stimmen ab (Reihenfolge des Rerankers, sonst Ähnlichkeit)
+var STREAM_W_FLOOR_ = 0.02;      // Mindestgewicht eines Nachbarn mit Reranker-Urteil
+var STREAM_T_KNN_ = 0.05;        // ohne Reranker: Weichheit der Nachbar-Gewichte (Kosinus-Abstand zum besten Nachbarn)
 var STREAM_T_PROTO_ = 0.03;      // Weichheit über die Prototypen
-var STREAM_W_KNN_ = 0.6;         // Anteil der Nachbarn an der Gesamtwertung (Rest: Prototypen)
-var STREAM_ASSIGN_ = 0.35;       // so viel Anteil braucht der erste Stream für eine Zuordnung
+var STREAM_W_KNN_ = 0.7;         // Gewichte der Belege: Nachbarn,
+var STREAM_W_PROTO_ = 0.15;      // Profil (Prototypen),
+var STREAM_W_PRIOR_ = 0.15;      // Häufigkeit des Streams im Bestand
+var STREAM_SURE_ = 0.5;          // ab diesem Anteil wird zugeordnet,
+var STREAM_MARGIN_ = 0.15;       // sonst ab diesem Abstand zum zweiten Stream
 var STREAM_MULTI_ = 0.6;         // weitere Streams, wenn sie mindestens diesen Bruchteil des ersten erreichen
 var STREAM_MULTI_MIN_ = 0.2;     // und mindestens diesen Anteil haben
 
@@ -106,60 +111,82 @@ function streamSoftmax_(pairs, t) { // [[name, value]] → {name: anteil}
 
 /**
  * Ordnet einen Text Streams zu. qvec: normierter Vektor der Anfrage (oder null), rows: Treffer der Suche (Abschnitte
- * mit source, doc_id, stream, vec, rerank), opts.exclude: Ticket-Schlüssel, die nicht mitstimmen (Bewertung).
- * Liefert {assigned: [{id, name, share, votes, examples, basis}], candidates: [...], open: bool, reason}.
+ * mit source, doc_id, stream, vec, card_sim, rerank), opts.exclude: Ticket-Schlüssel, die nicht mitstimmen (Bewertung).
+ *
+ * Drei Belege, je als Anteil über die Streams:
+ *   Nachbarn    die ersten STREAM_NEIGHBOURS_ Tickets. Lief ein Reranker, in seiner Reihenfolge und mit seinem Urteil als
+ *               Gewicht (die rohe Ähnlichkeit ordnet das eigene Ticket nur selten richtig ein); sonst nach Ähnlichkeit,
+ *               weich relativ zum besten. Nie beide Skalen gemischt.
+ *   Profil      Ähnlichkeit zum nächsten Prototyp je Stream (geringes Gewicht: die Prototypen liegen eng beieinander)
+ *   Häufigkeit  Anteil des Streams am Bestand (Vorwissen; entscheidet bei Gleichstand)
+ * Zugeordnet wird, wenn der erste Stream klar vorn liegt: Anteil ab STREAM_SURE_ oder Abstand zum zweiten ab
+ * STREAM_MARGIN_. Sonst bleibt der Stream offen, die Kandidaten werden trotzdem genannt.
+ * Liefert {assigned: [{id, name, share, votes, examples, basis}], candidates: [...], open: bool, reason, by}.
  */
 function streamClassify_(c, qvec, rows, opts) {
   opts = opts || {};
   var skip = {};
-  (opts.exclude || []).forEach(function (k) { skip[k] = true; });
-  // Nachbarn: je Ticket die beste Ähnlichkeit (Bedeutung; ohne Vektor der Rerank-Wert)
-  var best = {};
-  rows.forEach(function (r) {
-    if (r.source !== 'jira' || !r.stream || skip[r.doc_id]) return;
-    var sim = r.vec !== null && r.vec !== undefined ? r.vec : r.card_sim !== null && r.card_sim !== undefined ? r.card_sim : r.rerank !== null && r.rerank !== undefined ? r.rerank : null;
-    if (sim === null) return;
-    if (!best[r.doc_id] || sim > best[r.doc_id].sim) best[r.doc_id] = { id: r.doc_id, stream: r.stream, sim: sim };
-  });
-  var nb = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.sim - a.sim || (a.id < b.id ? -1 : 1); }).slice(0, STREAM_NEIGHBOURS_);
+  (opts.exclude || []).forEach(function (k) { skip[String(k).replace(/^jira:/, '')] = true; });
+  var jira = rows.filter(function (r) { return r.source === 'jira' && r.stream && !skip[r.doc_id]; });
+  var reranked = jira.some(function (r) { return typeof r.rerank === 'number'; });
+  var nb = [], seen = {};
+  if (reranked) {
+    // rows stehen schon in der Reihenfolge des Rerankers; unbewertete (null) zählen nicht
+    jira.forEach(function (r) {
+      if (seen[r.doc_id] || typeof r.rerank !== 'number' || nb.length >= STREAM_NEIGHBOURS_) return;
+      seen[r.doc_id] = true;
+      nb.push({ id: r.doc_id, stream: r.stream, w: Math.max(STREAM_W_FLOOR_, r.rerank) });
+    });
+  } else {
+    var best = {};
+    jira.forEach(function (r) {
+      var sim = typeof r.vec === 'number' ? r.vec : typeof r.card_sim === 'number' ? r.card_sim : null;
+      if (sim === null) return;
+      if (!best[r.doc_id] || sim > best[r.doc_id].sim) best[r.doc_id] = { id: r.doc_id, stream: r.stream, sim: sim };
+    });
+    nb = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.sim - a.sim || (a.id < b.id ? -1 : 1); }).slice(0, STREAM_NEIGHBOURS_);
+    if (nb.length) { var top = nb[0].sim; nb.forEach(function (n) { n.w = Math.exp((n.sim - top) / STREAM_T_KNN_); }); }
+  }
   var knn = {}, votes = {}, examples = {}, total = 0;
-  if (nb.length) {
-    var top = nb[0].sim;
-    nb.forEach(function (n) {
-      var w = Math.exp((n.sim - top) / STREAM_T_KNN_);
-      knn[n.stream] = (knn[n.stream] || 0) + w; total += w;
-      votes[n.stream] = (votes[n.stream] || 0) + 1;
-      (examples[n.stream] = examples[n.stream] || []).push(n.id);
-    });
-    Object.keys(knn).forEach(function (k) { knn[k] /= total; });
+  nb.forEach(function (n) {
+    knn[n.stream] = (knn[n.stream] || 0) + n.w; total += n.w;
+    votes[n.stream] = (votes[n.stream] || 0) + 1;
+    (examples[n.stream] = examples[n.stream] || []).push(n.id);
+  });
+  Object.keys(knn).forEach(function (k) { knn[k] /= total; });
+  // Profil und Häufigkeit aus den Stream-Profilen
+  var prof = streamProfiles_(c, opts.emb), proto = {}, protoEx = {}, prior = {};
+  if (prof) {
+    var all = 0;
+    Object.keys(prof.streams).forEach(function (name) { all += prof.streams[name].n || 0; });
+    if (all) Object.keys(prof.streams).forEach(function (name) { prior[name] = (prof.streams[name].n || 0) / all; });
+    if (qvec && qvec.length === prof.dims) {
+      var pairs = Object.keys(prof.streams).map(function (name) {
+        var s = prof.streams[name], bestP = -Infinity, ex = [];
+        s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex; } });
+        if (s.desc) bestP = Math.max(bestP, ixDot_(s.desc, 0, qvec, 0, prof.dims));
+        protoEx[name] = ex;
+        return [name, bestP];
+      });
+      proto = streamSoftmax_(pairs, STREAM_T_PROTO_);
+    }
   }
-  // Prototypen
-  var prof = qvec ? streamProfiles_(c, opts.emb) : null, proto = {}, protoEx = {};
-  if (prof && qvec.length === prof.dims) {
-    var pairs = Object.keys(prof.streams).map(function (name) {
-      var s = prof.streams[name], bestP = -Infinity, ex = [];
-      s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex; } });
-      if (s.desc) bestP = Math.max(bestP, ixDot_(s.desc, 0, qvec, 0, prof.dims));
-      protoEx[name] = ex;
-      return [name, bestP];
-    });
-    proto = streamSoftmax_(pairs, STREAM_T_PROTO_);
-  }
+  var hasK = nb.length > 0, hasP = Object.keys(proto).length > 0, hasF = Object.keys(prior).length > 0;
+  if (!hasK && !hasP) return { assigned: [], candidates: [], open: true, by: reranked ? 'reranker' : 'aehnlichkeit', reason: 'Keine Tickets mit Stream in der Nähe und keine Stream-Profile.' };
+  var w = { k: hasK ? STREAM_W_KNN_ : 0, p: hasP ? STREAM_W_PROTO_ : 0, f: hasF ? STREAM_W_PRIOR_ : 0 };
+  var wsum = w.k + w.p + w.f;
   var names = distinct_(Object.keys(knn).concat(Object.keys(proto)));
-  var hasK = nb.length > 0, hasP = Object.keys(proto).length > 0;
-  if (!names.length) return { assigned: [], candidates: [], open: true, reason: 'Keine Tickets mit Stream in der Nähe und keine Stream-Profile.' };
-  var wk = hasK && hasP ? STREAM_W_KNN_ : hasK ? 1 : 0;
   var scored = names.map(function (name) {
-    var share = wk * (knn[name] || 0) + (1 - wk) * (proto[name] || 0);
+    var share = (w.k * (knn[name] || 0) + w.p * (proto[name] || 0) + w.f * (prior[name] || 0)) / wsum;
     var ex = distinct_((examples[name] || []).concat(protoEx[name] || [])).slice(0, 3);
     return { id: name, name: streamName_(name), share: pyRound(100 * share), votes: votes[name] || 0, examples: ex,
       basis: (knn[name] ? 'Nachbarn' : '') + (knn[name] && proto[name] ? ' und ' : '') + (proto[name] ? 'Profil' : '') };
   }).sort(function (a, b) { return b.share - a.share || (a.id < b.id ? -1 : 1); });
-  var first = scored[0], assigned = [];
-  if (first.share >= STREAM_ASSIGN_ * 100) {
+  var first = scored[0], second = scored[1] ? scored[1].share : 0, assigned = [];
+  if (first.share >= STREAM_SURE_ * 100 || first.share - second >= STREAM_MARGIN_ * 100) {
     assigned = scored.filter(function (s, i) { return i === 0 || (s.share >= STREAM_MULTI_ * first.share && s.share >= STREAM_MULTI_MIN_ * 100); }).slice(0, 3);
   }
-  return { assigned: assigned, candidates: scored.slice(0, 4), open: !assigned.length,
+  return { assigned: assigned, candidates: scored.slice(0, 4), open: !assigned.length, by: reranked ? 'reranker' : 'aehnlichkeit',
     reason: assigned.length ? '' : 'Kein Stream liegt klar vorn (bester ' + first.name + ' mit ' + first.share + ' %).' };
 }
 
