@@ -150,7 +150,7 @@ function rqCandidates_(c, parts, globalRows, sources, exclude) {
   var lead = function (rows) { return rows.filter(function (r) { return r.lead !== false; }); };
   var glob = lead(globalRows).slice(0, RQ_GLOBAL_);
   if (parts.length > 1 && c.embedder.name === 'vertex') {
-    try { c.embedder.embed(parts.map(function (p) { return ragFlag_(c, 'schwaerzen') ? redact(p.text) : p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
+    try { c.embedder.embed(parts.map(function (p) { return p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   }
   return parts.map(function (p) {
     var f = parts.length > 1 ? c.retriever.search(p.text, { sources: sources, exclude: exclude || [] }) : null;
@@ -213,7 +213,7 @@ function rqMatchLlm_(c, parts, cands) {
 /** Abgleich ohne KI: Bedeutung und Anteil der Wörter; streng, lieber „kein Treffer“ als ein schwacher Beleg. */
 function rqMatchOffline_(c, parts, cands) {
   var texts = [], at = [];
-  parts.forEach(function (p, i) { texts.push(ragFlag_(c, 'schwaerzen') ? redact(p.text) : p.text); at.push(['p', i]); cands[i].forEach(function (r, k) { texts.push(rowText_(r)); at.push(['r', i, k]); }); });
+  parts.forEach(function (p, i) { texts.push(p.text); at.push(['p', i]); cands[i].forEach(function (r, k) { texts.push(rowText_(r)); at.push(['r', i, k]); }); });
   var vecs = null, th = thresholdsFor('default');
   try { vecs = c.embedder.embed(texts); th = thresholdsFor(c.embedder.name); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   var pos = 0;
@@ -275,7 +275,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   opts = opts || {};
   var method = 'offline', note = '', parts = null, tm = { split: 0, cands: 0, match: 0, streams: 0 }, t = Date.now();
   var lap = function (k) { var now = Date.now(); tm[k] = now - t; t = now; }; // Zeit je Stufe (Messung, ?perf=1)
-  if (opts.parts && opts.parts.length) { parts = opts.parts; method = 'gemini'; } // Zerlegung schon in der Suche gemacht (ragExpand_)
+  if (opts.parts && opts.parts.length) { parts = opts.parts; method = 'gemini'; } // Zerlegung schon in der Suche gemacht (Suchwege des Nachtlaufs, OvChannels.gs)
   else if (c.llm.available && rows.length) {
     try { parts = rqSplitLlm_(c, text); method = 'gemini'; } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;

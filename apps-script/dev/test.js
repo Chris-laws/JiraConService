@@ -1218,57 +1218,21 @@ test('Aufteilung im Abgleich: Antwort trägt den Vorschlag, je Teil sortiert nur
   assert.ok(!rerankPrompts.some((p) => /Ein Wunsch an die Zentrale passt nicht eindeutig/.test(p)), 'kein Gemini-Aufruf zur Aufteilung');
 });
 
-test('Versuchsschalter: ohne RAG_SCHALTER alles wie bisher; rerank_kurz kürzt nur lange Anfragen, gnade lässt Plätze 1 bis 7 unverändert', () => {
-  const rt = createRuntime({});
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('rerank_kurz, GNADE,unbekannt'))), { rerank_kurz: true, gnade: true });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_(''))), {});
-  const on = { settings: { flags: { rerank_kurz: true, gnade: true } } }, off = { settings: { flags: {} } };
-  const shortQ = 'Wir brauchen im Bestellvorschlag die Feiertage je Land.';
-  const longQ = 'Feiertage im Bestellvorschlag\nh3. 1. Ziel\n' + 'Land AT braucht Feiertage im Bestellvorschlag, damit an Feiertagen nicht zu viel bestellt wird. '.repeat(6) +
-    '\nh3. 2. Mehrwert\n*Weniger* Abschriften an Feiertagen und weniger Überbestände in den Filialen. '.repeat(4);
-  assert.strictEqual(rt.rerankQuery_(on, shortQ), shortQ, 'kurze Anfrage bleibt Zeichen für Zeichen gleich');
-  assert.strictEqual(rt.rerankQuery_(off, longQ), longQ, 'ohne Schalter unverändert');
-  const cut = rt.rerankQuery_(on, longQ);
-  assert.ok(cut.length <= rt.RERANK_QUERY_SHORT_ && cut.length >= 120 && cut.startsWith('Feiertage im Bestellvorschlag') && !/h3\.|1\. Ziel|\*/.test(cut), cut);
-  // gnade: RRF-Spitze D9 (vom Reranker auf Platz 12 geschoben) kommt auf Platz 8, Plätze 1 bis 7 unverändert
-  const rows = [];
-  for (let i = 0; i < 12; i++) rows.push({ source: 'jira', doc_id: 'D' + i, chunk_id: 'c' + i, rrf: i === 9 ? 1 : 0.1 - i * 0.001, rerank: i === 9 ? 0.01 : 0.9 - i * 0.05 });
-  const sorted = rows.slice().sort((a, b) => b.rerank - a.rerank);
-  const out = rt.rerankGrace_(rows, sorted).map((r) => r.doc_id);
-  assert.deepStrictEqual(out.slice(0, 7), sorted.slice(0, 7).map((r) => r.doc_id), 'Plätze 1 bis 7 bleiben');
-  assert.strictEqual(out[7], 'D9', 'beste RRF-Spitze kommt auf Platz 8');
-  assert.ok(rt.rerankGrace_(rows, sorted).find((r) => r.doc_id === 'D9').grace && !rt.rerankGrace_(rows, sorted).find((r) => r.doc_id === 'D0').grace);
-  assert.strictEqual(out.length, 12);
-  const same = rows.slice(0, 3).map((r) => Object.assign({}, r, { rrf: 1 - Number(r.doc_id.slice(1)) * 0.1 }));
-  assert.deepStrictEqual(rt.rerankGrace_(same, same).map((r) => r.doc_id), ['D0', 'D1', 'D2'], 'nichts verdrängt: Reihenfolge unverändert');
-});
-
-test('Leitplanke „gibt es schon“ (fest seit Paket 4): Urteil ohne KI sagt nie „identisch“, auch ohne Schalter; RAG_SCHALTER kennt sie nicht mehr', () => {
+test('Leitplanke „gibt es schon“ (fest seit Paket 4): Urteil ohne KI sagt nie „identisch“', () => {
   const rt = createRuntime({});
   const parts = [{ text: 'Feiertage je Land im Bestellvorschlag berücksichtigen' }];
   const cands = [[{ source: 'jira', doc_id: 'ADFCR-8', title: 'Bestellvorschlag an Feiertagen anpassen', text: 'Feiertage je Land im Bestellvorschlag berücksichtigen.' }]];
   const emb = { embed: () => { throw new rt.LlmUnavailable('aus'); }, name: 'hash' };
-  const plain = rt.rqMatchOffline_({ embedder: emb, settings: { flags: {} } }, parts, cands);
-  assert.strictEqual(plain[0].verdict, 'teilweise', 'ohne KI höchstens teilweise, ohne jeden Schalter');
+  const plain = rt.rqMatchOffline_({ embedder: emb, settings: {} }, parts, cands);
+  assert.strictEqual(plain[0].verdict, 'teilweise', 'ohne KI höchstens teilweise');
   assert.ok(plain[0].quote.length > 0);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('leitplanken,gnade', rt.RAG_FLAG_NAMES_))), { gnade: true });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('stand_alt'))), {}, 'Vergleichsarm nie über RAG_SCHALTER');
 });
 
-test('Messung mit Schaltern: Vorzeichentest, Annahmeregel mit Schutzkennzahlen, Fehlfall-Diagnose', () => {
+test('Messung: Vorzeichentest und Fehlfall-Diagnose', () => {
   const rt = createRuntime({});
   assert.strictEqual(rt.qualSignP_(0, 0), 1);
   assert.ok(Math.abs(rt.qualSignP_(8, 0) - 2 / 256) < 1e-12, 'acht zu null: p = 2/256');
   assert.ok(rt.qualSignP_(5, 5) === 1 || rt.qualSignP_(5, 5) > 0.99);
-  const a = {}, b = {};
-  for (let i = 0; i < 20; i++) { a['W' + i] = { wish1: 0, wish10: 1, wish_false_dup_app: 0 }; b['W' + i] = { wish1: i < 10 ? 1 : 0, wish10: 1, wish_false_dup_app: 0 }; }
-  const ok = rt.qualPaired_(a, b);
-  assert.ok(ok.accept, JSON.stringify(ok));
-  b.W19.wish_false_dup_app = 1; // einmal falsches „gibt es schon“ in B: nie annehmen
-  assert.ok(!rt.qualPaired_(a, b).accept);
-  b.W19.wish_false_dup_app = 0;
-  for (let i = 10; i < 18; i++) b['W' + i].wish10 = 0; // Wunsch@10 bricht ein: Schutzkennzahl verletzt
-  assert.ok(!rt.qualPaired_(a, b).accept && rt.qualPaired_(a, b).guardBad);
   const diag = rt.qualDiag_({ 'W-1': { _k: 'w', wish10: 0, _r: [3, 14, 1], _n: 200 }, 'D-1': { _k: 'd', dup_recall10: 0, _r: [0, 0, 0], _n: 1400 }, 'W-2': { _k: 'w', wish10: 1, _r: [1, 1, 1], _n: 90 } });
   assert.strictEqual(diag.length, 2);
   assert.ok(/W-1.*Reranker schiebt es heraus/.test(diag.join('\n')) && /D-1.*fehlt unter den Kandidaten/.test(diag.join('\n')), diag.join('\n'));
@@ -2907,14 +2871,6 @@ test('Qualitätsprüfung: Karten, Index, Prüffälle und Messung laufen in Etapp
   // Noch einmal weiter: nichts offen, kein neuer Auslöser.
   w.rt.qualitaetWeiter();
   assert.strictEqual(weiter().length, 0);
-  // Nur messen: beginnt direkt bei der Messung, ohne Karten, Index und Prüffälle.
-  const p0 = genPrompts(w);
-  let m = w.rt.qualitaetNurMessen(), k = 0;
-  assert.strictEqual(m.log.length, 1);
-  assert.ok(/^\d\d:\d\d Messung:/.test(m.log[0]), m.log[0]);
-  while (weiter().length && k++ < 60) m = w.rt.qualitaetWeiter();
-  assert.ok(m.step === 'fertig' && m.result && !m.error, JSON.stringify([m.step, m.error]));
-  assert.strictEqual(genPrompts(w), p0, 'keine Karten, keine Prüffälle');
 });
 
 test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weiter; viele Etappen mit Fortschritt laufen durch', () => {
@@ -3122,84 +3078,6 @@ test('Sicherheit: Tickets mit Sicherheitsstufe kommen nicht in den Speicher, auc
     'Bitte [Person] und [Person] fragen, siehe [Person]');
 });
 
-test('A/B-Messung (qualitaetAB): beide Arme auf denselben Fällen der Entwicklungshälfte, gepaarter Vergleich, Schalter danach unverändert', () => {
-  const w = cardsWorld();
-  let n = 0;
-  w.llm = (prompt) => {
-    if (/### ADF-\d+/.test(prompt)) return w.writer(prompt);
-    n += 1;
-    return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. Fall ' + n });
-  };
-  w.rt.QUAL_WISHES_ = 25;
-  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
-  let st = w.rt.qualitaetPruefen(), runs = 1;
-  while (weiter().length && runs < 60) { st = w.rt.qualitaetWeiter(); runs += 1; }
-  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
-  // Jetzt die gepaarte Messung, höchstens 4 Fälle je Aufruf, damit beide Arme über mehrere Etappen laufen
-  const inner = w.rt.evalRun_, seen = [];
-  w.rt.evalRun_ = (c, opts) => { let k = 0; seen.push([opts.flags ? w.rt.ragFlagsText_(opts.flags) : '-', opts.from, opts.to]); return inner(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 4 ? Infinity : 0) } })); };
-  w.rt.PropertiesService.getScriptProperties().setProperty('AB_SCHALTER', 'rerank_kurz');
-  st = w.rt.qualitaetAB(); runs = 1;
-  while (weiter().length && runs < 80) { st = w.rt.qualitaetWeiter(); runs += 1; }
-  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
-  assert.ok(!st.error, st.error);
-  const r = st.result;
-  assert.ok(r && r.ab && r.split === 'dev' && r.flags === 'rerank_kurz', JSON.stringify(r && r.flags));
-  assert.ok(r.a.cases === r.a.planned && r.b.cases === r.b.planned && r.a.cases > 0, JSON.stringify([r.a.cases, r.a.planned, r.b.cases]));
-  assert.strictEqual(r.a.case_fp, r.b.case_fp, 'beide Arme auf denselben Fällen');
-  assert.ok(/^v2d/.test(r.a.case_fp), 'Fallmenge 2, Entwicklungshälfte');
-  assert.deepStrictEqual(Object.keys(r.a.per_case).sort(), Object.keys(r.b.per_case).sort(), 'Ergebnis je Fall in beiden Armen');
-  assert.strictEqual(r.a.flags, 'aus');
-  assert.strictEqual(r.b.flags, 'rerank_kurz');
-  assert.ok(seen.some((x) => x[0] === 'aus') && seen.some((x) => x[0] === 'rerank_kurz'), JSON.stringify(seen));
-  assert.ok(runs >= 3, 'in Etappen: ' + runs);
-  assert.ok(r.cmp.rows.length > 0 && typeof r.cmp.accept === 'boolean');
-  // Gegenprobe des Urteils auf derselben festen Teilmenge in beiden Armen; Fallzahlen, Zeit je Stufe und Stempel je Arm
-  const probed = (arm, k) => Object.keys(arm.per_case).filter((id) => k in arm.per_case[id]).sort();
-  assert.ok(r.a.probe && r.a.probe.wish > 0 && r.a.probe.wish <= 30, JSON.stringify(r.a.probe));
-  assert.strictEqual(probed(r.a, 'wish_own_cited').length, r.a.probe.wish);
-  assert.deepStrictEqual(probed(r.a, 'wish_own_cited'), probed(r.b, 'wish_own_cited'), 'beide Arme dieselben Fälle');
-  assert.deepStrictEqual(probed(r.a, 'wish_mut_all'), probed(r.a, 'wish_own_cited'));
-  assert.strictEqual(probed(r.a, 'dup_app_link').length, r.a.probe.dup);
-  assert.deepStrictEqual(probed(r.a, 'dup_app_link'), probed(r.b, 'dup_app_link'));
-  assert.ok(r.a.n.wish1 > 0 && r.a.stage_ms.embed && r.a.stage_ms.verdict && 'index' in r.a.stamp, JSON.stringify([r.a.n, r.a.stage_ms, r.a.stamp]));
-  assert.ok(!('carry' in r.a) && !('next' in r.b), 'Ergebnis ohne Zwischenstand');
-  // Die App läuft weiter ohne Schalter: RAG_SCHALTER wurde nicht gesetzt, kein Arm bleibt hängen
-  assert.ok(!w.rt.PropertiesService.getScriptProperties().getProperty('RAG_SCHALTER'));
-  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
-  const hist = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-eval.json').text);
-  const abRuns = hist.runs.filter((x) => /^A\/B/.test(x.label || ''));
-  assert.strictEqual(abRuns.length, 2);
-  assert.ok(abRuns.every((x) => !('per_case' in x)), 'Verlauf ohne Einzelfälle');
-  w.rt.__logs.length = 0;
-  w.rt.qualitaetZeigen();
-  const text = w.rt.__logs.join('\n');
-  assert.ok(/A\/B-Messung, Entwicklungshälfte/.test(text) && /Annahmeregel: /.test(text) && /p [\d,]+\)/.test(text), text);
-  // Die Fallmenge 2 maskiert Ticketnummern und teilt fest in zwei Hälften
-  const c = w.rt.buildContainer(), built = c.corpus.build_();
-  const dev = w.rt.evalCaseSetV2_(c, built, 'dev'), lock = w.rt.evalCaseSetV2_(c, built, 'lockbox');
-  assert.ok(dev.cases.every((x) => !/\bADFCR-\d+\b/.test(x.text)), 'keine Ticketnummer in der Anfrage');
-  const ids = (s) => s.cases.filter((x) => !x.wish).map((x) => x.id);
-  assert.ok(ids(dev).every((x) => ids(lock).indexOf(x) < 0), 'keine Überschneidung der Hälften');
-  assert.ok(dev.cases.filter((x) => x.wish).length >= 10 && lock.cases.filter((x) => x.wish).length === 0, 'Wünsche bis 100 gehören zur Entwicklungshälfte');
-});
-
-test('Schalter schwaerzen: die Anfrage geht ohne Personendaten an das Embedding; ohne Schalter wie bisher', () => {
-  const MAIL = 'max.muster@firma.de';
-  const embedded = (props) => {
-    const w = ragWorld({ props });
-    w.rt.abgleichEinrichten();
-    w.log.length = 0;
-    call(w.rt, 'POST', '/abgleich', { text: ['Feiertage im Bestellvorschlag je Land, Rückfragen an ' + MAIL] });
-    return w.log.filter((l) => /:predict$/.test(l.url)).map((l) => JSON.parse(l.req.payload).instances.map((x) => x.content).join('\n')).join('\n');
-  };
-  const off = embedded({}), on = embedded({ RAG_SCHALTER: 'schwaerzen' });
-  assert.ok(off.indexOf(MAIL) >= 0, 'Vorbedingung: ohne Schalter geht die Anfrage roh an das Embedding');
-  assert.ok(on.length > 0 && on.indexOf(MAIL) < 0 && /Feiertage/.test(on), on.slice(0, 300));
-  // ohne_karten gilt nie im Betrieb: RAG_SCHALTER nimmt es nicht an
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(createRuntime({}).ragFlagsParse_('ohne_karten,schwaerzen'))), { schwaerzen: true });
-});
-
 test('Prompt-Schutz: Begrenzer mit neuer Kennung je Aufruf; Text aus Tickets kann sie weder schließen noch nachbauen', () => {
   const rt = createRuntime({});
   const a = rt.promptNonce_('M'), b = rt.promptNonce_('M');
@@ -3329,25 +3207,7 @@ test('Messung: Stream-Profil ohne das eigene Ticket (nur in der Bewertung); Prof
     JSON.parse(JSON.stringify(rt.streamClassify_(cOld, q, [], { emb: 'test@8' }).candidates)));
 });
 
-test('Annahmeregel: „offen“ zählt nicht als besser; falsch zugeordnete Streams und falsches „gibt es schon“ sind Schutzkennzahlen', () => {
-  const rt = createRuntime({});
-  assert.ok(rt.QUAL_PAIRED_KEYS_.indexOf('wish_stream_open') < 0, 'offen ist nur Anzeige');
-  ['wish_stream_wrong', 'stream_wrong', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link'].forEach((k) => assert.ok(rt.QUAL_GUARD_KEYS_.indexOf(k) >= 0, k));
-  const mk = (n, f) => { const o = {}; for (let i = 0; i < n; i++) o['c' + i] = f(i); return o; };
-  // B ordnet 12 Fälle mehr zu, davon alle falsch: darf nicht angenommen werden, obwohl wish_stream1 gleich bleibt
-  const a = mk(40, () => ({ wish_stream1: 0, wish_stream_wrong: 0, wish1: 1 }));
-  const b = mk(40, (i) => ({ wish_stream1: 0, wish_stream_wrong: i < 12 ? 1 : 0, wish1: 1 }));
-  const r = rt.qualPaired_(a, b);
-  assert.ok(!r.accept && r.guardBad, JSON.stringify(r.rows));
-  // Ein einziger Fall mit erfundener Teilanforderung, der in B „gibt es schon“ heißt: abgelehnt, auch bei klarer Verbesserung
-  const a2 = mk(40, () => ({ wish1: 0, wish_mut_all: 0 })), b2 = mk(40, (i) => ({ wish1: 1, wish_mut_all: i === 0 ? 1 : 0 }));
-  const r2 = rt.qualPaired_(a2, b2);
-  assert.ok(!r2.accept && r2.rows.find((x) => x.key === 'wish1').p < 0.05, JSON.stringify(r2.rows));
-  const b3 = mk(40, () => ({ wish1: 1, wish_mut_all: 0 }));
-  assert.ok(rt.qualPaired_(a2, b3).accept, 'ohne die Verschlechterung angenommen');
-});
-
-test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verlinkte, Paare zeitrichtig ohne Partnertitel; Lauf A Stand 11:07 gegen B heute mit Trichter', () => {
+test('Fallmenge 3: ungesehen und gruppenrein, Neu-Fälle verdecken Verlinkte, Paare zeitrichtig ohne Partnertitel; Lauf mit Trichter und teilbarem Bericht', () => {
   const w = cardsWorld();
   let n = 0;
   const generic = ['Wir brauchen im Alltag eine einfachere Lösung dafür, das kostet uns sonst viel Zeit im Markt.',
@@ -3375,27 +3235,26 @@ test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verli
   // Gemini sieht für die neuen Wünsche nur Titel und Anfang, nie die Karte; die alten Vorlagen kommen nie wieder
   const old = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text).cases.map((g) => g.from);
   w.rt.GOLD_MIN_CHARS_ = 40; // die Testtickets sind kurz
-  const evalRun = w.rt.evalRun_;
-  w.rt.evalRun_ = (c, opts) => { let k = 0; return evalRun(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 6 ? Infinity : 0) } })); };
-  st = w.rt.qualitaetPaket4(); runs = 1;
-  while (weiter().length && runs < 120) { st = w.rt.qualitaetWeiter(); runs += 1; }
-  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
-  assert.ok(!st.error, st.error);
+  let g = w.rt.pruefwuenscheErzeugen(), calls = 1;
+  while (!g.done && g.made && calls < 20) { g = w.rt.pruefwuenscheErzeugen(); calls += 1; }
+  assert.ok(!g.unavailable, JSON.stringify(g));
   const g3 = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold3.json').text);
   assert.ok(g3.cases.length > 5, 'neue Wünsche: ' + g3.cases.length);
   assert.ok(g3.cases.every((g) => old.indexOf(g.from) < 0), 'nie aus schon gesehenen Vorlagen');
   assert.ok(g3.cases.every((g) => !/\bADF-\d+\b/.test(g.query) && typeof g.ov === 'number'), 'keine Nummer, Überlappung je Fall');
   const p3 = w.prompts.filter((p) => /^Du bist /.test(p.prompt));
   assert.ok(p3.length && p3.every((p) => p.prompt.length < 1600 && !/Need:/.test(p.prompt)), 'nur Titel und Anfang, nie die Karte');
-  const r = st.result;
-  assert.ok(r.paket4 && r.ab && r.split === 'dev' && r.cmp && typeof r.cmp.verdict === 'string', JSON.stringify(r && r.cmp && r.cmp.verdict));
-  assert.ok(/^v3d/.test(r.a.case_fp) && r.a.case_fp === r.b.case_fp);
-  assert.strictEqual(r.a.config.pool, 60, 'Arm A: Stand 11:07');
-  assert.strictEqual(r.b.config.pool, 60, 'Arm B: heute (100 auf QAS abgelehnt)');
-  assert.strictEqual(w.rt.RAG_POOL_, 60, 'nach der Messung wieder der Betriebswert');
-  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
-  const withFunnel = Object.keys(r.b.per_case).filter((id) => r.b.per_case[id]._f);
-  assert.ok(withFunnel.length > 0 && withFunnel.every((id) => ['W', 'K', 'R', 'S', 'ok'].indexOf(r.b.per_case[id]._f.st) >= 0));
+  // Lauf auf der Entwicklungshälfte mit Trichter je Fall (wie Arm A des Nachtlaufs), in Etappen
+  let run = null, from = 0, carry = null, fp = null;
+  for (let k = 0; k < 40 && (!run || run.next !== null); k++) {
+    run = w.rt.evalRun_(w.rt.buildContainer(), { mode: 'neu', split: 'dev', set: 3, funnel: true, probe: false, save: false, from, carry, fp });
+    from = run.next; carry = run.carry; fp = run.case_fp;
+  }
+  assert.ok(!run.stopped && run.next === null && run.cases === run.planned, JSON.stringify([run.stopped, run.cases, run.planned]));
+  assert.ok(/^v3d/.test(run.case_fp) && run.split === 'dev');
+  assert.strictEqual(run.config.pool, 60, 'Betriebswert (100 auf QAS abgelehnt)');
+  const withFunnel = Object.keys(run.per_case).filter((id) => run.per_case[id]._f);
+  assert.ok(withFunnel.length > 0 && withFunnel.every((id) => ['W', 'K', 'R', 'S', 'ok'].indexOf(run.per_case[id]._f.st) >= 0));
   // Fallmenge 3 direkt: Hälften getrennt, Neu-Fälle verdecken sich und alle Verlinkten, Paare fragen mit dem neueren Ticket
   const c = w.rt.buildContainer(), built = c.corpus.build_(), meta = c.store.meta().docs.jira;
   const dev = w.rt.evalCaseSetV3_(c, built, 'dev'), lock = w.rt.evalCaseSetV3_(c, built, 'lockbox');
@@ -3413,8 +3272,11 @@ test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verli
     const pt = built.docs.find((d) => d.id === older).title;
     if (pt.length >= 12) assert.ok(x.text.indexOf(pt) < 0, 'Partnertitel geschwärzt');
   });
-  // Teilbarer Bericht: keine Titel, Nummern, Stream-Namen; Pseudonyme nur mit dem Salz auflösbar
+  // Teilbarer Bericht aus dem gespeicherten Ergebnis: keine Titel, Nummern, Stream-Namen; Pseudonyme nur mit dem Salz auflösbar
   w.rt.__logs.length = 0;
+  assert.strictEqual(w.rt.diagnoseBericht(), w.rt.DIAG_T_.none, 'Qualitätsprüfung ohne Trichter: noch kein Bericht');
+  delete run.carry; delete run.next;
+  w.rt.qualSave_(c.store, Object.assign({}, w.rt.qualState_(c.store), { result: run }));
   const rep = w.rt.diagnoseBericht();
   assert.ok(/Trichter/.test(rep) && /Selbstprüfung/.test(rep), rep);
   assert.ok(!/\bADF-\d+\b/.test(rep), 'keine Ticketnummer');
@@ -3425,54 +3287,6 @@ test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verli
     w.rt.PropertiesService.getScriptProperties().setProperty('PSEUDONYM', ps[0]);
     assert.strictEqual(w.rt.pseudonymAufloesen().length, 1);
   }
-  w.rt.__logs.length = 0;
-  w.rt.qualitaetZeigen();
-  assert.ok(/Paket-4-Messung/.test(w.rt.__logs.join('\n')) && /Hauptkennzahl/.test(w.rt.__logs.join('\n')));
-  // Paket 5: erweiterte Kandidaten in Arm B, ohne Urteil der App, gleiche Fallmenge
-  st = w.rt.qualitaetPaket5(); runs = 1;
-  while (weiter().length && runs < 120) { st = w.rt.qualitaetWeiter(); runs += 1; }
-  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
-  assert.ok(!st.error, st.error);
-  const r5 = st.result;
-  assert.ok(r5.paket4 && r5.paket5 && r5.a.case_fp === r.a.case_fp && typeof r5.cmp.verdict === 'string', JSON.stringify(r5.cmp && r5.cmp.verdict));
-  assert.ok(!r5.b.stage_ms || typeof r5.b.stage_ms === 'object');
-  assert.ok(!Object.keys(r5.b.per_case).some((id) => typeof r5.b.per_case[id].new_false_all === 'number'), 'ohne Urteil der App');
-  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
-  w.rt.__logs.length = 0;
-  w.rt.qualitaetZeigen();
-  assert.ok(/Paket-5-Messung/.test(w.rt.__logs.join('\n')) && /Ergebnis nach der vorab festgelegten Regel/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
-});
-
-test('Erweiterte Kandidaten: Wunsch als Karte und Suche je Teilanforderung bringen neue Tickets; Stream nur aus den ursprünglichen; ohne KI unverändert', () => {
-  const rt = ragWorld({}).rt;
-  const row = (id, n) => ({ source: 'jira', doc_id: id, chunk_id: id + '#' + (n || 0), title: id, text: 't', rrf: 0.01 });
-  const found = { rows: [row('A-1'), row('A-2')] };
-  const searched = [], gen = [];
-  const c = {
-    llm: { available: true, generate: (prompt) => {
-      gen.push(prompt);
-      if (/Unten steht ein Wunsch an ein IT-Projekt/.test(prompt)) return JSON.stringify({ request: 'Card request', keywords: ['Leergut / empties'] });
-      return JSON.stringify({ items: [{ text: 'Teil eins Leergut' }, { text: 'Teil zwei Feiertage' }] });
-    } },
-    retriever: { search: (q, o) => {
-      searched.push({ q, exclude: o.exclude });
-      if (/Card request/.test(q)) return { rows: [row('A-1'), row('C-1'), row('C-1', 1)] };
-      if (/Teil eins/.test(q)) return { rows: [row('A-2'), row('P-1'), row('X-9')] };
-      return { rows: [row('C-1'), row('P-2')] };
-    } },
-    access: { filter: (rows) => rows.filter((r) => r.doc_id !== 'X-9') },
-  };
-  const ex = rt.ragExpand_(c, 'Wunsch mit Leergut und Feiertagen', found, ['jira'], ['jira:Z-1']);
-  assert.strictEqual(JSON.stringify(ex.docs), JSON.stringify(['jira:C-1', 'jira:P-1', 'jira:P-2']), 'neue Tickets, jedes nur einmal, Gesperrtes nie');
-  assert.strictEqual(ex.rows.length, 2 + 4, 'ursprüngliche Abschnitte plus alle Abschnitte der neuen Tickets');
-  assert.ok(searched.every((x) => x.exclude[0] === 'jira:Z-1'), 'Ausgeblendetes bleibt in jeder Zusatzsuche ausgeblendet');
-  assert.strictEqual(ex.parts.length, 2, 'die Zerlegung geht an das Urteil weiter');
-  const orig = rt.ragOrigRows_(ex.rows.slice().reverse(), found.rows);
-  assert.strictEqual(orig.map((r) => r.doc_id).join(), 'A-2,A-1', 'Stream-Zuordnung nur aus den ursprünglichen Kandidaten, Reihenfolge des Rerankers');
-  const off = rt.ragExpand_(Object.assign({}, c, { llm: { available: false } }), 'x', found, ['jira'], []);
-  assert.strictEqual(off.rows, found.rows);
-  const bad = rt.ragExpand_(Object.assign({}, c, { llm: { available: true, generate: () => 'kein JSON' } }), 'x', found, ['jira'], []);
-  assert.strictEqual(bad.rows.length, 2, 'Antwort der KI unbrauchbar: ursprüngliche Kandidaten');
 });
 
 test('Diagnose: Selbstprüfung ersetzt jedes fremde Wort und jede Ticketnummer, Pseudonyme bleiben', () => {

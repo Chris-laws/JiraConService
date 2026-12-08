@@ -117,7 +117,6 @@ IndexRetriever.prototype.search = function (text, opts) {
   var sources = opts.sources || RAG_SOURCES_, skip = {};
   (opts.exclude || []).forEach(function (k) { skip[k] = true; }); // z. B. 'jira:ABC-1' (Bewertung: sich selbst nicht finden)
   var qTerms = distinct_(tokens(text)).slice(0, 64);
-  var noCards = !!(RAG_FLAGS_OVERRIDE_ && RAG_FLAGS_OVERRIDE_.ohne_karten); // nur die Messung setzt das
   var main = segs[0].m, notes = [];
   // Vektor der Anfrage, nur wenn er zum Index passt
   // Die Anfrage wird mit genau dem Modell eingebettet, mit dem der aktive Index gebaut ist. Während einer Umstellung
@@ -125,7 +124,7 @@ IndexRetriever.prototype.search = function (text, opts) {
   var q = null, tq = Date.now(), qe = main.dims && main.emb ? ixQueryEmbedder_(c, main.emb) : null;
   if (qe) {
     try {
-      var raw = qe.embed([ragFlag_(c, 'schwaerzen') ? redact(String(text)) : String(text)], EMB_TASK_QUERY_)[0]; // Schalter schwaerzen
+      var raw = qe.embed([String(text)], EMB_TASK_QUERY_)[0];
       if (qe.version() === main.emb && raw && raw.length === main.dims) q = ixNormalize_(raw);
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable)) throw exc;
@@ -192,7 +191,6 @@ IndexRetriever.prototype.search = function (text, opts) {
           for (var k = 0; k < p.ids.length; k++) {
             var id = p.ids[k], i = Math.floor(id / 1024), no = id % 1024;
             if (!allowed(seg, i)) continue;
-            if (no === IX_CARD_NO_ && noCards) continue; // Vergleichsarm der Messung ohne Kartenweg
             var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = get(seg, i);
             if (no === IX_CARD_NO_) { if (d.card === null || sim > d.card) d.card = sim; }
             else if (d.vec === null || sim > d.vec || (sim === d.vec && no < d.vecNo)) { d.vec = sim; d.vecNo = no; }

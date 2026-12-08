@@ -202,7 +202,6 @@ function storeRestrict_(c, store, source, hidden, open) {
   }
 }
 
-/** Was die Quelle nicht mehr liefert (gelöscht, verschoben), fliegt raus. Nur beim Vollabgleich. */
 /** Was ein Vollabgleich entfernen würde: gespeicherte Einträge, die in keys (dem vollständigen Bestand) fehlen. */
 function storeGone_(store, source, keys) {
   var keep = {};
@@ -212,12 +211,6 @@ function storeGone_(store, source, keys) {
     Object.keys(store.shard(source, n).docs).forEach(function (k) { if (!keep[k] && gone.indexOf(k) < 0) gone.push(k); });
   }
   return gone;
-}
-
-function storePrune_(store, source, keys) {
-  var gone = storeGone_(store, source, keys);
-  store.drop(source, gone);
-  return gone.length;
 }
 
 /**

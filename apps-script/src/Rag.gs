@@ -51,7 +51,6 @@ function groupHits_(rows, th, found, reranked) {
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
     if (r.by_key) d.by_key = true;
-    if (r.grace) d.grace = true; // Schalter gnade (Reranker.gs)
     if (typeof r.card_sim === 'number') d.card_sim = d.card_sim === null ? r.card_sim : Math.max(d.card_sim, r.card_sim);
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
@@ -67,8 +66,6 @@ function groupHits_(rows, th, found, reranked) {
     // Nur über die Karte gefunden (kein Abschnitt aus den durchsuchten Gruppen): nach der Karte als verwandt zeigen,
     // nie als ähnlich oder Duplikat (die Karte ist eine Zusammenfassung, kein belegter Text).
     if (!d.level && d.sim === null && d.card_sim !== null && d.card_sim >= th.similar * 0.8) d.level = 'related';
-    if (!d.level && d.grace) d.level = 'related'; // von der ersten Stufe gemeinsam vorn: höchstens verwandt
-    delete d.grace;
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);
@@ -123,17 +120,9 @@ function writingGuide_(c, hits) {
     sections: sortBy(order.map(function (n) { return { name: n, n: count[n] }; }), function (x) { return -x.n; }).filter(function (x) { return x.n >= 2; }) };
 }
 
-// ---------- Erweiterte Kandidaten (08.12. abends, nach der Paket-4-Messung) ----------
-// Befund der Messung (Diagnose, Trichter): bei rund 35 % der Wünsche fehlt das richtige Ticket schon unter den
-// Kandidaten, meist auf allen drei Suchwegen hinter Platz 100; der Reranker verliert nur 3 bis 6 %. Deshalb zwei
-// weitere Anfragen aus demselben Wunsch, beide nur aus dem Wunsch selbst (kein Blick in den Bestand, kein Leck):
-//   - der Wunsch als Karte im Aufbau der Ticket-Karten (Fachbegriffe Deutsch und Englisch), trifft die Karten der Tickets,
-//   - jede Teilanforderung einzeln (dieselbe Zerlegung wie im Urteil, die das Urteil danach weiterverwendet).
-// Neue Tickets aus diesen Suchen kommen zu den Kandidaten; der Reranker ordnet alle gegen den ganzen Wunsch.
-// Die Stream-Zuordnung bleibt bei den Kandidaten der ursprünglichen Suche (Paket 4: mehr Kandidaten verschlechterten sie).
-var RAG_EXP_CARD_ = 30;          // so viele Tickets/Seiten der Karten-Suche werden geprüft
-var RAG_EXP_PART_ = 12;          // so viele je Teilanforderung
-
+// ---------- Wunsch als Karte (Suchweg des Nachtlaufs, OvChannels.gs) ----------
+// Der Wunsch im Aufbau der Ticket-Karten (Fachbegriffe Deutsch und Englisch), trifft die Karten der Tickets. Nur aus dem
+// Wunsch selbst (kein Blick in den Bestand, kein Leck).
 var WISH_CARD_PROMPT_ = 'Unten steht ein Wunsch an ein IT-Projekt. Schreibe dazu eine Karte, die nur das fachliche Anliegen festhält, ' +
   'im selben Aufbau wie die Karten der vorhandenen Tickets. Erfinde nichts: steht etwas nicht im Wunsch, bleibt das Feld leer ("" oder []). ' +
   'Keine Personennamen.\n' +
@@ -167,46 +156,6 @@ function wishCardParse_(raw) {
 /** Der Wunsch als Karte (Text wie cardText_). Leer, wenn Gemini nichts Brauchbares liefert. Wirft LlmUnavailable. */
 function wishCard_(c, text) {
   return wishCardParse_(llmJsonFast_(c, wishCardPrompt_(text)));
-}
-
-/**
- * Kandidaten der Suche plus die neuen Tickets/Seiten aus der Karten-Suche und der Suche je Teilanforderung.
- * Liefert {rows, parts, docs (neu hinzugekommen), ms}. Ohne KI oder bei einem Fehler der KI: die ursprünglichen Kandidaten.
- */
-function ragExpand_(c, text, found, sources, exclude) {
-  var t0 = Date.now(), out = { rows: found.rows, parts: null, docs: [], ms: 0 };
-  if (!c.llm.available) return out;
-  var soft = function (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; };
-  var queries = [], card = '';
-  try { card = wishCard_(c, text); } catch (exc) { soft(exc); }
-  if (card) queries.push({ q: card, n: RAG_EXP_CARD_ });
-  try { out.parts = rqSplitLlm_(c, text); } catch (exc2) { soft(exc2); }
-  if (out.parts && out.parts.length > 1) out.parts.forEach(function (p) { queries.push({ q: p.text, n: RAG_EXP_PART_ }); });
-  var have = {}, extra = [];
-  found.rows.forEach(function (r) { have[r.source + ':' + r.doc_id] = true; });
-  queries.forEach(function (x) {
-    var f;
-    try { f = c.retriever.search(x.q, { sources: sources, exclude: exclude || [] }); } catch (exc3) { if (exc3 instanceof LlmUnavailable) return; throw exc3; }
-    var order = [], mine = {};
-    c.access.filter(f.rows).forEach(function (r) {
-      var k = r.source + ':' + r.doc_id;
-      if (order.indexOf(k) < 0) order.push(k);
-      if (order.indexOf(k) >= x.n) return;           // nur die ersten x.n Tickets/Seiten dieser Suche
-      if (have[k] && !mine[k]) return;               // schon Kandidat
-      if (!mine[k]) { mine[k] = true; have[k] = true; out.docs.push(k); }
-      extra.push(r);
-    });
-  });
-  out.rows = found.rows.concat(extra);
-  out.ms = Date.now() - t0;
-  return out;
-}
-
-/** Nur die Abschnitte der ursprünglichen Kandidaten, in der Reihenfolge des Rerankers (für die Stream-Zuordnung). */
-function ragOrigRows_(rows, orig) {
-  var k = {};
-  orig.forEach(function (r) { k[r.source + ':' + r.doc_id] = true; });
-  return rows.filter(function (r) { return k[r.source + ':' + r.doc_id]; });
 }
 
 /**

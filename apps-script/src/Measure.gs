@@ -270,57 +270,7 @@ var QUAL_STEPS_ = ['karten', 'index', 'faelle', 'messen'];
 
 /** Startet die Prüfung; ist eine angehalten oder unfertig, macht sie dort weiter (Karten, Prüffälle und Messstand bleiben). */
 function qualitaetPruefen() { return qualRun_('weiter'); }
-/** Verwirft den Stand und beginnt ganz von vorn (Karten und Prüffälle bleiben trotzdem erhalten, nur die Messung startet neu). */
-function qualitaetNeuStarten() { return qualRun_(true); }
 function qualitaetWeiter() { return qualRun_(false); }
-/** Nur noch einmal messen (Karten, Index und Prüffälle stehen schon): beginnt direkt bei der Messung, läuft in Etappen weiter. */
-function qualitaetNurMessen() { return qualRun_('messen'); }
-
-/**
- * Im Editor (Measure.gs → qualitaetAB): misst die Versuchsschalter gepaart. Jeder Fall der Entwicklungshälfte
- * (Fallmenge 2, Eval.gs) läuft zweimal auf demselben Index: Arm A mit allen Schaltern aus, Arm B mit den Schaltern aus
- * der Skripteigenschaft AB_SCHALTER (leer: alle Schalter des Betriebs; „aa“: A/A-Lauf ohne Schalter, misst das Rauschen;
- * „ohne_karten“: Vergleichsarm ohne Kartenweg, nur hier). Läuft wie qualitaetPruefen in Etappen von selbst
- * weiter; Ergebnis mit qualitaetZeigen. Eingeschaltet wird nichts: das entscheidet die Person (RAG_SCHALTER).
- */
-function qualitaetAB() { return qualRun_('ab'); }
-
-/**
- * Im Editor (Measure.gs → qualitaetLockbox): die verschlossene Prüfmenge, nur zur Freigabe und möglichst nur einmal je
- * Schalterstand. Erzeugt vorher die fehlenden Wünsche 101 bis 200 (Gemini, wie goldErzeugen) und misst dann A gegen B
- * wie qualitaetAB. Das Ergebnis zeigt keine einzelnen Fälle, damit niemand an ihnen nachstellt.
- */
-function qualitaetLockbox() { return qualRun_('lockbox'); }
-
-/**
- * Im Editor (Measure.gs → qualitaetPaket4): die Messung nach dem Rat vom 08.12. in einem Lauf, der in Etappen von selbst
- * weiterläuft. Erst die neuen Prüfwünsche der Fallmenge 3 (Faelle.gs, einmalig, danach eingefroren), dann je Fall der
- * Entwicklungshälfte zwei Arme auf demselben Index: A = Stand 11:07 (Pool und Reranker 60), B = heutiger Stand. Mit
- * Trichter je Fall. Ergebnis: qualitaetZeigen (Measure.gs) und der teilbare Bericht diagnoseBericht (Diagnose.gs).
- */
-function qualitaetPaket4() { return qualRun_('paket4'); }
-
-/** Im Editor (Measure.gs → qualitaetPaket4Lockbox): dieselbe Messung auf der verschlossenen Hälfte. Nur einmal je Fallmenge. */
-function qualitaetPaket4Lockbox() { return qualRun_('paket4lockbox'); }
-
-/**
- * Im Editor (Measure.gs → qualitaetPaket5): erweiterte Kandidaten (Wunsch als Karte, Suche je Teilanforderung) gegen
- * den Stand ohne Erweiterung, gepaart auf der Entwicklungshälfte der Fallmenge 3. Ohne Urteil der App: das Urteil
- * ist in beiden Armen derselbe Code, seine Schutzkennzahlen hat Paket 4 schon gemessen (0 Fehler in beiden Armen).
- */
-function qualitaetPaket5() { return qualRun_('paket5'); }
-
-/** Im Editor (Measure.gs → qualitaetPaket5Lockbox): dieselbe Messung einmal auf der verschlossenen Hälfte, erst nach „angenommen“. */
-function qualitaetPaket5Lockbox() { return qualRun_('paket5lockbox'); }
-
-/** Schalter für Arm B: Skripteigenschaft AB_SCHALTER, sonst alle bekannten. */
-function qualAbFlags_() {
-  var raw = PropertiesService.getScriptProperties().getProperty('AB_SCHALTER');
-  if (String(raw || '').trim().toLowerCase() === 'aa') return {}; // A/A: beide Arme ohne Schalter, misst das Rauschen
-  var f = ragFlagsParse_(raw, RAG_FLAG_NAMES_.concat(RAG_EVAL_FLAGS_));
-  if (!Object.keys(f).length) RAG_FLAG_NAMES_.forEach(function (k) { f[k] = true; });
-  return f;
-}
 
 function qualState_(store) { var h = evalHistory_(store); return h.qual || null; }
 function qualSave_(store, state) {
@@ -356,7 +306,8 @@ function qualRun_(fresh) {
   }
   var state, note = '', moveOn = false;
   try {
-    state = fresh === true || fresh === 'messen' || fresh === 'ab' || fresh === 'lockbox' || fresh === 'paket4' || fresh === 'paket4lockbox' || fresh === 'paket5' || fresh === 'paket5lockbox' ? null : qualState_(c.store);
+    state = qualState_(c.store);
+    if (state && state.ab) state = null; // Stand einer früheren A/B-Messung: gepaart misst jetzt der Nachtlauf (Ov.gs)
     if (fresh === 'weiter') {
       // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
       if (state && state.step === 'fertig' && state.result && !state.error) state = null;
@@ -366,16 +317,7 @@ function qualRun_(fresh) {
         state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' fortgesetzt bei „' + state.step + '“']).slice(-30);
       }
     } else if (fresh === false && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
-    state = state || { started: new Date().toISOString(), step: fresh === 'messen' || fresh === 'ab' ? 'messen' : fresh === 'lockbox' ? 'faelle' : 'karten', runs: 0, log: [] };
-    if (fresh === 'ab' || fresh === 'lockbox') { state.ab = qualAbFlags_(); state.split = fresh === 'ab' ? 'dev' : 'lockbox'; if (fresh === 'lockbox') state.wishTarget = GOLD_MAX_; }
-    if (fresh === 'paket4' || fresh === 'paket4lockbox' || fresh === 'paket5' || fresh === 'paket5lockbox') {
-      state.step = 'faelle3'; state.paket4 = true; state.set = 3; state.ab = {}; state.armAFlags = { stand_alt: true };
-      state.split = fresh === 'paket4' || fresh === 'paket5' ? 'dev' : 'lockbox';
-      if (fresh === 'paket5' || fresh === 'paket5lockbox') { state.paket5 = true; state.ab = { erweitert: true }; }
-      if (state.split === 'lockbox' && (evalHistory_(c.store).lockbox || []).some(function (x) { return x.paket4; })) {
-        throw new ConfigError('Die verschlossene Hälfte der Fallmenge 3 wurde schon einmal geprüft. Ein zweiter Blick würde sie zur Entwicklungshälfte machen.');
-      }
-    }
+    state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
     state.runs += 1;
     if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
       state.stoppedAt = state.step;
@@ -396,35 +338,12 @@ function qualRun_(fresh) {
         note = indexSummary_(r);
         // „wartet“ (es wird noch eingebettet) oder „leer“: nicht gegen einen alten oder fehlenden Index messen
         moveOn = r.state === 'neu' || r.state === 'delta' || r.state === 'aktuell';
-      } else if (state.step === 'faelle3') {
-        var g3 = pruefwuenscheErzeugen();
-        note = 'Prüfwünsche Fallmenge 3: ' + g3.total + ' von ' + GOLD3_MAX_ + (g3.unavailable ? ' (Gemini nicht erreichbar, nächste Etappe versucht es wieder)' : '');
-        moveOn = g3.done || (!g3.made && !g3.unavailable);
       } else if (state.step === 'faelle') {
         var g = goldErzeugen();
         var wishes = goldRead_(c.store).cases.length;
-        note = 'Prüffälle: ' + wishes + ' Wünsche' + (wishes < (state.wishTarget || QUAL_WISHES_) && !g.made && !g.unavailable ? ' (mehr geeignete Tickets gibt es nicht, Ziel ' + (state.wishTarget || QUAL_WISHES_) + ')' : '');
+        note = 'Prüffälle: ' + wishes + ' Wünsche' + (wishes < QUAL_WISHES_ && !g.made && !g.unavailable ? ' (mehr geeignete Tickets gibt es nicht, Ziel ' + QUAL_WISHES_ + ')' : '');
         if (g.unavailable) note += ' (Gemini nicht erreichbar, nächste Etappe versucht es wieder)';
-        moveOn = wishes >= (state.wishTarget || QUAL_WISHES_) || (!g.made && !g.unavailable);
-      } else if (state.step === 'messen' && state.ab) {
-        var ab = qualAbStage_(c, state);
-        note = ab.note;
-        if (ab.stopped) { state.error = ab.stopped; state.stoppedAt = 'messen'; state.step = 'fertig'; }
-        else if (ab.done) {
-          var hist2 = evalHistory_(c.store);
-          hist2.runs.push(qualLean_(state.armA.run, ['per_case'])); hist2.runs.push(qualLean_(state.armB.run, ['per_case']));
-          state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run,
-            cmp: state.paket4 ? qualPaired3_(state.armA.run, state.armB.run) : qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
-          if (state.paket4) { state.result.paket4 = true; state.result.paket5 = !!state.paket5; state.result.flags = state.paket5 ? 'A ohne, B mit erweiterten Kandidaten' : 'A Stand 11:07, B heute'; }
-          if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags, paket4: !!state.paket4, fp: state.fp }]).slice(-20);
-          if (state.paket4 && state.split === 'lockbox') { // Einzelfälle der verschlossenen Hälfte nicht aufheben
-            delete state.result.a.per_case; delete state.result.b.per_case;
-          }
-          state.armA = { from: 0, carry: null, run: null }; state.armB = { from: 0, carry: null, run: null };
-          hist2.qual = state;
-          c.store.write_(EVAL_FILE_, hist2);
-          moveOn = true;
-        }
+        moveOn = wishes >= QUAL_WISHES_ || (!g.made && !g.unavailable);
       } else if (state.step === 'messen') {
         var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, from: state.from || 0, carry: state.carry || null, fp: state.fp || null, save: false,
           label: 'Qualitätsprüfung', deadline: QUAL_DEADLINE_ });
@@ -471,7 +390,7 @@ function qualRun_(fresh) {
     // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
     if ((state.stall || 0) < QUAL_STALL_MAX_) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1;
     state.lastNote = note;
-    if (moveOn) state.step = state.step === 'faelle3' ? 'messen' : QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
+    if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
     state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
     state.at = new Date().toISOString();
     qualSave_(c.store, state); // noch unter der Sperre
@@ -484,28 +403,27 @@ function qualRun_(fresh) {
 }
 
 /**
- * Eine Etappe der gepaarten Messung: Arm B holt Arm A ein, Arm A rückt mit der halben Restzeit vor, Arm B holt wieder auf.
- * So stehen beide Arme fast immer beim selben Fall, auf demselben Index und mit denselben Fällen (Fingerabdruck).
+ * Eine Etappe der gepaarten Messung des Nachtlaufs (Ov.gs): A = heutiger Weg, B = Einstellung state.ov, auf Fallmenge 3
+ * mit Trichter. Arm B holt Arm A ein, Arm A rückt mit der halben Restzeit vor, Arm B holt wieder auf. So stehen beide
+ * Arme fast immer beim selben Fall, auf demselben Index und mit denselben Fällen (Fingerabdruck).
  */
 function qualAbStage_(c, state) {
   var A = state.armA || (state.armA = { from: 0, carry: null, run: null }), B = state.armB || (state.armB = { from: 0, carry: null, run: null });
   var stopped = '', planned = null;
-  var step = function (arm, other, flags, to, deadline) {
-    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
-      set: state.set || 2, funnel: !!state.paket4, to: to, save: false, deadline: deadline, verdict: state.paket5 ? false : undefined,
-      ov: flags === state.ab && state.ov ? state.ov : undefined,
-      label: state.ov ? 'Nachtlauf ' + (flags === state.ab ? 'B neu' : 'A heute') : state.paket5 ? 'Paket 5 ' + (flags === state.ab ? 'B erweitert' : 'A ohne') : state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
+  var step = function (arm, other, isB, to, deadline) {
+    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
+      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
     arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
-  if (B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
-  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, state.armAFlags || {}, null, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2);
-  if (!stopped && B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
+  if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
+  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2);
+  if (!stopped && B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
-  return { note: (state.ov ? 'Nachtlauf-Messung (' + state.split + ', B: ' + ovCfgName_(state.ov) : 'A/B-Messung (' + state.split + ', B: ' + ragFlagsText_(state.ab)) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
+  return { note: 'Nachtlauf-Messung (' + state.split + ', B: ' + ovCfgName_(state.ov) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
 }
 
 /** Lauf ohne Zwischenstand (carry, next) und ohne die genannten Felder: hält die Datei der Messung klein. */
@@ -524,42 +442,6 @@ function qualSignP_(better, worse) {
   return Math.min(1, 2 * p / Math.pow(2, n));
 }
 
-// „Weniger offen“ ist nicht von sich aus besser (Ursachenanalyse kennzahlen-8): bei den Streams zählen „zugeordnet und
-// richtig“ (höher besser) und „zugeordnet und falsch“ (niedriger besser, Schutzkennzahl). Offen bleibt nur Anzeige.
-var QUAL_PAIRED_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_cand', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link',
-  'wish_stream_top', 'wish_stream1', 'wish_stream_wrong', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'dup_cand', 'stream_top', 'stream1', 'stream_wrong', 'stream3'];
-var QUAL_LOWER_BETTER_ = { wish_false_dup_app: true, wish_mut_all: true, wish_stream_wrong: true, stream_wrong: true };
-var QUAL_GUARD_KEYS_ = ['wish1', 'wish10', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link', 'dup_recall10', 'wish_stream_top', 'wish_stream_wrong', 'stream_wrong'];
-var QUAL_NEVER_MORE_ = ['wish_false_dup_app', 'wish_mut_all']; // falsches „gibt es schon“: nie in einem Fall mehr als in A
-
-/**
- * Gepaarter Vergleich zweier Arme je Fall. Annahmeregel (vorher festgelegt, 08.12.): B gilt nur als besser, wenn
- * mindestens eine Kennzahl im Vorzeichentest mit p < 0,05 besser ist und keine Schutzkennzahl (Wunsch@1, Wunsch@10,
- * falsches „gibt es schon“ mit und ohne erfundene Teilanforderung, vorhandenes Ticket erkannt, Duplikat-Paar erkannt,
- * Duplikat-Recall@10, Stream erster Vorschlag, Stream zugeordnet und falsch) mit p < 0,2 schlechter wird und falsches
- * „gibt es schon“ in keinem Fall häufiger vorkommt. Präzisiert 08.12. nachmittags (Ursachenanalyse), vor jedem A/B-Lauf.
- */
-function qualPaired_(pa, pb) {
-  var rows = [], better = false, guardBad = false;
-  QUAL_PAIRED_KEYS_.forEach(function (k) {
-    var b = 0, w = 0, n = 0, sa = 0, sb = 0;
-    Object.keys(pa || {}).forEach(function (id) {
-      var x = pa[id], y = (pb || {})[id];
-      if (!y || typeof x[k] !== 'number' || typeof y[k] !== 'number') return;
-      n += 1; sa += x[k]; sb += y[k];
-      var d = QUAL_LOWER_BETTER_[k] ? x[k] - y[k] : y[k] - x[k];
-      if (d > 1e-9) b += 1; else if (d < -1e-9) w += 1;
-    });
-    if (!n) return;
-    var p = qualSignP_(b, w);
-    rows.push({ key: k, n: n, a: sa / n, b: sb / n, better: b, worse: w, p: p });
-    if (b > w && p < 0.05) better = true;
-    if (QUAL_GUARD_KEYS_.indexOf(k) >= 0 && w > b && p < 0.2) guardBad = true;
-    if (QUAL_NEVER_MORE_.indexOf(k) >= 0 && w > 0) guardBad = true;
-  });
-  return { rows: rows, accept: better && !guardBad, guardBad: guardBad };
-}
-
 /** Fehlfall-Diagnose: Platz des erwarteten Tickets vor dem Reranker (Suche) und danach, je verfehltem Fall. */
 function qualDiag_(perCase, max) {
   var out = [];
@@ -571,39 +453,6 @@ function qualDiag_(perCase, max) {
     out.push((r._k === 'w' ? 'Wunsch ' : 'Duplikat ') + id + ': vor dem Reranker Platz ' + (r._r[0] || '–') + ', danach ' + (r._r[1] || '–') + ', Anfrage ' + r._n + ' Zeichen: ' + why);
   });
   return out.slice(0, max || 40);
-}
-
-function qualAbText_(res) {
-  var f = function (x) { return (Math.round(x * 1000) / 1000).toFixed(3).replace('.', ','); };
-  var lines = ['A/B-Messung, ' + (res.split === 'lockbox' ? 'verschlossene Prüfmenge' : 'Entwicklungshälfte') + ', A: alle Schalter aus, B: ' + res.flags,
-    'Fälle: ' + res.a.cases + ' (' + (res.a.wish_cases || 0) + ' Wünsche, ' + (res.a.dup_link_cases || 0) + ' Duplikat-Paare, ' + (res.a.stream_cases || 0) + ' mit Stream), Fingerabdruck ' + res.a.case_fp,
-    'Laufzeit Suche p50/p95: A ' + res.a.metrics.ms_p50 + '/' + res.a.metrics.ms_p95 + ' ms, B ' + res.b.metrics.ms_p50 + '/' + res.b.metrics.ms_p95 + ' ms' +
-      (res.a.metrics.ms_full_p50 ? '; mit Urteil A ' + res.a.metrics.ms_full_p50 + '/' + res.a.metrics.ms_full_p95 + ' ms, B ' + res.b.metrics.ms_full_p50 + '/' + res.b.metrics.ms_full_p95 + ' ms' : ''),
-    'Je Kennzahl (A → B, besser/schlechter je Fall, p im Vorzeichentest):'];
-  var sa = res.a.stamp || {}, sb = res.b.stamp || {};
-  if (sa.index && sb.index && sa.index !== sb.index) lines.splice(2, 0, 'Achtung: A und B endeten auf verschiedenen Fassungen des Index (gepaart nur gültig, weil beide Arme je Etappe dieselben Fälle rechnen).');
-  if (res.a.probe) lines.splice(2, 0, 'Gegenprobe des Urteils: ' + res.a.probe.wish + ' Wünsche, ' + res.a.probe.dup + ' Duplikat-Paare (feste Teilmenge).');
-  res.cmp.rows.forEach(function (r) {
-    lines.push('- ' + (EVAL_NAMES_[r.key] || r.key) + ': ' + f(r.a) + ' → ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')');
-  });
-  lines.push('Annahmeregel: ' + (res.cmp.accept ? 'erfüllt. B ist gepaart besser, ohne Verlust bei den Schutzkennzahlen.' : res.cmp.guardBad ? 'NICHT erfüllt: eine Schutzkennzahl wird schlechter. Schalter aus lassen.' : 'nicht erfüllt: kein gesicherter Gewinn. Schalter aus lassen.'));
-  var stageLine = function (name, run) {
-    var sm = run.stage_ms || {}, keys = Object.keys(sm);
-    return keys.length ? 'Zeit je Stufe ' + name + ' p50/p95 ms: ' + keys.map(function (k) { return k + ' ' + sm[k][0] + '/' + sm[k][1]; }).join(', ') : '';
-  };
-  [stageLine('A', res.a), stageLine('B', res.b)].forEach(function (l) { if (l) lines.push(l); });
-  ['a', 'b'].forEach(function (arm) {
-    var r = res[arm], vx = r.vertex || {}, vm = r.verdict_methods || {}, off = (vm.offline || 0) + (vm['gemini+offline'] || 0);
-    var kinds = Object.keys(r.rerank_kinds || {}).map(function (k) { return k + ' ' + r.rerank_kinds[k]; }).join(', ');
-    lines.push('Wege ' + arm.toUpperCase() + ': Reranker ' + (kinds || '–') + '; Urteil ohne KI ' + off + ' von ' + Object.keys(vm).reduce(function (a, k) { return a + vm[k]; }, 0) +
-      '; kurze Wiederholungen nach Überlast ' + (vx.retries || 0) + ' (' + (vx.retry_ok || 0) + ' erfolgreich).');
-  });
-  if (res.split !== 'lockbox') {
-    var da = qualDiag_(res.a.per_case, 20), db = qualDiag_(res.b.per_case, 20);
-    if (da.length) lines.push('Verfehlt in A (Diagnose):').concat ? Array.prototype.push.apply(lines, da) : null;
-    if (db.length) { lines.push('Verfehlt in B (Diagnose):'); Array.prototype.push.apply(lines, db); }
-  }
-  return lines.join('\n');
 }
 
 /** Wilson-Bereich (95 %) für einen Anteil p aus n Fällen: [unten, oben]. */
@@ -623,8 +472,7 @@ function qualPrev_(hist, run) {
 }
 
 function qualText_(run, hist) {
-  if (run && run.paket4) return qualP4Text_(run);
-  if (run && run.ab) return qualAbText_(run);
+  if (run && run.ab) return 'Ergebnis einer früheren A/B-Messung. Gepaart misst jetzt der Nachtlauf: overnightReport (Ov.gs).';
   var prev = qualPrev_(hist, run);
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: prev ? [prev] : [] })];
   if (prev) lines.push('Baseline: Lauf vom ' + prev.at + ' auf denselben ' + (prev.cases || '') + ' Fällen (Werte in Klammern).');
@@ -712,24 +560,4 @@ function qualPaired3_(ra, rb) {
     main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
   var rows = [main, w1, sw, nf, mu, dr, nv].concat(low ? [low] : []);
   return { rows: rows, main: main, guards: guards, low: low, human: hum, cut: cut, skipped: skipped, accept: verdict === 'angenommen', guardBad: guardBad, verdict: verdict };
-}
-
-function qualP4Text_(res) {
-  var f = function (x) { return typeof x === 'number' ? (Math.round(x * 1000) / 1000).toFixed(3).replace('.', ',') : '–'; };
-  var cmp = res.cmp, m = cmp.main, row = function (r, name) {
-    return name + ': A ' + f(r.a) + ' → B ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')';
-  };
-  var L = [(res.paket5 ? 'Paket-5-Messung, ' : 'Paket-4-Messung, ') + (res.split === 'lockbox' ? 'verschlossene Hälfte' : 'Entwicklungshälfte') + ' der Fallmenge 3. ' +
-    (res.paket5 ? 'A = ohne, B = mit erweiterten Kandidaten (Wunsch als Karte, Suche je Teilanforderung).' : 'A = Stand 11:07 (Pool und Reranker 60), B = heute.'),
-    'Fälle: ' + res.a.cases + ', Fingerabdruck ' + res.a.case_fp + (cmp.skipped ? ', ' + cmp.skipped + ' Fälle ohne Wertung (Arme mit verschiedenem Reranker)' : ''),
-    'Hauptkennzahl ' + row(m, 'Wunsch@10'), 'Schutzkennzahlen:'];
-  cmp.guards.forEach(function (g) {
-    if (g.name === 'ms_p95') L.push('- Laufzeit p95: A ' + g.a + ' ms, B ' + g.b + ' ms' + (g.bad ? '  ← schlechter' : ''));
-    else if (g.row.n) L.push('- ' + row(g.row, EVAL_NAMES_[g.name] || g.name) + (g.bad ? '  ← schlechter' : ''));
-  });
-  if (cmp.low) L.push('Gegenprobe unterstes Drittel Überlappung (bis ' + f(cmp.cut) + '): ' + row(cmp.low, 'Wunsch@10'));
-  if (cmp.human.n) L.push('Gegenprobe Wünsche von Menschen: ' + row(cmp.human, 'Wunsch@10'));
-  L.push('Ergebnis nach der vorab festgelegten Regel: ' + cmp.verdict + '.');
-  L.push('Wo das richtige Ticket verloren geht: diagnoseBericht (Diagnose.gs), teilbar ohne Firmendaten.');
-  return L.join('\n');
 }

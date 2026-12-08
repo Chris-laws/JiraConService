@@ -34,7 +34,6 @@ var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
 var OV_MAX_CALLS_ = { rank: 30000, llm: 8000 };
-var OV_PHASES_ = ['PRECHECK', 'BASELINE', 'RETRIEVAL_CACHE', 'SCREENING', 'OPTIMIZATION', 'BUILD', 'BUILD_RANKS', 'FINALISTS', 'VALIDATION', 'LOCKBOX', 'ACTIVATE', 'REPORT', 'DONE'];
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -578,7 +577,7 @@ function ovAbPhase_(c, st, deadline, split) {
     hist.lockbox = (hist.lockbox || []).concat({ at: new Date().toISOString(), ov: true, cfg: st.winner.name, run: st.id }).slice(-20);
     c.store.write_(EVAL_FILE_, hist);
   }
-  var v = st[key] || (st[key] = { ab: {}, armAFlags: { stand_alt: true }, split: split, set: 3, paket4: true, probe: false, ov: st.winner.cfg, fp: null });
+  var v = st[key] || (st[key] = { split: split, probe: false, ov: st.winner.cfg, fp: null }); // A heute, B Gewinner (qualAbStage_)
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;

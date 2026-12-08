@@ -63,7 +63,7 @@ function diagSalt_() {
 // Feste Textbausteine des Berichts. Nur Wörter aus diesen Bausteinen dürfen im Bericht stehen (Selbstprüfung).
 var DIAG_T_ = {
   head: 'Diagnose der Messung (teilbar: keine Titel, Texte, Ticketnummern oder Stream-Namen)',
-  arm: 'Arm', armA: 'A Stand vorher', armB: 'B Stand neu', none: 'Noch keine Messung mit Trichter. Erst qualitaetPaket4 in Measure.gs ausführen.',
+  arm: 'Arm', armA: 'A Stand vorher', armB: 'B Stand neu', none: 'Noch keine Messung mit Trichter. Den Trichter des Nachtlaufs zeigt overnightReport in Ov.gs.',
   kinds: { w: 'Wünsche', d: 'Duplikat-Paare' },
   stages: 'Trichter (wo das richtige Ticket verloren geht): W kein Suchweg sah es, K nicht unter den Kandidaten, R vom Reranker hinter Platz 10, S von der Anzeige-Schwelle ausgeblendet, ok gefunden',
   routes: 'Ziel unter den ersten 100 je Suchweg: Stichwörter, Abschnitte, Karten, nur ein einziger Weg',
@@ -158,7 +158,7 @@ function diagReport_(pa, pb, salt) {
   return chk.text + '\n' + (chk.replaced ? DIAG_T_.check + ': ' + chk.replaced : DIAG_T_.ok);
 }
 
-/** Letztes Ergebnis mit Trichter: Paket-4-Messung (zwei Arme) oder Qualitätsprüfung (ein Arm). */
+/** Letztes Ergebnis mit Trichter: frühere A/B-Messung (zwei Arme) oder Qualitätsprüfung (ein Arm). */
 function diagResult_(store) {
   var st = qualState_(store), r = st && st.result;
   if (!r) return null;

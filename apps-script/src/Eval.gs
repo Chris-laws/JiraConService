@@ -55,7 +55,7 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   new_false_all: 'Neu-Fall (echtes Ticket, Verlinkte ausgeblendet): fälschlich „Alle Teilanforderungen gibt es schon“',
   new_vec_dup: 'Neu-Fall: erster Treffer in der Vektor-Stufe „Duplikat“ (Angabe)', new_app_neu: 'Neu-Fall: Urteil „neu“ (Angabe)' };
 
-// Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 2, beide Arme dieselben Fälle.
+// Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 3, beide Arme dieselben Fälle.
 var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
 var EVAL_PROBE_DUP_ = 20;   // Duplikat-Paare: Urteil gegen den Bestand mit dem verlinkten Partner
 // Erfundene, klar neue Teilanforderungen (fest, nicht aus dem Bestand); je Fall eine, über den Fingerabdruck gewählt.
@@ -458,78 +458,19 @@ function evalCaseSet_(c, built, max) {
   return { cases: cases, fp: fp };
 }
 
-var EVAL_V2_WISHES_ = 100;  // Wünsche 1 bis 100 (seit dem 02.12. gesehen) bilden die Entwicklungshälfte, ab 101 die verschlossene Prüfmenge
-var EVAL_V2_PAIRS_ = 30;    // Duplikat-Paare je Hälfte (je Paar eine Richtung)
-var EVAL_V2_STREAMS_ = 40;  // Stream-Fälle je Hälfte
-
 /** Hälfte eines Tickets: gestreut über einen Fingerabdruck, fest für alle Läufe. */
 function evalHalf_(id) { return textHash_('teil:' + id).charCodeAt(0) % 2 ? 'lockbox' : 'dev'; }
 
 /**
- * Fallmenge 2 (Messung mit Schaltern, qualitaetAB und qualitaetLockbox in Measure.gs). Anders als evalCaseSet_:
- *   - Duplikat- und Stream-Fälle quer durch den Bestand (Fingerabdruck), nicht die ältesten Ticketnummern zuerst;
- *   - jedes Duplikat-Paar nur einmal (eine Richtung) und alle Fälle eines Paares in derselben Hälfte;
- *   - Ticketnummern in der Anfrage werden zu [Ticket] (sonst holt die Nummer des Partners ihn auf Platz 1);
- *   - zwei Hälften: „dev“ (darauf wird verglichen und entschieden) und „lockbox“ (nur zur Freigabe, einmal).
- * Die alte Fallmenge (evalCaseSet_) bleibt unverändert, damit die Werte vom 08.12. vergleichbar bleiben.
- */
-function evalCaseSetV2_(c, built, split) {
-  var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {}, no = {};
-  built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = d; });
-  goldRead_(c.store).cases.forEach(function (g, n) { if (g && g.id) no[g.id] = n; });
-  var wishes = goldCases_(c.store, meta, built).filter(function (w) { return (no[w.id] < EVAL_V2_WISHES_) === (split !== 'lockbox'); });
-  var mix = {};
-  Object.keys(have).forEach(function (k) { mix[k] = textHash_('fall:' + k); });
-  var order = Object.keys(have).sort(function (a, b) { return mix[a] < mix[b] ? -1 : mix[a] > mix[b] ? 1 : (a < b ? -1 : 1); });
-  var pairs = [], streams = [], seen = {}, used = {};
-  order.forEach(function (k) {
-    var m = jira[k] || {}, open = (m.dl || []).filter(function (x) { return have[x] && !seen[[k, x].sort().join('|')]; });
-    if (!open.length) return;
-    open.forEach(function (x) { seen[[k, x].sort().join('|')] = true; used[x] = true; });
-    used[k] = true;
-    if (evalHalf_([k].concat(open).sort()[0]) !== split) return;
-    var gold = {};
-    open.forEach(function (x) { gold['jira:' + x] = 2; });
-    (m.rl || []).forEach(function (x) { if (have[x] && !gold['jira:' + x]) gold['jira:' + x] = 1; });
-    pairs.push({ id: k, gold: gold, stream: m.sr || null });
-  });
-  order.forEach(function (k) {
-    var m = jira[k] || {};
-    if (!used[k] && m.sr && evalHalf_(k) === split) streams.push({ id: k, gold: null, stream: m.sr });
-  });
-  var rest = pairs.slice(0, EVAL_V2_PAIRS_).concat(streams.slice(0, EVAL_V2_STREAMS_)).map(function (x) {
-    var d = have[x.id];
-    x.text = (d.title + '\n' + d.body).replace(RAG_KEY_, '[Ticket]').slice(0, EVAL_QUERY_CHARS_);
-    return x;
-  });
-  var cases = [];
-  for (var n = 0; n < Math.max(wishes.length, rest.length); n++) {
-    if (n < wishes.length) cases.push(wishes[n]);
-    if (n < rest.length) cases.push(rest[n]);
-  }
-  var fp = 'v2' + split.charAt(0) + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
-  return { cases: cases, fp: fp };
-}
-
-/**
- * Ein Bewertungslauf. opts.flags: Versuchsschalter für diesen Lauf (Arm einer A/B-Messung; {} = alle aus);
- * opts.split: Fallmenge 2 mit Hälfte „dev“ oder „lockbox“; opts.to: nur bis zu diesem Fall (Arm holt den anderen ein).
+ * Ein Bewertungslauf. opts.split: Fallmenge 3 (Faelle.gs) mit Hälfte „dev“ oder „lockbox“; opts.to: nur bis zu
+ * diesem Fall (Arm holt den anderen ein).
  */
 function evalRun_(c, opts) {
-  var before = RAG_FLAGS_OVERRIDE_;
-  var pool = RAG_POOL_, rk = RAG_RERANK_;
-  if (opts && opts.flags) RAG_FLAGS_OVERRIDE_ = opts.flags;
-  // Vergleichsarm „Stand 11:07“ (nur die Messung): Pool und Reranker wie vor dem 08.12. mittags
-  if (opts && opts.flags && opts.flags.stand_alt) { RAG_POOL_ = 60; RAG_RERANK_ = 60; }
-  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; RAG_POOL_ = pool; RAG_RERANK_ = rk; }
-}
-
-function evalRunInner_(c, opts) {
   opts = opts || {};
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split ? (opts.set === 3 ? evalCaseSetV3_(c, built, opts.split) : evalCaseSetV2_(c, built, opts.split)) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   var streamsWish = {}, rerankKinds = {}, fullTimes = [], streamsTicket = {}, stageTimes = {}, verdictMethods = {}, partialCases = [], stamps = [];
@@ -587,9 +528,6 @@ function evalRunInner_(c, opts) {
       if (t.ivf && t.ivf.budget) budgetHits += 1;
       stage('build', t.build); stage('embed', t.embed); stage('lexical', t.lexical); stage('dense', t.dense);
       var tRr = Date.now();
-      // Erweiterte Kandidaten wie in der App (ragExpand_), außer im Vergleichsarm „Stand vorher“ und bei reinen Stream-Fällen
-      // (deren Kennzahl nutzt nur die ursprünglichen Kandidaten, das Ergebnis wäre gleich).
-      var exRows = found.rows;
       if (opts.ov && mode === 'neu' && opts.rerank !== false && cs.kind !== 's') {
         // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle bleiben
         // beim heutigen Weg: ihre Kennzahl nutzt nur die heutigen Kandidaten (rr.orig), und die liefert ovRetrieve_ unverändert.
@@ -597,14 +535,8 @@ function evalRunInner_(c, opts) {
         found = ovr.found; rr = ovr.rr;
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
-        // Paket 5 (Messung): erweiterte Kandidaten nur mit dem Messschalter „erweitert“, nie im Betrieb
-        if (mode === 'neu' && opts.rerank !== false && ragFlag_(c, 'erweitert') && cs.kind !== 's') {
-          var ex = ragExpand_(c, cs.text, found, RAG_SOURCES_, so.exclude);
-          stage('expand', ex.ms);
-          if (ex.docs.length) { exRows = ex.rows; found.candidates = (found.candidates || []).concat(ex.docs); }
-        }
-        rr = opts.rerank === false ? { rows: exRows, used: 'none', note: '' } : rerank_(c, cs.text, exRows);
-        rr.orig = ragOrigRows_(rr.rows, found.rows);
+        rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
+        rr.orig = rr.rows.slice();
       }
       stage('rerank', Date.now() - tRr);
     } catch (exc) {
@@ -700,7 +632,7 @@ function evalRunInner_(c, opts) {
           add({ dup_recall5: m2.recall5, dup_recall10: m2.recall10, dup_mrr10: m2.mrr10 });
           if (m2.recall10 < 1 && misses.length < EVAL_MISSES_) misses.push(cs.id);
           // Gegenstück zum falschen „gibt es schon“ (Ursachenanalyse kennzahlen-6): erkennt das Urteil das verlinkte Duplikat?
-          // Nur auf Fallmenge 2 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
+          // Nur auf Fallmenge 3 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
           if (probe[cs.id] === 'd') {
             try {
               var dp = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
@@ -756,7 +688,6 @@ function evalRunInner_(c, opts) {
   // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
   run.next = i < cases.length && !stopped ? i : null;
   run.per_case = perCase;
-  run.flags = ragFlagsText_(RAG_FLAGS_OVERRIDE_ || c.settings.flags || {});
   // Fallzahl je Kennzahl (für die Unsicherheitsbereiche), Zeit je Stufe, wie das Urteil entstand, Gegenprobe
   run.n = {};
   EVAL_KEYS_.forEach(function (k) { if (counts[k]) run.n[k] = counts[k]; });

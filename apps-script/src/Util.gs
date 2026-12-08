@@ -118,11 +118,6 @@ function tokenSet(text) {
   return set;
 }
 
-function intersects(a, b) {
-  for (var k in a) if (b[k]) return true;
-  return false;
-}
-
 function countIntersection(a, b) {
   var n = 0;
   for (var k in a) if (b[k]) n++;

@@ -34,7 +34,6 @@ function ovCfgWords_(cfg) {
 
 function ovP_(x) { return typeof x === 'number' ? (Math.round(x * 1000) / 10).toFixed(1).replace('.', ',') + ' Prozent' : 'kein Wert'; }
 function ovMed_(list) { return list && list.length ? evalQuantile_(list, 0.5) : 0; }
-function ovMins_(ms) { return Math.round(ms / 60000); }
 
 function ovStatusText_(st) {
   if (!st) return 'Kein Nachtlauf vorhanden. Starten mit Ov.gs → overnightStart.';
