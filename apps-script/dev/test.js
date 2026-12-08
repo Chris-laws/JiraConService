@@ -1351,8 +1351,8 @@ test('Diagnose der Bewertung: Wünsche und Duplikate, Rang je Suchweg, Vergleich
   assert.strictEqual(w.log.length, 0, 'kein Abruf von Jira, Confluence oder Sprachmodell');
   assert.strictEqual(JSON.stringify(w.drive['eval-ordner-0001'].map((f) => [f.name, f.writes])), files, 'nichts geschrieben');
   // Reine Rechnung: Rang nach Gewichten
-  const trace = { lex: { a: { rank: 1 }, b: { rank: 2 }, g: { rank: 70 } }, vec: { g: { rank: 1 }, a: { rank: 3 }, c: { rank: 2 } } };
-  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 0), 0, 'Rang 70 liegt außerhalb der Kandidaten dieses Suchwegs');
+  const trace = { lex: { a: { rank: 1 }, b: { rank: 2 }, g: { rank: 110 } }, vec: { g: { rank: 1 }, a: { rank: 3 }, c: { rank: 2 } } };
+  assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 0), 0, 'Rang 110 liegt außerhalb der Kandidaten dieses Suchwegs');
   assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 0, 1), 1);
   assert.strictEqual(w.rt.diagFusedRank_(trace, ['g'], 1, 1), 2, 'a steht auf beiden Wegen vorn');
   assert.strictEqual(w.rt.diagFusedRank_(trace, ['x'], 1, 1), 0);

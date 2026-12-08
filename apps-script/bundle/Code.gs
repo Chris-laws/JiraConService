@@ -3028,8 +3028,8 @@ function indexZurueck() {
  * card_sim, title, url, status, stream, epic, space, updated}], vector, lexical, terms, embedder, timing, trace}.
  */
 
-var RAG_POOL_ = 60;              // so weit zählt der Rang je Weg
-var RAG_RERANK_ = 60;            // so viele Tickets/Seiten gehen an den Reranker
+var RAG_POOL_ = 100;             // so weit zählt der Rang je Weg (08.12.: 60 → 100, mehr richtige Kandidaten)
+var RAG_RERANK_ = 100;           // so viele Tickets/Seiten gehen an den Reranker (08.12.: 60 → 100, höchstens 200 Abschnitte je Aufruf)
 var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
 var RAG_LEX_WEIGHT_ = 1;         // Gewichte beim Auffüllen
 var RAG_VEC_WEIGHT_ = 2;
@@ -7859,7 +7859,7 @@ function qualRun_(fresh) {
   qualNext_(state.step !== 'fertig');
   var text = 'Qualitätsprüfung, Etappe ' + state.runs + ': ' + note + '. ' + (state.step === 'fertig' ? (state.error ? 'Angehalten (' + state.error + '). Weiter mit qualitaetPruefen (Measure.gs).' : 'Fertig, Ergebnis mit qualitaetZeigen (Measure.gs).') : 'Weiter mit „' + state.step + '“ in einer Minute, von selbst.');
   Logger.log(text);
-  if (state.step === 'fertig' && state.result && !state.error) Logger.log(qualText_(state.result));
+  if (state.step === 'fertig' && state.result && !state.error) Logger.log(qualText_(state.result, evalHistory_(c.store)));
   return state;
 }
 
@@ -7991,9 +7991,20 @@ function qualWilson_(p, n) {
   return [Math.max(0, mid - w), Math.min(1, mid + w)];
 }
 
-function qualText_(run) {
+/** Voriger Lauf der Qualitätsprüfung auf denselben Fällen (die Baseline, gegen die dieser Lauf antritt), oder null. */
+function qualPrev_(hist, run) {
+  var prev = null;
+  ((hist && hist.runs) || []).forEach(function (r) {
+    if (r !== run && r.label === 'Qualitätsprüfung' && !r.split && r.case_fp === run.case_fp && String(r.at) < String(run.at)) prev = r;
+  });
+  return prev;
+}
+
+function qualText_(run, hist) {
   if (run && run.ab) return qualAbText_(run);
-  var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
+  var prev = qualPrev_(hist, run);
+  var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: prev ? [prev] : [] })];
+  if (prev) lines.push('Baseline: Lauf vom ' + prev.at + ' auf denselben ' + (prev.cases || '') + ' Fällen (Werte in Klammern).');
   lines.push('Unsicherheit (95 %-Bereich):');
   // Fallzahl je Kennzahl aus dem Lauf (run.n); ältere Läufe ohne run.n wie bisher genähert
   var nn = run.n || {}, stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
@@ -8022,7 +8033,7 @@ function qualitaetZeigen() {
     (state.step !== 'fertig' && (!planned || age > 15) ? '. ACHTUNG: die Kette scheint zu stehen, bitte qualitaetPruefen (Measure.gs) ausführen' : ''),
     'Protokoll (Uhrzeit UTC):'].concat(state.log || []);
   if (state.error && state.stoppedAt) lines.push('', 'Weitermachen: qualitaetPruefen (Measure.gs) ausführen, es geht bei „' + state.stoppedAt + '“ weiter.');
-  if (state.result) lines.push('', qualText_(state.result));
+  if (state.result) lines.push('', qualText_(state.result, evalHistory_(c.store)));
   Logger.log(lines.join('\n'));
   return state;
 }

@@ -17,8 +17,8 @@
  * card_sim, title, url, status, stream, epic, space, updated}], vector, lexical, terms, embedder, timing, trace}.
  */
 
-var RAG_POOL_ = 60;              // so weit zählt der Rang je Weg
-var RAG_RERANK_ = 60;            // so viele Tickets/Seiten gehen an den Reranker
+var RAG_POOL_ = 100;             // so weit zählt der Rang je Weg (08.12.: 60 → 100, mehr richtige Kandidaten)
+var RAG_RERANK_ = 100;           // so viele Tickets/Seiten gehen an den Reranker (08.12.: 60 → 100, höchstens 200 Abschnitte je Aufruf)
 var RAG_RRF_K_ = 60;             // Konstante der Reciprocal Rank Fusion
 var RAG_LEX_WEIGHT_ = 1;         // Gewichte beim Auffüllen
 var RAG_VEC_WEIGHT_ = 2;
