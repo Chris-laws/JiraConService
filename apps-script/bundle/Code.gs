@@ -9249,7 +9249,11 @@ function ovPrecheck_(c, st) {
     load_ms: c.retriever.loadMs || 0, emb: main.emb, dims: main.dims };
   st.api = api;
   st.prechecked = true;
-  if (!api.rank) notes.push('Ranking API nicht nutzbar: nur Einstellungen ohne Reranker');
+  if (!api.rank) {
+    var rn = notes.join('; ');
+    if (OV_QUOTA_RX_.test(rn)) throw new LlmUnavailable('Quote bei der Ranking API, nächster Versuch gleich: ' + rn.slice(0, 200));
+    throw new ConfigError('Ranking API nicht nutzbar (' + rn.slice(0, 200) + '). Der Nachtlauf misst mit ihr; ohne sie bleibt die App unverändert.');
+  }
   if (!api.llm) notes.push('Gemini nicht nutzbar: keine Wunsch-Karte, keine Zerlegung, kein Aufbau');
   st.phase = 'BASELINE';
   return 'Bestand ' + st.inv.docs + ' Tickets/Seiten, ' + st.inv.items + ' Vektoren, Ranking je Aufruf ' + api.rank + (notes.length ? '. ' + notes.join('; ') : '');
@@ -9320,6 +9324,10 @@ function ovCacheStep_(c, st, deadline) {
     var hits0 = groupHits_(rr0.rows, th, f0, rr0.used !== 'none').map(function (h) { return h.source + ':' + h.id; });
     var tLegacy = Date.now() - t0;
     var ch = ovChannels_(c, cs.text, so, { W: llm, P: llm, B: false }, llm ? pre[i] : undefined);
+    if (!f0.vector || !ch.qv) { // Einbettung ohne Antwort: Fall wäre nur Stichwortsuche, also später noch einmal
+      st.cache.retry[cs.id] = (st.cache.retry[cs.id] || 0) + 1;
+      if (st.cache.retry[cs.id] < 4) { quota = 'Einbettung ohne Antwort'; break; }
+    }
     var table = ovDocTable_(c, so), tr = Date.now(), rk = null, keysR;
     if (st.api.rank) {
       if (table.keys.length <= OV_ALL_MAX_) keysR = table.keys;
@@ -9342,6 +9350,7 @@ function ovCacheStep_(c, st, deadline) {
     var n = Math.floor(i / OV_CASES_PER_FILE_) + 1, shard = ovShard_(c.store, n, st.id);
     shard.cases[cs.id] = rec;
     dirty[n] = true;
+    c.store.write_(ovCacheName_(n), shard); c.store.write_(ovCacheName_(0), head); // sofort vormerken: ein Fehler später in der Etappe verliert nichts
     st.cache.ms.push(Date.now() - t0);
     if (st.cache.ms.length > 60) st.cache.ms = st.cache.ms.slice(-60);
     var cm = st.cache.chMs || (st.cache.chMs = {});
@@ -9469,6 +9478,11 @@ function ovBuildStep_(c, st, deadline) {
         b.miss[t.full] = (b.miss[t.full] || 0) + 1;
       });
     });
+    var qa = answers.filter(function (a) { return a instanceof Error && OV_QUOTA_RX_.test(String(a.message)); })[0];
+    if (qa) { // Quote bei einem Teil: nicht weiterschieben, sonst fehlen diese Tickets im Aufbau
+      slice.forEach(function (k) { delete b.miss[k]; });
+      throw new LlmUnavailable('Quote beim Aufbau: ' + String(qa.message).slice(0, 160));
+    }
     if (answers.every(function (a) { return a instanceof Error; })) {
       // Gemini ganz ausgefallen: nicht weiterschieben, nächste Etappe versucht dieselben Tickets
       slice.forEach(function (k) { delete b.miss[k]; });
@@ -9489,6 +9503,7 @@ function ovBuildStep_(c, st, deadline) {
     // Tickets ohne brauchbare Antwort bleiben ohne Aufbau (die anderen Wege finden sie weiter)
     b.at += slice.length;
     b.dropped += slice.length - made.length;
+    Object.keys(shards).forEach(function (n) { c.store.write_('reqalign-ov-d2q-' + b.id + '-' + n + '.json', shards[n]); }); // mit b.at zusammen gesichert
   }
   Object.keys(shards).forEach(function (n) { c.store.write_('reqalign-ov-d2q-' + b.id + '-' + n + '.json', shards[n]); });
   for (var n2 = 0; n2 < b.files; n2++) if (!shards[n2] && !c.store.read_('reqalign-ov-d2q-' + b.id + '-' + n2 + '.json')) c.store.write_('reqalign-ov-d2q-' + b.id + '-' + n2 + '.json', { v: 1, emb: emb, docs: {} });
@@ -9621,7 +9636,9 @@ function ovActivate_(c, st) {
   // Rauchtest mit frischem Container, so wie die App ihn baut
   var smoke = '';
   try {
-    var c2 = buildContainer(), t0 = Date.now(), out2 = ragAnalyse_(c2, texts[2] || texts[0], 'pruefen', {});
+    var c2 = buildContainer();
+    if (c2.store && c.store.files && c.store.files[OV_ACTIVE_FILE_]) c2.store.files[OV_ACTIVE_FILE_] = c.store.files[OV_ACTIVE_FILE_]; // frisch angelegte Datei sofort sichtbar
+    var t0 = Date.now(), out2 = ragAnalyse_(c2, texts[2] || texts[0], 'pruefen', {});
     if (out2.search.ov !== name) smoke = 'aktive Einstellung wird nicht genutzt (' + (out2.search.note || '') + ')';
     else if (Date.now() - t0 > 120000) smoke = 'Suche dauerte länger als zwei Minuten';
   } catch (exc) { smoke = String(exc.message || exc).slice(0, 200); }
