@@ -3507,3 +3507,6 @@ test('Annahmeregel Paket 4: nur Wunsch@10 zählt als Gewinn, Kandidaten nie; Sch
   const r = rt.qualPaired3_(run(a), run(bU));
   assert.ok(r.skipped === 60 && r.main.n === 0 && !r.accept);
 });
+
+// ---------- Nachtlauf (Ov.gs): schwere Testwelt aus dev/ovworld.js ----------
+require('./test-ov')(test);

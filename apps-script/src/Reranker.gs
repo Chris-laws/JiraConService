@@ -190,6 +190,16 @@ function geminiRerank_(c, query, leads) {
  * Abschnitte und liefert je Abschnitt eine Relevanz von 0 bis 1. Nur diese eine Adresse ist dafür freigegeben
  * (siehe assertReadOnly_). Im Cloud-Projekt nötig: Discovery Engine API aktiviert, Rolle „Discovery Engine Viewer“.
  */
+/**
+ * Ranking API für mehrere Anfragen gleichzeitig (Nachtlauf). bodies: [{model, query, records, ...}]. Liefert je Anfrage die
+ * Antwort oder einen Error (settle). single: eine Anfrage, Fehler werden geworfen (LlmUnavailable).
+ */
+function vertexRankAll_(project, bodies, single) {
+  var opts = { headers: vertexHeaders(project), error: LlmUnavailable, quickRetry: true };
+  if (single) return [requestJson('POST', vertexRankUrl(project), Object.assign({ json: bodies[0] }, opts))];
+  return requestJsonAll('POST', bodies.map(function (b) { return { url: vertexRankUrl(project), json: b }; }), Object.assign({ settle: true }, opts));
+}
+
 function vertexRankUrl(project) {
   return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
 }

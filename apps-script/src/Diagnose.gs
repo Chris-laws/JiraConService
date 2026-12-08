@@ -80,6 +80,7 @@ function diagVocab_() {
   var v = {};
   var walk = function (x) { if (typeof x === 'string') (x.match(/[A-Za-zÄÖÜäöüß]+/g) || []).forEach(function (w) { v[w.toLowerCase()] = true; }); else if (x && typeof x === 'object') Object.keys(x).forEach(function (k) { walk(x[k]); }); };
   walk(DIAG_T_);
+  if (typeof OV_T_ !== 'undefined') walk(OV_T_); // Bericht des Nachtlaufs (OvReport.gs)
   DIAG_STAGES_.forEach(function (s) { v[s.toLowerCase()] = true; });
   ['de', 'en', 'w', 'd', 'a', 'b', 'nan'].forEach(function (w) { v[w] = true; });
   return v;

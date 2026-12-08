@@ -496,6 +496,9 @@ var STORE_VX_TRIES_ = 3;       // so viele Vertex-Ausfälle in Folge, dann über
 
 /** Ein Abgleich in den Drive-Speicher. */
 function runStoreSync_(c, forceFull) {
+  // Nachtlauf (Ov.gs): Bestand und Index bleiben bis zum Ende stehen, damit alle Messungen denselben Stand sehen.
+  // Gilt nur für die Zeitauslöser; abgleichVoll im Editor läuft trotzdem. Die Pause endet spätestens nach OV_PAUSE_HOURS_.
+  if (!forceFull && ovSyncPaused_()) return { skipped: true, paused: true, ok: true, jira: 0, confluence: '-', embedded: 0, notes: ['Nachtlauf: Abgleich pausiert'] };
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) {
     Logger.log('Abgleich läuft schon, dieser Lauf entfällt.');

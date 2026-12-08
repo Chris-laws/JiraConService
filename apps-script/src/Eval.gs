@@ -590,13 +590,22 @@ function evalRunInner_(c, opts) {
       // Erweiterte Kandidaten wie in der App (ragExpand_), außer im Vergleichsarm „Stand vorher“ und bei reinen Stream-Fällen
       // (deren Kennzahl nutzt nur die ursprünglichen Kandidaten, das Ergebnis wäre gleich).
       var exRows = found.rows;
-      if (mode === 'neu' && opts.rerank !== false && !ragFlag_(c, 'stand_alt') && cs.kind !== 's') {
-        var ex = ragExpand_(c, cs.text, found, RAG_SOURCES_, so.exclude);
-        stage('expand', ex.ms);
-        if (ex.docs.length) { exRows = ex.rows; found.candidates = (found.candidates || []).concat(ex.docs); }
+      if (opts.ov && mode === 'neu' && opts.rerank !== false && cs.kind !== 's') {
+        // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle bleiben
+        // beim heutigen Weg: ihre Kennzahl nutzt nur die heutigen Kandidaten (rr.orig), und die liefert ovRetrieve_ unverändert.
+        var ovr = ovRetrieve_(c, cs.text, opts.ov, so);
+        found = ovr.found; rr = ovr.rr;
+        stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
+      } else {
+        // Paket 5 (Messung): erweiterte Kandidaten nur mit dem Messschalter „erweitert“, nie im Betrieb
+        if (mode === 'neu' && opts.rerank !== false && ragFlag_(c, 'erweitert') && cs.kind !== 's') {
+          var ex = ragExpand_(c, cs.text, found, RAG_SOURCES_, so.exclude);
+          stage('expand', ex.ms);
+          if (ex.docs.length) { exRows = ex.rows; found.candidates = (found.candidates || []).concat(ex.docs); }
+        }
+        rr = opts.rerank === false ? { rows: exRows, used: 'none', note: '' } : rerank_(c, cs.text, exRows);
+        rr.orig = ragOrigRows_(rr.rows, found.rows);
       }
-      rr = opts.rerank === false ? { rows: exRows, used: 'none', note: '' } : rerank_(c, cs.text, exRows);
-      rr.orig = ragOrigRows_(rr.rows, found.rows);
       stage('rerank', Date.now() - tRr);
     } catch (exc) {
       // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
@@ -618,7 +627,7 @@ function evalRunInner_(c, opts) {
       add({ new_vec_dup: hits.length && hits[0].level === 'duplicate' ? 1 : 0 });
       if (withVerdict) {
         try {
-          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide });
+          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, { exclude: cs.hide });
           add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0 });
           stage('verdict', Date.now() - tn);
         } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
@@ -661,10 +670,10 @@ function evalRunInner_(c, opts) {
       // erfundene neue Teilanforderung dazukommt? Dieselben Treffer der Suche, keine weitere Anfrage an den Index.
       if (probe[cs.id] === 'w') {
         try {
-          var own = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, {}), ownSt = own.overall.state;
+          var own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, {}), ownSt = own.overall.state;
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
           add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
-          var mut = requirementsAnalyse_(c, evalMutate_(cs), rr.rows, hits, RAG_SOURCES_, {});
+          var mut = requirementsAnalyse_(c, evalMutate_(cs), rr.orig, hits, RAG_SOURCES_, {});
           add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0 });
         } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
       }
@@ -694,7 +703,7 @@ function evalRunInner_(c, opts) {
           // Nur auf Fallmenge 2 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
           if (probe[cs.id] === 'd') {
             try {
-              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
+              var dp = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
               var linked = dp.overall.covering.some(function (x) { return x.source === 'jira' && cs.gold['jira:' + x.id] === 2; });
               add({ dup_app_link: (dSt === 'abgedeckt' || dSt === 'teilweise') && linked ? 1 : 0, dup_app_all: dSt === 'abgedeckt' ? 1 : 0 });
             } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }

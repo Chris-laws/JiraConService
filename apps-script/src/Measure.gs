@@ -371,7 +371,7 @@ function qualRun_(fresh) {
     if (fresh === 'paket4' || fresh === 'paket4lockbox' || fresh === 'paket5' || fresh === 'paket5lockbox') {
       state.step = 'faelle3'; state.paket4 = true; state.set = 3; state.ab = {}; state.armAFlags = { stand_alt: true };
       state.split = fresh === 'paket4' || fresh === 'paket5' ? 'dev' : 'lockbox';
-      if (fresh === 'paket5' || fresh === 'paket5lockbox') state.paket5 = true;
+      if (fresh === 'paket5' || fresh === 'paket5lockbox') { state.paket5 = true; state.ab = { erweitert: true }; }
       if (state.split === 'lockbox' && (evalHistory_(c.store).lockbox || []).some(function (x) { return x.paket4; })) {
         throw new ConfigError('Die verschlossene Hälfte der Fallmenge 3 wurde schon einmal geprüft. Ein zweiter Blick würde sie zur Entwicklungshälfte machen.');
       }
@@ -491,9 +491,10 @@ function qualAbStage_(c, state) {
   var A = state.armA || (state.armA = { from: 0, carry: null, run: null }), B = state.armB || (state.armB = { from: 0, carry: null, run: null });
   var stopped = '', planned = null;
   var step = function (arm, other, flags, to, deadline) {
-    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: true,
+    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
       set: state.set || 2, funnel: !!state.paket4, to: to, save: false, deadline: deadline, verdict: state.paket5 ? false : undefined,
-      label: state.paket5 ? 'Paket 5 ' + (flags === state.ab ? 'B erweitert' : 'A ohne') : state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
+      ov: flags === state.ab && state.ov ? state.ov : undefined,
+      label: state.ov ? 'Nachtlauf ' + (flags === state.ab ? 'B neu' : 'A heute') : state.paket5 ? 'Paket 5 ' + (flags === state.ab ? 'B erweitert' : 'A ohne') : state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
     arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
@@ -504,7 +505,7 @@ function qualAbStage_(c, state) {
   if (!stopped && B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
-  return { note: 'A/B-Messung (' + state.split + ', B: ' + ragFlagsText_(state.ab) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
+  return { note: (state.ov ? 'Nachtlauf-Messung (' + state.split + ', B: ' + ovCfgName_(state.ov) : 'A/B-Messung (' + state.split + ', B: ' + ragFlagsText_(state.ab)) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
 }
 
 /** Lauf ohne Zwischenstand (carry, next) und ohne die genannten Felder: hält die Datei der Messung klein. */

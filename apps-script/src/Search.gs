@@ -307,7 +307,7 @@ IndexRetriever.prototype.search = function (text, opts) {
     trace = {};
     ['lex', 'vec', 'card'].forEach(function (route) {
       var seen = {};
-      ranks[route].forEach(function (d, n) { seen[d.key] = { rank: n + 1, score: d[route] }; });
+      ranks[route].forEach(function (d, n) { seen[d.key] = route === 'vec' ? { rank: n + 1, score: d[route], no: d.vecNo } : { rank: n + 1, score: d[route] }; });
       trace[route] = seen;
     });
   }

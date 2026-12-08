@@ -147,16 +147,26 @@ var WISH_CARD_PROMPT_ = 'Unten steht ein Wunsch an ein IT-Projekt. Schreibe dazu
   '"trigger": "…", "constraints": ["…"], "scope": "…", "systems": ["…"], "area": "…", "keywords": ["…"]}\n' +
   '<<<{nonce}\n{text}\n{nonce}>>>';
 
-/** Der Wunsch als Karte (Text wie cardText_). Leer, wenn Gemini nichts Brauchbares liefert. Wirft LlmUnavailable. */
-function wishCard_(c, text) {
+/** Prompt für die Wunsch-Karte (einzeln oder gebündelt mit generateAll). */
+function wishCardPrompt_(text) {
   var nonce = promptNonce_('K');
-  var x = JSON.parse(c.llm.generate(fill_(WISH_CARD_PROMPT_, { text: redact(String(text || '')).slice(0, 3000), nonce: redact(nonce) }), true, { fast: true }));
+  return fill_(WISH_CARD_PROMPT_, { text: redact(String(text || '')).slice(0, 3000), nonce: redact(nonce) });
+}
+
+/** Antwort von Gemini → Text der Wunsch-Karte (wie cardText_). Leer, wenn nichts Brauchbares kam. Wirft SyntaxError. */
+function wishCardParse_(raw) {
+  var x = JSON.parse(raw);
   if (x && Array.isArray(x.cards)) x = x.cards[0];
   if (!x || typeof x !== 'object' || !x.request) return '';
   var list = function (v, n) { return (Array.isArray(v) ? v : []).map(function (k) { return cardClean_(k, 120); }).filter(String).slice(0, n); };
   return cardText_('', { r: cardClean_(x.request, 300), o: cardClean_(x.object, 80), p: cardClean_(x.process, 80), ch: cardClean_(x.change, 160),
     cs: cardClean_(x.current, 200), ts: cardClean_(x.target, 200), oc: cardClean_(x.outcome, 160), tr: cardClean_(x.trigger, 120),
     cn: list(x.constraints, 6), sc: cardClean_(x.scope, 120), sy: list(x.systems, 6), a: cardClean_(x.area, 80), kw: list(x.keywords, 16) });
+}
+
+/** Der Wunsch als Karte (Text wie cardText_). Leer, wenn Gemini nichts Brauchbares liefert. Wirft LlmUnavailable. */
+function wishCard_(c, text) {
+  return wishCardParse_(llmJsonFast_(c, wishCardPrompt_(text)));
 }
 
 /**
@@ -208,15 +218,33 @@ function ragAnalyse_(c, text, modus, opts) {
   text = String(text || '').trim().slice(0, 6000);
   var sources = (opts.sources || []).filter(function (x) { return RAG_SOURCES_.indexOf(x) >= 0; });
   if (!sources.length) sources = RAG_SOURCES_;
-  var found = c.retriever.search(text, { sources: sources });
-  found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
-  var ex = ragExpand_(c, text, found, sources, []);
-  var tRank = Date.now();
-  var rr = rerank_(c, text, ex.rows);
+  // Vom Nachtlauf validierte und aktivierte Einstellung (Ov.gs): neue Reihenfolge der Treffer. Urteil und Stream
+  // arbeiten weiter mit den Kandidaten der heutigen Suche (rr.orig). Ohne aktive Einstellung oder bei einem Fehler
+  // darin: der heutige Weg.
+  var found, rr, parts = null, tRank, ovUsed = false, ovNote = '';
+  var ov = opts.ov !== undefined ? opts.ov : ovActiveCfg_(c);
+  if (ov && ov.cfg) {
+    try {
+      var o = ovRetrieve_(c, text, ov.cfg, { sources: sources });
+      found = o.found; rr = o.rr; parts = o.ch.parts && o.ch.parts.length > 1 ? o.ch.parts : null; ovUsed = true;
+      found.timing.expand = o.ms.channels; found.timing.rerank = o.ms.rank + o.ms.legacy;
+    } catch (exc) {
+      if (!(exc instanceof SourceUnavailable || exc instanceof LlmUnavailable)) throw exc;
+      ovNote = 'Neue Suche gerade nicht möglich, heutiger Weg: ' + String(exc.message).slice(0, 160);
+    }
+  }
+  if (!ovUsed) {
+    found = c.retriever.search(text, { sources: sources });
+    found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
+    tRank = Date.now();
+    rr = rerank_(c, text, found.rows);
+    rr.orig = rr.rows;
+    found.timing = found.timing || {};
+    found.timing.expand = 0;
+    found.timing.rerank = Date.now() - tRank;
+  }
   var timing = found.timing || {};
-  timing.expand = ex.ms;
-  timing.rerank = Date.now() - tRank;
-  var origRows = ragOrigRows_(rr.rows, found.rows);
+  var origRows = rr.orig;
   var th = thresholdsFor(found.vector ? found.embedder : 'default');
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
@@ -224,7 +252,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var tVerdict = Date.now();
   // Das Urteil bekommt die ursprünglichen Kandidaten (wie vor der Erweiterung) und die schon gemachte Zerlegung: sein
   // Ergebnis ändert sich dadurch nicht, die Paket-4-Messung seiner Schutzkennzahlen gilt weiter.
-  var points = requirementsAnalyse_(c, text, origRows, hits, sources, { parts: ex.parts });
+  var points = requirementsAnalyse_(c, text, origRows, hits, sources, parts ? { parts: parts } : {});
   timing.verdict = Date.now() - tVerdict;
   Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
   var backed = {};
@@ -241,7 +269,8 @@ function ragAnalyse_(c, text, modus, opts) {
   timing.stream = Date.now() - tStream;
   var out = {
     query: text, modus: modus, sources: sources,
-    search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: rr.note, passages: found.rows.length, ms: 0,
+    search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), passages: found.rows.length, ms: 0,
+      ov: ovUsed ? ovCfgName_(ov.cfg) : null,
       scale: found.vector ? { similar: percent(th.similar), duplicate: percent(th.duplicate) } : null },
     verdict: { level: level, duplicates: n('duplicate'), similar: n('similar'), related: n('related'),
       top: cover ? { id: cover.id, title: cover.title, url: cover.url, source: cover.source } : null,

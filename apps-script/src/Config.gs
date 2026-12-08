@@ -245,7 +245,7 @@ function thresholdsFor(embedderName) {
 // leitplanken ist seit Paket 4 (Rat 08.12.) fest eingebaut: „gibt es schon“ nur nach vollständigem Urteil mit KI.
 var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'schwaerzen'];
 // stand_alt: Vergleichsarm der Paket-4-Messung (Stand 11:07: Pool und Reranker 60). Nur evalRun_ setzt ihn, nie RAG_SCHALTER.
-var RAG_EVAL_FLAGS_ = ['ohne_karten', 'stand_alt']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
+var RAG_EVAL_FLAGS_ = ['ohne_karten', 'stand_alt', 'erweitert']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
 var RAG_FLAGS_OVERRIDE_ = null; // nur die Messung (Arm A/B) setzt das, nie die App
 function ragFlagsParse_(raw, names) {
   var out = {};

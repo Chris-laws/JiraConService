@@ -132,3 +132,6 @@ function testVertex() {
     Logger.log('Reranker nicht erreichbar (' + exc.message + '). Die App nutzt dann Gemini bzw. die Reihenfolge ohne Reranker.');
   }
 }
+
+/** Fertigen Prompt (aus fill_ mit redact) an Gemini, schnelles Modell, JSON. Für Prompts, die auch gebündelt laufen. */
+function llmJsonFast_(c, prompt) { return c.llm.generate(prompt, true, { fast: true }); }

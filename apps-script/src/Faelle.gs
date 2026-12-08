@@ -102,7 +102,7 @@ function pruefwuenscheErzeugen() {
         return { d: d, banned: banned, persona: GOLD3_PERSONAS_[h.charCodeAt(0) % GOLD3_PERSONAS_.length], form: GOLD3_FORMS_[h.charCodeAt(1) % GOLD3_FORMS_.length] };
       });
       var answers = c.llm.generateAll(plan.map(function (p) {
-        return fill_(GOLD3_PROMPT_, { persona: p.persona, form: p.form, banned: p.banned.join(', ') || '–', text: redact(p.d.title + '\n' + String(p.d.body || '').slice(0, GOLD3_SOURCE_CHARS_)) });
+        return fill_(GOLD3_PROMPT_, { persona: redact(p.persona), form: redact(p.form), banned: redact(p.banned.join(', ') || '–'), text: redact(p.d.title + '\n' + String(p.d.body || '').slice(0, GOLD3_SOURCE_CHARS_)) });
       }), true, { fast: true });
       var okBatch = 0;
       answers.forEach(function (a, n) {

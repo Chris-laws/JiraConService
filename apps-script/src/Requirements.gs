@@ -119,11 +119,15 @@ function implStatus_(row) {
   return { state: state, label: labels[state] + (st ? ' (' + st + ')' : ''), status: st || null };
 }
 
-/** Zerlegen mit KI. Liefert [{text, fields}] oder wirft (dann ohne KI). */
-function rqSplitLlm_(c, text) {
+/** Prompt für die Zerlegung in Teilanforderungen (einzeln oder gebündelt mit generateAll). */
+function rqSplitPrompt_(text) {
   var nonce = promptNonce_('R');
-  var prompt = fill_(RQ_SPLIT_PROMPT_, { text: redact(text).slice(0, 3000), nonce: redact(nonce) });
-  var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
+  return fill_(RQ_SPLIT_PROMPT_, { text: redact(text).slice(0, 3000), nonce: redact(nonce) });
+}
+
+/** Antwort von Gemini → [{text, fields}]. Wirft SyntaxError oder TypeError, wenn nichts Brauchbares kam. */
+function rqSplitParse_(raw) {
+  var data = JSON.parse(raw);
   if (!data || !Array.isArray(data.items)) throw new TypeError('KI-Antwort ohne Teilanforderungen');
   var items = data.items.slice(0, POINTS_MAX_).map(function (it) {
     var t = cleanPoint_(it && it.text).slice(0, 300);
@@ -134,6 +138,11 @@ function rqSplitLlm_(c, text) {
   }).filter(Boolean);
   if (!items.length) throw new TypeError('KI-Antwort ohne Teilanforderungen');
   return items;
+}
+
+/** Zerlegen mit KI. Liefert [{text, fields}] oder wirft (dann ohne KI). */
+function rqSplitLlm_(c, text) {
+  return rqSplitParse_(llmJsonFast_(c, rqSplitPrompt_(text)));
 }
 
 /** Kandidaten je Teil: eigene Suche (beste RQ_CANDS_) plus die besten RQ_GLOBAL_ des ganzen Wunsches. */
