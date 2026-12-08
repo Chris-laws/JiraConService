@@ -382,12 +382,75 @@ function evalCaseSet_(c, built, max) {
   return { cases: cases, fp: fp };
 }
 
+var EVAL_V2_WISHES_ = 100;  // Wünsche 1 bis 100 (seit dem 02.12. gesehen) bilden die Entwicklungshälfte, ab 101 die verschlossene Prüfmenge
+var EVAL_V2_PAIRS_ = 30;    // Duplikat-Paare je Hälfte (je Paar eine Richtung)
+var EVAL_V2_STREAMS_ = 40;  // Stream-Fälle je Hälfte
+
+/** Hälfte eines Tickets: gestreut über einen Fingerabdruck, fest für alle Läufe. */
+function evalHalf_(id) { return textHash_('teil:' + id).charCodeAt(0) % 2 ? 'lockbox' : 'dev'; }
+
+/**
+ * Fallmenge 2 (Messung mit Schaltern, qualitaetAB und qualitaetLockbox in Measure.gs). Anders als evalCaseSet_:
+ *   - Duplikat- und Stream-Fälle quer durch den Bestand (Fingerabdruck), nicht die ältesten Ticketnummern zuerst;
+ *   - jedes Duplikat-Paar nur einmal (eine Richtung) und alle Fälle eines Paares in derselben Hälfte;
+ *   - Ticketnummern in der Anfrage werden zu [Ticket] (sonst holt die Nummer des Partners ihn auf Platz 1);
+ *   - zwei Hälften: „dev“ (darauf wird verglichen und entschieden) und „lockbox“ (nur zur Freigabe, einmal).
+ * Die alte Fallmenge (evalCaseSet_) bleibt unverändert, damit die Werte vom 08.12. vergleichbar bleiben.
+ */
+function evalCaseSetV2_(c, built, split) {
+  var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {}, no = {};
+  built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = d; });
+  goldRead_(c.store).cases.forEach(function (g, n) { if (g && g.id) no[g.id] = n; });
+  var wishes = goldCases_(c.store, meta, built).filter(function (w) { return (no[w.id] < EVAL_V2_WISHES_) === (split !== 'lockbox'); });
+  var mix = {};
+  Object.keys(have).forEach(function (k) { mix[k] = textHash_('fall:' + k); });
+  var order = Object.keys(have).sort(function (a, b) { return mix[a] < mix[b] ? -1 : mix[a] > mix[b] ? 1 : (a < b ? -1 : 1); });
+  var pairs = [], streams = [], seen = {}, used = {};
+  order.forEach(function (k) {
+    var m = jira[k] || {}, open = (m.dl || []).filter(function (x) { return have[x] && !seen[[k, x].sort().join('|')]; });
+    if (!open.length) return;
+    open.forEach(function (x) { seen[[k, x].sort().join('|')] = true; used[x] = true; });
+    used[k] = true;
+    if (evalHalf_([k].concat(open).sort()[0]) !== split) return;
+    var gold = {};
+    open.forEach(function (x) { gold['jira:' + x] = 2; });
+    (m.rl || []).forEach(function (x) { if (have[x] && !gold['jira:' + x]) gold['jira:' + x] = 1; });
+    pairs.push({ id: k, gold: gold, stream: m.sr || null });
+  });
+  order.forEach(function (k) {
+    var m = jira[k] || {};
+    if (!used[k] && m.sr && evalHalf_(k) === split) streams.push({ id: k, gold: null, stream: m.sr });
+  });
+  var rest = pairs.slice(0, EVAL_V2_PAIRS_).concat(streams.slice(0, EVAL_V2_STREAMS_)).map(function (x) {
+    var d = have[x.id];
+    x.text = (d.title + '\n' + d.body).replace(RAG_KEY_, '[Ticket]').slice(0, EVAL_QUERY_CHARS_);
+    return x;
+  });
+  var cases = [];
+  for (var n = 0; n < Math.max(wishes.length, rest.length); n++) {
+    if (n < wishes.length) cases.push(wishes[n]);
+    if (n < rest.length) cases.push(rest[n]);
+  }
+  var fp = 'v2' + split.charAt(0) + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
+  return { cases: cases, fp: fp };
+}
+
+/**
+ * Ein Bewertungslauf. opts.flags: Versuchsschalter für diesen Lauf (Arm einer A/B-Messung; {} = alle aus);
+ * opts.split: Fallmenge 2 mit Hälfte „dev“ oder „lockbox“; opts.to: nur bis zu diesem Fall (Arm holt den anderen ein).
+ */
 function evalRun_(c, opts) {
+  var before = RAG_FLAGS_OVERRIDE_;
+  if (opts && opts.flags) RAG_FLAGS_OVERRIDE_ = opts.flags;
+  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; }
+}
+
+function evalRunInner_(c, opts) {
   opts = opts || {};
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split ? evalCaseSetV2_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   var streamsWish = {}, rerankKinds = {}, fullTimes = [];
@@ -405,13 +468,16 @@ function evalRun_(c, opts) {
     streamsWish = carry.streamsWish || {}; rerankKinds = carry.rerankKinds || {}; fullTimes = carry.fullTimes || [];
     EVAL_KEYS_.forEach(function (k) { if (typeof sums[k] !== 'number') { sums[k] = 0; counts[k] = 0; } }); // Zwischenstand aus älterer Fassung
   }
-  var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; }); };
-  for (var i = from; i < cases.length; i++) {
+  var perCase = (carry && carry.perCase) || {}, curRow = null; // Ergebnis je Fall: für den gepaarten Vergleich und die Fehlfall-Diagnose
+  var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; if (curRow) curRow[k] = m[k]; }); };
+  var end = Math.min(cases.length, typeof opts.to === 'number' ? opts.to : cases.length);
+  for (var i = from; i < end; i++) {
     // Mit dem Urteil der App (zwei Gemini-Aufrufe) braucht ein Fall länger: Reserve, damit die Etappe sicher unter
     // Googles sechs Minuten bleibt.
     if (Date.now() > deadline - (opts.verdict !== false && mode === 'neu' ? EVAL_VERDICT_RESERVE_MS_ : 0)) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
+    curRow = {};
     var found, rr;
     try {
       var so = { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' };
@@ -498,6 +564,13 @@ function evalRun_(c, opts) {
       }
       if (cs.stream) add(evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.from ? [cs.from] : [] }), cs.stream));
     }
+    // Rang des erwarteten Tickets vor dem Reranker (Reihenfolge der Suche, RRF) und danach (0 = nicht dabei)
+    var target = cs.wish ? (cs.from ? 'jira:' + cs.from : null) : (cs.gold ? Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; })[0] || null : null);
+    if (target) curRow._r = [evalDocRank_(found.rows, target), evalDocRank_(rr.rows, target), (found.candidates || []).indexOf(target) >= 0 ? 1 : 0];
+    curRow._k = cs.wish ? 'w' : cs.gold ? 'd' : 's';
+    curRow._n = String(cs.text).length;
+    perCase[cs.id] = curRow;
+    curRow = null;
     done += 1;
   }
   // Vergleichswert für die Streams: immer den häufigsten Stream raten. Was darunter liegt, ist nichts wert.
@@ -521,11 +594,14 @@ function evalRun_(c, opts) {
   if (restarted) run.restarted = true;
   // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
   run.next = i < cases.length && !stopped ? i : null;
+  run.per_case = perCase;
+  run.flags = ragFlagsText_(RAG_FLAGS_OVERRIDE_ || c.settings.flags || {});
+  if (opts.split) run.split = opts.split;
   run.carry = { sums: sums, counts: counts, times: times, streams: streamsSeen, done: done, misses: misses, wishMisses: wishMisses, plain: plain,
-    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx, streamsWish: streamsWish, rerankKinds: rerankKinds, fullTimes: fullTimes };
+    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx, streamsWish: streamsWish, rerankKinds: rerankKinds, fullTimes: fullTimes, perCase: perCase };
   if (opts.save !== false) {
     var hist = evalHistory_(c.store), kept = {};
-    Object.keys(run).forEach(function (k) { if (k !== 'carry' && k !== 'next') kept[k] = run[k]; });
+    Object.keys(run).forEach(function (k) { if (k !== 'carry' && k !== 'next' && k !== 'per_case') kept[k] = run[k]; });
     hist.runs.push(kept);
     if (hist.runs.length > EVAL_KEEP_) {
       var base = evalBaseline_(hist);
@@ -536,6 +612,18 @@ function evalRun_(c, opts) {
     c.store.save();
   }
   return run;
+}
+
+/** Platz eines Tickets/einer Seite in einer Zeilenliste (je Treffer gezählt), 0 = nicht dabei. */
+function evalDocRank_(rows, key) {
+  var seen = {}, n = 0;
+  for (var i = 0; i < (rows || []).length; i++) {
+    var k = rows[i].source + ':' + rows[i].doc_id;
+    if (seen[k]) continue;
+    seen[k] = true; n += 1;
+    if (k === key) return n;
+  }
+  return 0;
 }
 
 function evalHistory_(store) {

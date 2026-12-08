@@ -163,7 +163,10 @@ function streamClassify_(c, qvec, rows, opts) {
     if (qvec && qvec.length === prof.dims) {
       var pairs = Object.keys(prof.streams).map(function (name) {
         var s = prof.streams[name], bestP = -Infinity, ex = [];
-        s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex; } });
+        s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex || []; } });
+        // Beispiele aus der Profildatei (beim Index-Bau gespeichert): beim Lesen filtern. Ein nachträglich gesperrtes
+        // Ticket erscheint nie als Beispiel, und die Bewertung sieht ihr eigenes Ticket nicht (skip).
+        ex = ex.filter(function (id) { return !skip[id] && !!c.access && c.access.allows('jira', id, null); });
         if (s.desc) bestP = Math.max(bestP, ixDot_(s.desc, 0, qvec, 0, prof.dims));
         protoEx[name] = ex;
         return [name, bestP];

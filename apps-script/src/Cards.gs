@@ -160,7 +160,7 @@ function cardSearch_(c, text, opts) {
   var idx = cardsIndex_(c), skip = {};
   ((opts && opts.exclude) || []).forEach(function (k) { skip[k] = true; });
   if (!idx.rows.length) return [];
-  var q = c.embedder.embed([String(text || '')], EMB_TASK_QUERY_)[0];
+  var q = c.embedder.embed([ragFlag_(c, 'schwaerzen') ? redact(String(text || '')) : String(text || '')], EMB_TASK_QUERY_)[0]; // Schalter schwaerzen
   var scored = idx.rows.filter(function (r) { return r.vec && !skip[r.id]; }).map(function (r) { return { id: r.id, score: dot(q, r.vec) }; });
   return sortBy(scored, function (r) { return [-r.score, r.id]; }).slice(0, (opts && opts.limit) || RAG_POOL_).map(function (r) { return r.id; });
 }

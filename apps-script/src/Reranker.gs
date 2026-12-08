@@ -17,6 +17,57 @@ var RERANK_PROMPT_ = 'Du bewertest Suchtreffer zu einer fachlichen Anfrage. Rele
   'Treffer:\n<<<{nonce}\n{text}\n{nonce}>>>';
 
 var RERANK_RECORDS_ = 200;      // höchstens so viele Datensätze je Aufruf der Ranking API
+var RERANK_QUERY_LONG_ = 600;    // Schalter rerank_kurz: ab so vielen Zeichen gilt eine Anfrage als lang (ganzes Ticket)
+var RERANK_QUERY_SHORT_ = 500;   // so lang wird eine lange Anfrage für den Reranker höchstens
+var RERANK_GRACE_TOP_ = 3;       // Schalter gnade: die besten Tickets/Seiten der ersten Stufe (RRF) …
+var RERANK_GRACE_KEEP_ = 7;      // … kommen auf die Plätze nach diesen, wenn der Reranker sie aus den ersten 10 schiebt
+var RERANK_GRACE_WITHIN_ = 10;
+
+/**
+ * Schalter rerank_kurz: Eine lange Anfrage (z. B. ein ganzes Ticket mit Jira-Vorlage) geht verdichtet an den Reranker:
+ * erste Zeile (Titel) und die ersten ganzen Sätze ohne Vorlagenüberschriften, höchstens RERANK_QUERY_SHORT_ Zeichen.
+ * Ein Cross-Encoder ist für kurze Anfragen gebaut; viele gleichartige Vorlagenzeilen machen alle Tickets ähnlich.
+ * Kurze Anfragen (Wünsche) bleiben Zeichen für Zeichen gleich. Die Suche selbst nutzt weiter den ganzen Text.
+ */
+function rerankQuery_(c, query) {
+  var q = String(query || '');
+  if (!ragFlag_(c, 'rerank_kurz') || q.length <= RERANK_QUERY_LONG_) return q;
+  var lines = q.split(/\n+/).map(function (l) {
+    return l.replace(/^\s*h[1-6]\.\s*/i, '').replace(/\[([^\]|]*)\|[^\]]*\]/g, '$1').replace(/\{[a-z]+(:[^}]*)?\}|[*_|#]+/gi, ' ').replace(/\s+/g, ' ').trim();
+  }).filter(String);
+  var head = lines.shift() || '', out = head;
+  // Vorlagenzeilen („1. Ziel“, „Akzeptanzkriterien:“): kurz, ohne Satzzeichen am Ende; sie tragen keine Bedeutung
+  var body = lines.filter(function (l) { return !(l.length <= 40 && !/[.!?]$/.test(l) && l.split(' ').length <= 4); }).join(' ');
+  var sentences = body.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [];
+  for (var i = 0; i < sentences.length; i++) {
+    var sn = sentences[i].trim();
+    if (!sn) continue;
+    if ((out + ' ' + sn).length > RERANK_QUERY_SHORT_) break;
+    out += (out ? ' ' : '') + sn;
+  }
+  if (out.length < 120) out = (head + ' ' + body).slice(0, RERANK_QUERY_SHORT_); // sehr lange Sätze: hart kürzen
+  return out.trim();
+}
+
+/**
+ * Schalter gnade: Der Reranker entscheidet allein, was die Belege der ersten Stufe (Stichwort, Bedeutung, Karte über RRF)
+ * gemeinsam vorn hatten, zählt sonst nur bei Gleichstand. Die besten RERANK_GRACE_TOP_ nach RRF, die der Reranker aus
+ * den ersten 10 schiebt, kommen auf die Plätze nach den ersten RERANK_GRACE_KEEP_ (also 8 bis 10). Die ersten sieben
+ * bleiben unverändert. Die Zeilen solcher Treffer tragen grace = true (Anzeige höchstens „verwandt“).
+ */
+function rerankGrace_(rows, sorted) {
+  var docOf = function (r) { return r.source + ':' + r.doc_id; }, best = {}, order = [];
+  rows.forEach(function (r) { var d = docOf(r); if (!(best[d] >= r.rrf)) best[d] = r.rrf || 0; });
+  sorted.forEach(function (r) { var d = docOf(r); if (order.indexOf(d) < 0) order.push(d); });
+  var top = Object.keys(best).sort(function (a, b) { return best[b] - best[a] || (a < b ? -1 : 1); }).slice(0, RERANK_GRACE_TOP_);
+  var missing = top.filter(function (d) { var p = order.indexOf(d); return p < 0 || p >= RERANK_GRACE_WITHIN_; });
+  if (!missing.length) return sorted;
+  var head = order.slice(0, RERANK_GRACE_KEEP_), rank = {};
+  head.concat(missing).concat(order.filter(function (d) { return head.indexOf(d) < 0 && missing.indexOf(d) < 0; })).forEach(function (d, n) { rank[d] = n; });
+  var pos = {};
+  sorted.forEach(function (r, n) { pos[r.chunk_id + '|' + docOf(r)] = n; if (missing.indexOf(docOf(r)) >= 0) r.grace = true; });
+  return sortBy(sorted, function (r) { return [rank[docOf(r)], pos[r.chunk_id + '|' + docOf(r)]]; });
+}
 
 /**
  * Ordnet die Kandidaten neu. RERANKER: auto (Ranking API, sonst Gemini, sonst ohne), ranking, gemini, none.
@@ -26,13 +77,15 @@ var RERANK_RECORDS_ = 200;      // höchstens so viele Datensätze je Aufruf der
 function rerank_(c, query, rows, opts) {
   var s = c.settings, mode = s.reranker || 'auto', only = !!(opts && opts.rankingOnly); // rankingOnly: nie Gemini (z. B. je Teilanforderung)
   var out = { rows: rows, used: 'none', note: '' };
-  rows.forEach(function (r) { r.rerank = null; });
+  rows.forEach(function (r) { r.rerank = null; delete r.grace; });
+  query = rerankQuery_(c, query); // Schalter rerank_kurz; ohne Schalter unverändert
   if (!rows.length || mode === 'none' || !s.vertexProjectId) return out;
   var cache = CacheService.getScriptCache();
   var docOf = function (r) { return r.source + ':' + r.doc_id; };
   var apply = function (scores, used) { // scores je Ticket/Seite: alle Abschnitte eines Treffers bekommen denselben Wert
     rows.forEach(function (r) { if (typeof scores[docOf(r)] === 'number') r.rerank = Math.max(0, Math.min(1, scores[docOf(r)])); });
     out.rows = sortBy(rows, function (r) { return [r.rerank === null ? 1 : 0, -(r.rerank || 0), -r.rrf, r.lead === false ? 1 : 0]; });
+    if (ragFlag_(c, 'gnade')) out.rows = rerankGrace_(rows, out.rows);
     out.used = used;
   };
   if (mode !== 'gemini' && !cache.get('rerank:aus')) {

@@ -51,6 +51,7 @@ function groupHits_(rows, th, found, reranked) {
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
     if (r.by_key) d.by_key = true;
+    if (r.grace) d.grace = true; // Schalter gnade (Reranker.gs)
     if (typeof r.card_sim === 'number') d.card_sim = d.card_sim === null ? r.card_sim : Math.max(d.card_sim, r.card_sim);
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
@@ -66,6 +67,8 @@ function groupHits_(rows, th, found, reranked) {
     // Nur über die Karte gefunden (kein Abschnitt aus den durchsuchten Gruppen): nach der Karte als verwandt zeigen,
     // nie als ähnlich oder Duplikat (die Karte ist eine Zusammenfassung, kein belegter Text).
     if (!d.level && d.sim === null && d.card_sim !== null && d.card_sim >= th.similar * 0.8) d.level = 'related';
+    if (!d.level && d.grace) d.level = 'related'; // von der ersten Stufe gemeinsam vorn: höchstens verwandt
+    delete d.grace;
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);

@@ -185,6 +185,7 @@ function loadSettings(props) {
       ? String(prop_(props, 'RERANKER') || 'auto').toLowerCase() : 'auto',
     rankingModel: /^[\w@.-]{3,80}$/.test(prop_(props, 'RANKING_MODEL') || '') ? prop_(props, 'RANKING_MODEL') : 'semantic-ranker-default@latest',
     streamDescriptions: prop_(props, 'STREAM_BESCHREIBUNG') || '',
+    flags: ragFlagsParse_(prop_(props, 'RAG_SCHALTER')), // Versuchsschalter der Suche (Search.gs), Standard: alle aus
     userRoles: userRoles
   };
 }
@@ -227,3 +228,25 @@ function thresholdsFor(embedderName) {
 
 
 
+
+/**
+ * Versuchsschalter der Suche (Skripteigenschaft RAG_SCHALTER, Namen durch Komma getrennt, z. B. „rerank_kurz,gnade“).
+ * rerank_kurz: lange Anfragen verdichtet an den Reranker; gnade: RRF-Spitzen auf Platz 8 bis 10; leitplanken: „gibt es
+ * schon“ nur nach vollständigem Urteil mit KI; schwaerzen: Personendaten auch vor dem Einbetten der Anfrage schwärzen.
+ * Jeder Schalter ist eine einzelne, umkehrbare Änderung der Rangfolge; ohne Eigenschaft läuft alles wie bisher.
+ * Eingeschaltet wird erst nach einer gepaarten Messung (qualitaetAB in Measure.gs). Unbekannte Namen zählen nicht.
+ */
+var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'leitplanken', 'schwaerzen'];
+var RAG_EVAL_FLAGS_ = ['ohne_karten']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
+var RAG_FLAGS_OVERRIDE_ = null; // nur die Messung (Arm A/B) setzt das, nie die App
+function ragFlagsParse_(raw, names) {
+  var out = {};
+  names = names || RAG_FLAG_NAMES_;
+  String(raw || '').split(',').forEach(function (x) { x = x.trim().toLowerCase(); if (names.indexOf(x) >= 0) out[x] = true; });
+  return out;
+}
+function ragFlag_(c, name) {
+  var f = RAG_FLAGS_OVERRIDE_ || (c && c.settings && c.settings.flags) || {};
+  return !!f[name];
+}
+function ragFlagsText_(flags) { var k = Object.keys(flags || {}).filter(function (x) { return flags[x]; }).sort(); return k.length ? k.join(',') : 'aus'; }

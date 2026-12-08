@@ -141,7 +141,7 @@ function rqCandidates_(c, parts, globalRows, sources, exclude) {
   var lead = function (rows) { return rows.filter(function (r) { return r.lead !== false; }); };
   var glob = lead(globalRows).slice(0, RQ_GLOBAL_);
   if (parts.length > 1 && c.embedder.name === 'vertex') {
-    try { c.embedder.embed(parts.map(function (p) { return p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
+    try { c.embedder.embed(parts.map(function (p) { return ragFlag_(c, 'schwaerzen') ? redact(p.text) : p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   }
   return parts.map(function (p) {
     var f = parts.length > 1 ? c.retriever.search(p.text, { sources: sources, exclude: exclude || [] }) : null;
@@ -188,7 +188,10 @@ function rqMatchLlm_(c, parts, cands) {
       if (!ref || ref.part !== i) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'Quelle gehört nicht zu dieser Teilanforderung' }; return; }
       var quote = flat(it.quote).slice(0, POINT_QUOTE_CHARS_), body = flat(ref.row.text) + ' ' + flat(ref.row.title);
       // Zitat muss wörtlich im Kandidaten stehen; sonst der passendste Satz, und ohne den bleibt das Urteil offen
-      if (!quote || body.indexOf(quote.replace(/…$/, '')) < 0) quote = quoteFor_(parts[i].text, ref.row);
+      var verbatim = !!quote && body.indexOf(quote.replace(/…$/, '')) >= 0;
+      if (!verbatim) quote = quoteFor_(parts[i].text, ref.row);
+      // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Schalter leitplanken)
+      if (!verbatim && v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise';
       if (!quote) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' }; return; }
       out[i] = { verdict: v, row: ref.row, quote: quote, same: (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }) };
     } else {
@@ -201,7 +204,7 @@ function rqMatchLlm_(c, parts, cands) {
 /** Abgleich ohne KI: Bedeutung und Anteil der Wörter; streng, lieber „kein Treffer“ als ein schwacher Beleg. */
 function rqMatchOffline_(c, parts, cands) {
   var texts = [], at = [];
-  parts.forEach(function (p, i) { texts.push(p.text); at.push(['p', i]); cands[i].forEach(function (r, k) { texts.push(rowText_(r)); at.push(['r', i, k]); }); });
+  parts.forEach(function (p, i) { texts.push(ragFlag_(c, 'schwaerzen') ? redact(p.text) : p.text); at.push(['p', i]); cands[i].forEach(function (r, k) { texts.push(rowText_(r)); at.push(['r', i, k]); }); });
   var vecs = null, th = thresholdsFor('default');
   try { vecs = c.embedder.embed(texts); th = thresholdsFor(c.embedder.name); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   var pos = 0;
@@ -221,6 +224,7 @@ function rqMatchOffline_(c, parts, cands) {
     if ((sim >= th.duplicate && cov >= 0.4) || (sim >= mid && cov >= 0.5) || (want.length >= 3 && cov >= 0.75)) v = 'identisch';
     else if ((sim >= mid && cov >= 0.3) || (sim >= th.similar && cov >= 0.5) || cov >= 0.5) v = 'teilweise';
     else if (sim >= th.similar * 0.9 || cov >= 0.3) v = 'verwandt';
+    if (v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise'; // ohne KI nie „gibt es schon“ (Schalter leitplanken)
     if (v === 'kein_treffer') return { verdict: v, row: null, quote: '', same: [] };
     var quote = quoteFor_(p.text, best.row);
     return quote ? { verdict: v, row: best.row, quote: quote, same: [] } : { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' };
@@ -291,6 +295,13 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   var counts = { exists: 0, partial: 0, 'new': 0 };
   items.forEach(function (it) { counts[it.status] += 1; });
   var overall = rqOverall_(items);
+  // Leitplanke (Schalter leitplanken): „Alle Teilanforderungen gibt es schon“ nur nach vollständigem Urteil mit KI über den
+  // ganzen Text. Ohne KI, mit gekürztem Text oder an der Grenze der Teile heißt es höchstens „teilweise“.
+  if (overall.state === 'abgedeckt' && ragFlag_(c, 'leitplanken') && (method !== 'gemini' || String(text).length > 3000 || parts.length >= POINTS_MAX_)) {
+    overall.state = 'teilweise';
+    overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (' + (method !== 'gemini' ? 'Urteil ohne KI' : 'langer Text, nur ein Teil geprüft') + ')';
+    overall.capped = true;
+  }
   return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note };
 }
 

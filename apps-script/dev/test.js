@@ -1044,12 +1044,20 @@ test('Streams: Profile mit mehreren Prototypen aus echten Tickets; Mehrfachzuord
   assert.strictEqual(file.streams.Logistik.protos.length, 2, 'zwei Themen, zwei Prototypen');
   assert.strictEqual(file.streams.Logistik.n, 32);
   assert.ok(file.streams.Logistik.protos.every((p) => p.ex.length === 3));
-  const c = { streamProfiles: rt.streamProfilesParse_(JSON.parse(JSON.stringify(file))) };
+  // Zugriff: das erste Retouren-Beispiel ist nachträglich gesperrt (steht aber noch in der Profildatei)
+  const blocked = file.streams.Logistik.protos.map((p) => p.ex).find((ex) => /^R-/.test(ex[0]))[0];
+  const c = { streamProfiles: rt.streamProfilesParse_(JSON.parse(JSON.stringify(file))), access: { allows: (src, id) => id !== blocked } };
   const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
   // Nur Prototypen (keine Nachbarn): Retouren-Thema → Logistik über den zweiten Prototyp
   const q = norm(mix(unit(1, D), unit(7, D), 0.95));
   const a = rt.streamClassify_(c, q, [], { emb: 'test@8' });
   assert.ok(!a.open && a.assigned[0].id === 'Logistik' && a.assigned[0].examples.some((x) => /^R-/.test(x)), JSON.stringify(a));
+  assert.ok(a.assigned[0].examples.indexOf(blocked) < 0, 'gesperrtes Ticket erscheint nie als Stream-Beispiel');
+  // Bewertung: das eigene Ticket steht nicht unter den Beispielen; ohne Zugriffsschicht gibt es gar keine Beispiele
+  const a2 = rt.streamClassify_(c, q, [], { emb: 'test@8', exclude: ['jira:R-1'] });
+  assert.ok(a2.assigned[0].examples.indexOf('R-1') < 0 && a2.assigned[0].examples.length > 0, JSON.stringify(a2));
+  const a3 = rt.streamClassify_({ streamProfiles: c.streamProfiles }, q, [], { emb: 'test@8' });
+  assert.deepStrictEqual([...a3.assigned[0].examples], [], 'ohne Zugriffsschicht keine Beispiele (geschlossen)');
   // Nachbarn aus zwei Streams gleich nah: beide zugeordnet
   const rows = [
     { source: 'jira', doc_id: 'L-1', stream: 'Logistik', vec: 0.8 }, { source: 'jira', doc_id: 'L-2', stream: 'Logistik', vec: 0.79 },
@@ -1199,6 +1207,62 @@ test('Aufteilung im Abgleich: Antwort trägt den Vorschlag, je Teil sortiert nur
   assert.ok(res.split.proposed && res.split.source === 'teile', JSON.stringify(res.split));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(res.split.tickets.map((t) => [t.name, t.parts]))), [['Disposition', [1]], ['Logistik', [2]]]);
   assert.ok(!rerankPrompts.some((p) => /Ein Wunsch an die Zentrale passt nicht eindeutig/.test(p)), 'kein Gemini-Aufruf zur Aufteilung');
+});
+
+test('Versuchsschalter: ohne RAG_SCHALTER alles wie bisher; rerank_kurz kürzt nur lange Anfragen, gnade lässt Plätze 1 bis 7 unverändert', () => {
+  const rt = createRuntime({});
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('rerank_kurz, GNADE,unbekannt'))), { rerank_kurz: true, gnade: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_(''))), {});
+  const on = { settings: { flags: { rerank_kurz: true, gnade: true } } }, off = { settings: { flags: {} } };
+  const shortQ = 'Wir brauchen im Bestellvorschlag die Feiertage je Land.';
+  const longQ = 'Feiertage im Bestellvorschlag\nh3. 1. Ziel\n' + 'Land AT braucht Feiertage im Bestellvorschlag, damit an Feiertagen nicht zu viel bestellt wird. '.repeat(6) +
+    '\nh3. 2. Mehrwert\n*Weniger* Abschriften an Feiertagen und weniger Überbestände in den Filialen. '.repeat(4);
+  assert.strictEqual(rt.rerankQuery_(on, shortQ), shortQ, 'kurze Anfrage bleibt Zeichen für Zeichen gleich');
+  assert.strictEqual(rt.rerankQuery_(off, longQ), longQ, 'ohne Schalter unverändert');
+  const cut = rt.rerankQuery_(on, longQ);
+  assert.ok(cut.length <= rt.RERANK_QUERY_SHORT_ && cut.length >= 120 && cut.startsWith('Feiertage im Bestellvorschlag') && !/h3\.|1\. Ziel|\*/.test(cut), cut);
+  // gnade: RRF-Spitze D9 (vom Reranker auf Platz 12 geschoben) kommt auf Platz 8, Plätze 1 bis 7 unverändert
+  const rows = [];
+  for (let i = 0; i < 12; i++) rows.push({ source: 'jira', doc_id: 'D' + i, chunk_id: 'c' + i, rrf: i === 9 ? 1 : 0.1 - i * 0.001, rerank: i === 9 ? 0.01 : 0.9 - i * 0.05 });
+  const sorted = rows.slice().sort((a, b) => b.rerank - a.rerank);
+  const out = rt.rerankGrace_(rows, sorted).map((r) => r.doc_id);
+  assert.deepStrictEqual(out.slice(0, 7), sorted.slice(0, 7).map((r) => r.doc_id), 'Plätze 1 bis 7 bleiben');
+  assert.strictEqual(out[7], 'D9', 'beste RRF-Spitze kommt auf Platz 8');
+  assert.ok(rt.rerankGrace_(rows, sorted).find((r) => r.doc_id === 'D9').grace && !rt.rerankGrace_(rows, sorted).find((r) => r.doc_id === 'D0').grace);
+  assert.strictEqual(out.length, 12);
+  const same = rows.slice(0, 3).map((r) => Object.assign({}, r, { rrf: 1 - Number(r.doc_id.slice(1)) * 0.1 }));
+  assert.deepStrictEqual(rt.rerankGrace_(same, same).map((r) => r.doc_id), ['D0', 'D1', 'D2'], 'nichts verdrängt: Reihenfolge unverändert');
+});
+
+test('Leitplanken „gibt es schon“ (Schalter leitplanken): Urteil ohne KI sagt nie „identisch“; ohne Schalter wie bisher', () => {
+  const rt = createRuntime({});
+  const parts = [{ text: 'Feiertage je Land im Bestellvorschlag berücksichtigen' }];
+  const cands = [[{ source: 'jira', doc_id: 'ADFCR-8', title: 'Bestellvorschlag an Feiertagen anpassen', text: 'Feiertage je Land im Bestellvorschlag berücksichtigen.' }]];
+  const emb = { embed: () => { throw new rt.LlmUnavailable('aus'); }, name: 'hash' };
+  const plain = rt.rqMatchOffline_({ embedder: emb, settings: { flags: {} } }, parts, cands);
+  const guarded = rt.rqMatchOffline_({ embedder: emb, settings: { flags: { leitplanken: true } } }, parts, cands);
+  assert.strictEqual(plain[0].verdict, 'identisch', 'Vorbedingung: ohne Schalter wie bisher');
+  assert.strictEqual(guarded[0].verdict, 'teilweise', 'mit Schalter höchstens teilweise');
+  assert.ok(guarded[0].quote.length > 0);
+});
+
+test('Messung mit Schaltern: Vorzeichentest, Annahmeregel mit Schutzkennzahlen, Fehlfall-Diagnose', () => {
+  const rt = createRuntime({});
+  assert.strictEqual(rt.qualSignP_(0, 0), 1);
+  assert.ok(Math.abs(rt.qualSignP_(8, 0) - 2 / 256) < 1e-12, 'acht zu null: p = 2/256');
+  assert.ok(rt.qualSignP_(5, 5) === 1 || rt.qualSignP_(5, 5) > 0.99);
+  const a = {}, b = {};
+  for (let i = 0; i < 20; i++) { a['W' + i] = { wish1: 0, wish10: 1, wish_false_dup_app: 0 }; b['W' + i] = { wish1: i < 10 ? 1 : 0, wish10: 1, wish_false_dup_app: 0 }; }
+  const ok = rt.qualPaired_(a, b);
+  assert.ok(ok.accept, JSON.stringify(ok));
+  b.W19.wish_false_dup_app = 1; // einmal falsches „gibt es schon“ in B: nie annehmen
+  assert.ok(!rt.qualPaired_(a, b).accept);
+  b.W19.wish_false_dup_app = 0;
+  for (let i = 10; i < 18; i++) b['W' + i].wish10 = 0; // Wunsch@10 bricht ein: Schutzkennzahl verletzt
+  assert.ok(!rt.qualPaired_(a, b).accept && rt.qualPaired_(a, b).guardBad);
+  const diag = rt.qualDiag_({ 'W-1': { _k: 'w', wish10: 0, _r: [3, 14, 1], _n: 200 }, 'D-1': { _k: 'd', dup_recall10: 0, _r: [0, 0, 0], _n: 1400 }, 'W-2': { _k: 'w', wish10: 1, _r: [1, 1, 1], _n: 90 } });
+  assert.strictEqual(diag.length, 2);
+  assert.ok(/W-1.*Reranker schiebt es heraus/.test(diag.join('\n')) && /D-1.*fehlt unter den Kandidaten/.test(diag.join('\n')), diag.join('\n'));
 });
 
 test('Messung ehrlich: Duplikat-Recall nur über Duplikat-Links, Urteil der App für falsches „gibt es schon“, Stream-Vergleich nur über Wünsche', () => {
@@ -3042,4 +3106,72 @@ test('Sicherheit: Tickets mit Sicherheitsstufe kommen nicht in den Speicher, auc
   assert.ok(!hits.some((h) => h.id === 'ADFCR-9'), JSON.stringify(hits.map((h) => h.id)));
   assert.strictEqual(w.rt.redact('Bitte [~max.muster] und [~accountid:5b10ac8d82e05b22cc7d4ef5] fragen, siehe /secure/ViewProfile.jspa?name=mmuster'),
     'Bitte [Person] und [Person] fragen, siehe [Person]');
+});
+
+test('A/B-Messung (qualitaetAB): beide Arme auf denselben Fällen der Entwicklungshälfte, gepaarter Vergleich, Schalter danach unverändert', () => {
+  const w = cardsWorld();
+  let n = 0;
+  w.llm = (prompt) => {
+    if (/### ADF-\d+/.test(prompt)) return w.writer(prompt);
+    n += 1;
+    return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+  };
+  w.rt.QUAL_WISHES_ = 25;
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
+  let st = w.rt.qualitaetPruefen(), runs = 1;
+  while (weiter().length && runs < 60) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  // Jetzt die gepaarte Messung, höchstens 4 Fälle je Aufruf, damit beide Arme über mehrere Etappen laufen
+  const inner = w.rt.evalRun_, seen = [];
+  w.rt.evalRun_ = (c, opts) => { let k = 0; seen.push([opts.flags ? w.rt.ragFlagsText_(opts.flags) : '-', opts.from, opts.to]); return inner(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 4 ? Infinity : 0) } })); };
+  w.rt.PropertiesService.getScriptProperties().setProperty('AB_SCHALTER', 'rerank_kurz');
+  st = w.rt.qualitaetAB(); runs = 1;
+  while (weiter().length && runs < 80) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  assert.ok(!st.error, st.error);
+  const r = st.result;
+  assert.ok(r && r.ab && r.split === 'dev' && r.flags === 'rerank_kurz', JSON.stringify(r && r.flags));
+  assert.ok(r.a.cases === r.a.planned && r.b.cases === r.b.planned && r.a.cases > 0, JSON.stringify([r.a.cases, r.a.planned, r.b.cases]));
+  assert.strictEqual(r.a.case_fp, r.b.case_fp, 'beide Arme auf denselben Fällen');
+  assert.ok(/^v2d/.test(r.a.case_fp), 'Fallmenge 2, Entwicklungshälfte');
+  assert.deepStrictEqual(Object.keys(r.a.per_case).sort(), Object.keys(r.b.per_case).sort(), 'Ergebnis je Fall in beiden Armen');
+  assert.strictEqual(r.a.flags, 'aus');
+  assert.strictEqual(r.b.flags, 'rerank_kurz');
+  assert.ok(seen.some((x) => x[0] === 'aus') && seen.some((x) => x[0] === 'rerank_kurz'), JSON.stringify(seen));
+  assert.ok(runs >= 3, 'in Etappen: ' + runs);
+  assert.ok(r.cmp.rows.length > 0 && typeof r.cmp.accept === 'boolean');
+  // Die App läuft weiter ohne Schalter: RAG_SCHALTER wurde nicht gesetzt, kein Arm bleibt hängen
+  assert.ok(!w.rt.PropertiesService.getScriptProperties().getProperty('RAG_SCHALTER'));
+  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
+  const hist = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-eval.json').text);
+  const abRuns = hist.runs.filter((x) => /^A\/B/.test(x.label || ''));
+  assert.strictEqual(abRuns.length, 2);
+  assert.ok(abRuns.every((x) => !('per_case' in x)), 'Verlauf ohne Einzelfälle');
+  w.rt.__logs.length = 0;
+  w.rt.qualitaetZeigen();
+  const text = w.rt.__logs.join('\n');
+  assert.ok(/A\/B-Messung, Entwicklungshälfte/.test(text) && /Annahmeregel: /.test(text) && /p [\d,]+\)/.test(text), text);
+  // Die Fallmenge 2 maskiert Ticketnummern und teilt fest in zwei Hälften
+  const c = w.rt.buildContainer(), built = c.corpus.build_();
+  const dev = w.rt.evalCaseSetV2_(c, built, 'dev'), lock = w.rt.evalCaseSetV2_(c, built, 'lockbox');
+  assert.ok(dev.cases.every((x) => !/\bADFCR-\d+\b/.test(x.text)), 'keine Ticketnummer in der Anfrage');
+  const ids = (s) => s.cases.filter((x) => !x.wish).map((x) => x.id);
+  assert.ok(ids(dev).every((x) => ids(lock).indexOf(x) < 0), 'keine Überschneidung der Hälften');
+  assert.ok(dev.cases.filter((x) => x.wish).length >= 10 && lock.cases.filter((x) => x.wish).length === 0, 'Wünsche bis 100 gehören zur Entwicklungshälfte');
+});
+
+test('Schalter schwaerzen: die Anfrage geht ohne Personendaten an das Embedding; ohne Schalter wie bisher', () => {
+  const MAIL = 'max.muster@firma.de';
+  const embedded = (props) => {
+    const w = ragWorld({ props });
+    w.rt.abgleichEinrichten();
+    w.log.length = 0;
+    call(w.rt, 'POST', '/abgleich', { text: ['Feiertage im Bestellvorschlag je Land, Rückfragen an ' + MAIL] });
+    return w.log.filter((l) => /:predict$/.test(l.url)).map((l) => JSON.parse(l.req.payload).instances.map((x) => x.content).join('\n')).join('\n');
+  };
+  const off = embedded({}), on = embedded({ RAG_SCHALTER: 'schwaerzen' });
+  assert.ok(off.indexOf(MAIL) >= 0, 'Vorbedingung: ohne Schalter geht die Anfrage roh an das Embedding');
+  assert.ok(on.length > 0 && on.indexOf(MAIL) < 0 && /Feiertage/.test(on), on.slice(0, 300));
+  // ohne_karten gilt nie im Betrieb: RAG_SCHALTER nimmt es nicht an
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(createRuntime({}).ragFlagsParse_('ohne_karten,schwaerzen'))), { schwaerzen: true });
 });
