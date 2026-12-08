@@ -303,6 +303,16 @@ function qualitaetPaket4() { return qualRun_('paket4'); }
 /** Im Editor (Measure.gs → qualitaetPaket4Lockbox): dieselbe Messung auf der verschlossenen Hälfte. Nur einmal je Fallmenge. */
 function qualitaetPaket4Lockbox() { return qualRun_('paket4lockbox'); }
 
+/**
+ * Im Editor (Measure.gs → qualitaetPaket5): erweiterte Kandidaten (Wunsch als Karte, Suche je Teilanforderung) gegen
+ * den Stand ohne Erweiterung, gepaart auf der Entwicklungshälfte der Fallmenge 3. Ohne Urteil der App: das Urteil
+ * ist in beiden Armen derselbe Code, seine Schutzkennzahlen hat Paket 4 schon gemessen (0 Fehler in beiden Armen).
+ */
+function qualitaetPaket5() { return qualRun_('paket5'); }
+
+/** Im Editor (Measure.gs → qualitaetPaket5Lockbox): dieselbe Messung einmal auf der verschlossenen Hälfte, erst nach „angenommen“. */
+function qualitaetPaket5Lockbox() { return qualRun_('paket5lockbox'); }
+
 /** Schalter für Arm B: Skripteigenschaft AB_SCHALTER, sonst alle bekannten. */
 function qualAbFlags_() {
   var raw = PropertiesService.getScriptProperties().getProperty('AB_SCHALTER');
@@ -346,7 +356,7 @@ function qualRun_(fresh) {
   }
   var state, note = '', moveOn = false;
   try {
-    state = fresh === true || fresh === 'messen' || fresh === 'ab' || fresh === 'lockbox' || fresh === 'paket4' || fresh === 'paket4lockbox' ? null : qualState_(c.store);
+    state = fresh === true || fresh === 'messen' || fresh === 'ab' || fresh === 'lockbox' || fresh === 'paket4' || fresh === 'paket4lockbox' || fresh === 'paket5' || fresh === 'paket5lockbox' ? null : qualState_(c.store);
     if (fresh === 'weiter') {
       // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
       if (state && state.step === 'fertig' && state.result && !state.error) state = null;
@@ -358,9 +368,10 @@ function qualRun_(fresh) {
     } else if (fresh === false && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
     state = state || { started: new Date().toISOString(), step: fresh === 'messen' || fresh === 'ab' ? 'messen' : fresh === 'lockbox' ? 'faelle' : 'karten', runs: 0, log: [] };
     if (fresh === 'ab' || fresh === 'lockbox') { state.ab = qualAbFlags_(); state.split = fresh === 'ab' ? 'dev' : 'lockbox'; if (fresh === 'lockbox') state.wishTarget = GOLD_MAX_; }
-    if (fresh === 'paket4' || fresh === 'paket4lockbox') {
+    if (fresh === 'paket4' || fresh === 'paket4lockbox' || fresh === 'paket5' || fresh === 'paket5lockbox') {
       state.step = 'faelle3'; state.paket4 = true; state.set = 3; state.ab = {}; state.armAFlags = { stand_alt: true };
-      state.split = fresh === 'paket4' ? 'dev' : 'lockbox';
+      state.split = fresh === 'paket4' || fresh === 'paket5' ? 'dev' : 'lockbox';
+      if (fresh === 'paket5' || fresh === 'paket5lockbox') state.paket5 = true;
       if (state.split === 'lockbox' && (evalHistory_(c.store).lockbox || []).some(function (x) { return x.paket4; })) {
         throw new ConfigError('Die verschlossene Hälfte der Fallmenge 3 wurde schon einmal geprüft. Ein zweiter Blick würde sie zur Entwicklungshälfte machen.');
       }
@@ -404,7 +415,7 @@ function qualRun_(fresh) {
           hist2.runs.push(qualLean_(state.armA.run, ['per_case'])); hist2.runs.push(qualLean_(state.armB.run, ['per_case']));
           state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run,
             cmp: state.paket4 ? qualPaired3_(state.armA.run, state.armB.run) : qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
-          if (state.paket4) { state.result.paket4 = true; state.result.flags = 'A Stand 11:07, B heute'; }
+          if (state.paket4) { state.result.paket4 = true; state.result.paket5 = !!state.paket5; state.result.flags = state.paket5 ? 'A ohne, B mit erweiterten Kandidaten' : 'A Stand 11:07, B heute'; }
           if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags, paket4: !!state.paket4, fp: state.fp }]).slice(-20);
           if (state.paket4 && state.split === 'lockbox') { // Einzelfälle der verschlossenen Hälfte nicht aufheben
             delete state.result.a.per_case; delete state.result.b.per_case;
@@ -481,8 +492,8 @@ function qualAbStage_(c, state) {
   var stopped = '', planned = null;
   var step = function (arm, other, flags, to, deadline) {
     var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: true,
-      set: state.set || 2, funnel: !!state.paket4, to: to, save: false, deadline: deadline,
-      label: state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
+      set: state.set || 2, funnel: !!state.paket4, to: to, save: false, deadline: deadline, verdict: state.paket5 ? false : undefined,
+      label: state.paket5 ? 'Paket 5 ' + (flags === state.ab ? 'B erweitert' : 'A ohne') : state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
     arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
@@ -685,6 +696,7 @@ function qualPaired3_(ra, rb) {
   var nf = qualP4Count_(pa, pb, 'n', 'new_false_all', true); g('new_false_all', nf, worse(nf) || (nf.n && nf.b > QUAL_P4_RATE_MAX_));
   var mu = qualP4Count_(pa, pb, 'w', 'wish_mut_all', true); g('wish_mut_all', mu, worse(mu) || (mu.n && mu.b > QUAL_P4_RATE_MAX_));
   var dr = qualP4Count_(pa, pb, 'd', 'dup_recall10', false); g('dup_recall10', dr, dr.worse - dr.better > 2);
+  var nv = qualP4Count_(pa, pb, 'n', 'new_vec_dup', true); g('new_vec_dup', nv, worse(nv)); // Neu-Fall: erster Treffer als Duplikat eingestuft
   var pA = ra && ra.metrics ? ra.metrics.ms_p95 : null, pB = rb && rb.metrics ? rb.metrics.ms_p95 : null;
   guards.push({ name: 'ms_p95', a: pA, b: pB, bad: typeof pA === 'number' && typeof pB === 'number' && pB > pA * 1.2 + 500 });
   // Gegenprobe: unterstes Drittel der Überlappung und Wünsche von Menschen
@@ -697,7 +709,7 @@ function qualPaired3_(ra, rb) {
   var verdict = gain && !guardBad && consistent ? 'angenommen' : guardBad ? 'abgelehnt: Schutzkennzahl schlechter' :
     gain ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)' :
     main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
-  var rows = [main, w1, sw, nf, mu, dr].concat(low ? [low] : []);
+  var rows = [main, w1, sw, nf, mu, dr, nv].concat(low ? [low] : []);
   return { rows: rows, main: main, guards: guards, low: low, human: hum, cut: cut, skipped: skipped, accept: verdict === 'angenommen', guardBad: guardBad, verdict: verdict };
 }
 
@@ -706,7 +718,8 @@ function qualP4Text_(res) {
   var cmp = res.cmp, m = cmp.main, row = function (r, name) {
     return name + ': A ' + f(r.a) + ' → B ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')';
   };
-  var L = ['Paket-4-Messung, ' + (res.split === 'lockbox' ? 'verschlossene Hälfte' : 'Entwicklungshälfte') + ' der Fallmenge 3. A = Stand 11:07 (Pool und Reranker 60), B = heute.',
+  var L = [(res.paket5 ? 'Paket-5-Messung, ' : 'Paket-4-Messung, ') + (res.split === 'lockbox' ? 'verschlossene Hälfte' : 'Entwicklungshälfte') + ' der Fallmenge 3. ' +
+    (res.paket5 ? 'A = ohne, B = mit erweiterten Kandidaten (Wunsch als Karte, Suche je Teilanforderung).' : 'A = Stand 11:07 (Pool und Reranker 60), B = heute.'),
     'Fälle: ' + res.a.cases + ', Fingerabdruck ' + res.a.case_fp + (cmp.skipped ? ', ' + cmp.skipped + ' Fälle ohne Wertung (Arme mit verschiedenem Reranker)' : ''),
     'Hauptkennzahl ' + row(m, 'Wunsch@10'), 'Schutzkennzahlen:'];
   cmp.guards.forEach(function (g) {

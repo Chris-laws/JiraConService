@@ -587,7 +587,16 @@ function evalRunInner_(c, opts) {
       if (t.ivf && t.ivf.budget) budgetHits += 1;
       stage('build', t.build); stage('embed', t.embed); stage('lexical', t.lexical); stage('dense', t.dense);
       var tRr = Date.now();
-      rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
+      // Erweiterte Kandidaten wie in der App (ragExpand_), außer im Vergleichsarm „Stand vorher“ und bei reinen Stream-Fällen
+      // (deren Kennzahl nutzt nur die ursprünglichen Kandidaten, das Ergebnis wäre gleich).
+      var exRows = found.rows;
+      if (mode === 'neu' && opts.rerank !== false && !ragFlag_(c, 'stand_alt') && cs.kind !== 's') {
+        var ex = ragExpand_(c, cs.text, found, RAG_SOURCES_, so.exclude);
+        stage('expand', ex.ms);
+        if (ex.docs.length) { exRows = ex.rows; found.candidates = (found.candidates || []).concat(ex.docs); }
+      }
+      rr = opts.rerank === false ? { rows: exRows, used: 'none', note: '' } : rerank_(c, cs.text, exRows);
+      rr.orig = ragOrigRows_(rr.rows, found.rows);
       stage('rerank', Date.now() - tRr);
     } catch (exc) {
       // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
@@ -661,7 +670,7 @@ function evalRunInner_(c, opts) {
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).
       if (cs.stream) {
-        var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) }), sv = evalStream_(sc, cs.stream);
+        var sc = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) }), sv = evalStream_(sc, cs.stream);
         add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1, wish_stream_wrong: sc.assigned.length && !sv.stream1 ? 1 : 0,
           wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
         if (sc.assigned.length) add({ wish_stream_prec: sv.stream1 });
@@ -694,7 +703,7 @@ function evalRunInner_(c, opts) {
         add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) {
-        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        var scT = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
         add(svT);
         add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
         streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;

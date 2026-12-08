@@ -266,7 +266,8 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   opts = opts || {};
   var method = 'offline', note = '', parts = null, tm = { split: 0, cands: 0, match: 0, streams: 0 }, t = Date.now();
   var lap = function (k) { var now = Date.now(); tm[k] = now - t; t = now; }; // Zeit je Stufe (Messung, ?perf=1)
-  if (c.llm.available && rows.length) {
+  if (opts.parts && opts.parts.length) { parts = opts.parts; method = 'gemini'; } // Zerlegung schon in der Suche gemacht (ragExpand_)
+  else if (c.llm.available && rows.length) {
     try { parts = rqSplitLlm_(c, text); method = 'gemini'; } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
       note = 'Zerlegen mit KI nicht möglich (' + exc.message + '); die Teilanforderungen wurden ohne KI bestimmt.';

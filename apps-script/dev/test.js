@@ -7,7 +7,7 @@ const { createRuntime } = require('./runtime');
 let failed = 0;
 const pendingAsync = [];
 // Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
-const RQ_PROMPT = /fachliche Teilanforderungen|Prüfe für jede Teilanforderung/;
+const RQ_PROMPT = /fachliche Teilanforderungen|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
 
 // Nur die Aufrufe, die Karten oder Prüffälle schreiben (die Messung ruft Gemini für das Urteil der App auf).
 const genPrompts = (w) => w.prompts.filter((p) => /Schreibe zu jedem eine Karte|Unten steht ein vorhandenes Ticket/.test(typeof p === 'string' ? p : p.prompt)).length;
@@ -648,6 +648,10 @@ test('Anforderungen: Gemini zerlegt in Teilanforderungen mit Merkmalen und urtei
     if (/:generateContent$/.test(url) && RQ_PROMPT.test(req.payload)) {
       const body = JSON.parse(req.payload), prompt = body.contents[0].parts[0].text;
       assert.strictEqual(body.generationConfig.thinkingConfig.thinkingBudget, 0, 'ohne Nachdenken (Wartezeit)');
+      if (/Unten steht ein Wunsch an ein IT-Projekt/.test(prompt)) {
+        assert.ok(!/max@firma\.at/.test(prompt), 'E-Mail-Adressen gehen nicht an die KI (Wunsch-Karte)');
+        return reply({ request: 'Dispatcher needs holidays per country in the order proposal', object: 'Bestellvorschlag', keywords: ['Feiertag / holiday'] });
+      }
       if (/fachliche Teilanforderungen/.test(prompt)) {
         split.push(prompt);
         return reply({ items: [
@@ -3387,8 +3391,8 @@ test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verli
   assert.ok(r.paket4 && r.ab && r.split === 'dev' && r.cmp && typeof r.cmp.verdict === 'string', JSON.stringify(r && r.cmp && r.cmp.verdict));
   assert.ok(/^v3d/.test(r.a.case_fp) && r.a.case_fp === r.b.case_fp);
   assert.strictEqual(r.a.config.pool, 60, 'Arm A: Stand 11:07');
-  assert.strictEqual(r.b.config.pool, 100, 'Arm B: heute');
-  assert.strictEqual(w.rt.RAG_POOL_, 100, 'nach der Messung wieder der Betriebswert');
+  assert.strictEqual(r.b.config.pool, 60, 'Arm B: heute (100 auf QAS abgelehnt)');
+  assert.strictEqual(w.rt.RAG_POOL_, 60, 'nach der Messung wieder der Betriebswert');
   assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
   const withFunnel = Object.keys(r.b.per_case).filter((id) => r.b.per_case[id]._f);
   assert.ok(withFunnel.length > 0 && withFunnel.every((id) => ['W', 'K', 'R', 'S', 'ok'].indexOf(r.b.per_case[id]._f.st) >= 0));
@@ -3424,6 +3428,51 @@ test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verli
   w.rt.__logs.length = 0;
   w.rt.qualitaetZeigen();
   assert.ok(/Paket-4-Messung/.test(w.rt.__logs.join('\n')) && /Hauptkennzahl/.test(w.rt.__logs.join('\n')));
+  // Paket 5: erweiterte Kandidaten in Arm B, ohne Urteil der App, gleiche Fallmenge
+  st = w.rt.qualitaetPaket5(); runs = 1;
+  while (weiter().length && runs < 120) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  assert.ok(!st.error, st.error);
+  const r5 = st.result;
+  assert.ok(r5.paket4 && r5.paket5 && r5.a.case_fp === r.a.case_fp && typeof r5.cmp.verdict === 'string', JSON.stringify(r5.cmp && r5.cmp.verdict));
+  assert.ok(!r5.b.stage_ms || typeof r5.b.stage_ms === 'object');
+  assert.ok(!Object.keys(r5.b.per_case).some((id) => typeof r5.b.per_case[id].new_false_all === 'number'), 'ohne Urteil der App');
+  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
+  w.rt.__logs.length = 0;
+  w.rt.qualitaetZeigen();
+  assert.ok(/Paket-5-Messung/.test(w.rt.__logs.join('\n')) && /Ergebnis nach der vorab festgelegten Regel/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+});
+
+test('Erweiterte Kandidaten: Wunsch als Karte und Suche je Teilanforderung bringen neue Tickets; Stream nur aus den ursprünglichen; ohne KI unverändert', () => {
+  const rt = ragWorld({}).rt;
+  const row = (id, n) => ({ source: 'jira', doc_id: id, chunk_id: id + '#' + (n || 0), title: id, text: 't', rrf: 0.01 });
+  const found = { rows: [row('A-1'), row('A-2')] };
+  const searched = [], gen = [];
+  const c = {
+    llm: { available: true, generate: (prompt) => {
+      gen.push(prompt);
+      if (/Unten steht ein Wunsch an ein IT-Projekt/.test(prompt)) return JSON.stringify({ request: 'Card request', keywords: ['Leergut / empties'] });
+      return JSON.stringify({ items: [{ text: 'Teil eins Leergut' }, { text: 'Teil zwei Feiertage' }] });
+    } },
+    retriever: { search: (q, o) => {
+      searched.push({ q, exclude: o.exclude });
+      if (/Card request/.test(q)) return { rows: [row('A-1'), row('C-1'), row('C-1', 1)] };
+      if (/Teil eins/.test(q)) return { rows: [row('A-2'), row('P-1'), row('X-9')] };
+      return { rows: [row('C-1'), row('P-2')] };
+    } },
+    access: { filter: (rows) => rows.filter((r) => r.doc_id !== 'X-9') },
+  };
+  const ex = rt.ragExpand_(c, 'Wunsch mit Leergut und Feiertagen', found, ['jira'], ['jira:Z-1']);
+  assert.strictEqual(JSON.stringify(ex.docs), JSON.stringify(['jira:C-1', 'jira:P-1', 'jira:P-2']), 'neue Tickets, jedes nur einmal, Gesperrtes nie');
+  assert.strictEqual(ex.rows.length, 2 + 4, 'ursprüngliche Abschnitte plus alle Abschnitte der neuen Tickets');
+  assert.ok(searched.every((x) => x.exclude[0] === 'jira:Z-1'), 'Ausgeblendetes bleibt in jeder Zusatzsuche ausgeblendet');
+  assert.strictEqual(ex.parts.length, 2, 'die Zerlegung geht an das Urteil weiter');
+  const orig = rt.ragOrigRows_(ex.rows.slice().reverse(), found.rows);
+  assert.strictEqual(orig.map((r) => r.doc_id).join(), 'A-2,A-1', 'Stream-Zuordnung nur aus den ursprünglichen Kandidaten, Reihenfolge des Rerankers');
+  const off = rt.ragExpand_(Object.assign({}, c, { llm: { available: false } }), 'x', found, ['jira'], []);
+  assert.strictEqual(off.rows, found.rows);
+  const bad = rt.ragExpand_(Object.assign({}, c, { llm: { available: true, generate: () => 'kein JSON' } }), 'x', found, ['jira'], []);
+  assert.strictEqual(bad.rows.length, 2, 'Antwort der KI unbrauchbar: ursprüngliche Kandidaten');
 });
 
 test('Diagnose: Selbstprüfung ersetzt jedes fremde Wort und jede Ticketnummer, Pseudonyme bleiben', () => {
