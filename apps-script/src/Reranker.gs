@@ -23,8 +23,8 @@ var RERANK_RECORDS_ = 200;      // höchstens so viele Datensätze je Aufruf der
  * Bewertet wird je Ticket/Seite (alle Kandidaten der Suche, nicht nur die ersten), mit Titel, Karte und Originaltext.
  * Liefert {rows, used, note}; rows tragen rerank (0 bis 1) oder null.
  */
-function rerank_(c, query, rows) {
-  var s = c.settings, mode = s.reranker || 'auto';
+function rerank_(c, query, rows, opts) {
+  var s = c.settings, mode = s.reranker || 'auto', only = !!(opts && opts.rankingOnly); // rankingOnly: nie Gemini (z. B. je Teilanforderung)
   var out = { rows: rows, used: 'none', note: '' };
   rows.forEach(function (r) { r.rerank = null; });
   if (!rows.length || mode === 'none' || !s.vertexProjectId) return out;
@@ -54,12 +54,12 @@ function rerank_(c, query, rows) {
       // Berechtigung oder Freischaltung; eine Überlast (429, 5xx) oder eine zu große Anfrage betrifft nur diesen Aufruf.
       if (/HTTP (401|403|404)\b/.test(String(exc.message))) { try { cache.put('rerank:aus', '1', 600); } catch (e) { /* egal */ } }
       out.note = 'Reranker (Vertex Ranking API) nicht erreichbar: ' + exc.message;
-      if (mode === 'ranking') return out;
+      if (mode === 'ranking' || only) return out;
     }
   } else if (mode !== 'gemini') {
     out.note = 'Reranker (Vertex Ranking API) war zuletzt nicht erreichbar, nächster Versuch in wenigen Minuten.';
   }
-  if (!c.llm.available) return out;
+  if (!c.llm.available || only) return out;
   var g = geminiRerank_(c, query, rows.filter(function (r) { return r.lead !== false; }));
   if (g.note) out.note = (out.note ? out.note + ' ' : '') + g.note;
   if (Object.keys(g.scores).length) apply(g.scores, 'gemini');

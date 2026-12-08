@@ -1102,6 +1102,105 @@ test('Streams: mit Reranker zählt dessen Reihenfolge, nicht die rohe Ähnlichke
   assert.ok(ex.candidates.every((x) => x.id !== 'Logistik'), JSON.stringify(ex));
 });
 
+test('Aufteilung nach Stream: Teile in verschiedenen Streams ergeben je Stream ein Ticket; Vorhandenes und offene Teile werden nie still zugeschlagen', () => {
+  const rt = createRuntime({});
+  const D = { id: 'Disposition', name: 'Disposition' }, L = { id: 'Logistik', name: 'Logistik' };
+  const items = [
+    { text: 'Der Bestellvorschlag soll Wetterdaten je Region nutzen', status: 'new', streams: [D] },
+    { text: 'Rollcontainer beim Abladen per Scan zählen!', status: 'partial', streams: [L] },
+    { text: 'Leergut am Automaten zählen', status: 'exists', streams: [L] },
+    { text: 'Die Filiale bekommt eine Nachricht', status: 'new', streams: [], stream_open: true, stream_candidates: [D, L, { id: 'Kasse' }, { id: 'X' }] },
+    { text: 'Feiertage je Land berücksichtigen.', status: 'new', streams: [D] }];
+  const s = rt.streamSplit_(items);
+  assert.strictEqual(s.proposed, true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.tickets.map((t) => [t.stream, t.parts]))), [['Disposition', [1, 5]], ['Logistik', [2]]], JSON.stringify(s));
+  assert.strictEqual(s.tickets[0].text, 'Der Bestellvorschlag soll Wetterdaten je Region nutzen. Feiertage je Land berücksichtigen.');
+  assert.strictEqual(s.tickets[1].text, 'Rollcontainer beim Abladen per Scan zählen.', 'Satzende vereinheitlicht');
+  assert.ok(!JSON.stringify(s.tickets).includes('Leergut'), 'was es schon gibt, kommt in kein Teil-Ticket');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(s.open.map((o) => [o.part, o.candidates.length]))), [[4, 3]], 'offener Teil gesondert, höchstens drei Kandidaten');
+  // Alles in einem Stream: kein Vorschlag
+  assert.strictEqual(rt.streamSplit_([items[0], items[4]]).proposed, false);
+});
+
+test('Aufteilung mit Gemini: nur bei unklarem Stream, nur Streams aus den Kandidaten, Personendaten geschwärzt; sonst kein Vorschlag', () => {
+  const rt = createRuntime({});
+  const prompts = [];
+  let reply = null;
+  const c = { settings: { streamDescriptions: '{"Disposition": "Bestellung und Bestand der Filialen"}' },
+    llm: { available: true, generate: (p) => { prompts.push(p); if (reply instanceof Error) throw reply; return typeof reply === 'string' ? reply : JSON.stringify(reply); } } };
+  const cand = (id, ex) => ({ id, name: id, share: 30, examples: ex });
+  const openSc = { assigned: [], open: true, candidates: [cand('Disposition', ['ADFCR-7']), cand('Logistik', ['ADFCR-9']), cand('Kasse', []), cand('Vierter', [])] };
+  const one = { items: [{ text: 'ganzer Wunsch', status: 'new', streams: [], stream_open: true, stream_candidates: [] }], overall: { state: 'neu' } };
+  const rows = [{ source: 'jira', doc_id: 'ADFCR-7', title: 'Feiertage im Bestellvorschlag' }, { source: 'confluence', doc_id: '55', title: 'Seite' },
+    { source: 'jira', doc_id: 'ADFCR-9', title: 'Leergut Rücknahme' }];
+  const text = 'Der Bestellvorschlag soll Wetterdaten je Region nutzen. Im Wareneingang Rollcontainer per Scan zählen. Rückfragen an max@firma.at.';
+  reply = { tickets: [
+    { stream: 'disposition', text: 'Der Bestellvorschlag soll Wetterdaten je Region nutzen.' },
+    { stream: 'Logistik', text: 'Im Wareneingang Rollcontainer per Scan zählen.' },
+    { stream: 'Erfunden', text: 'Ein Stream, den es in der Liste nicht gibt.' },
+    { stream: 'Logistik', text: 'kurz' }], why: 'Zwei Bereiche: Disposition und Wareneingang.' };
+  const g = rt.streamSplitPlan_(c, text, openSc, one, rows);
+  assert.strictEqual(prompts.length, 1);
+  assert.ok(g.proposed && g.source === 'gemini', JSON.stringify(g));
+  assert.deepStrictEqual([...g.tickets.map((t) => t.stream)], ['Disposition', 'Logistik'], 'Groß/klein egal, erfundener Stream und zu kurzer Text fallen weg');
+  assert.strictEqual(g.why, 'Zwei Bereiche: Disposition und Wareneingang.');
+  const p = prompts[0];
+  assert.ok(!/max@firma\.at/.test(p) && /\[E-Mail\]/.test(p), 'Personendaten geschwärzt');
+  assert.ok(/- Disposition: Bestellung und Bestand der Filialen \| Beispiele: ADFCR-7 „Feiertage im Bestellvorschlag“/.test(p), p);
+  assert.ok(/- Logistik \| Beispiele: ADFCR-9 „Leergut Rücknahme“/.test(p) && /- Kasse/.test(p) && !/Vierter/.test(p), 'höchstens drei Kandidaten');
+  // Gemini sieht keinen Grund zu teilen: ein Ticket, kein Vorschlag
+  reply = { tickets: [{ stream: 'Disposition', text: 'Der ganze Wunsch gehört zur Disposition.' }], why: '' };
+  assert.strictEqual(rt.streamSplitPlan_(c, text, openSc, one, rows).proposed, false);
+  // Kaputte Antwort und nicht erreichbare KI: kein Vorschlag, kein Absturz
+  reply = 'kein json';
+  assert.strictEqual(rt.streamSplitPlan_(c, text, openSc, one, rows).proposed, false);
+  reply = new rt.LlmUnavailable('Tageslimit');
+  assert.strictEqual(rt.streamSplitPlan_(c, text, openSc, one, rows).proposed, false);
+  // Kein Aufruf, wenn der Stream klar ist, alles schon abgedeckt ist, die KI fehlt oder die Teile schon teilen
+  const before = prompts.length;
+  const clear = { assigned: [cand('Disposition', [])], open: false, candidates: [cand('Disposition', []), cand('Logistik', [])] };
+  assert.strictEqual(rt.streamSplitPlan_(c, text, clear, one, rows).proposed, false);
+  assert.strictEqual(rt.streamSplitPlan_(c, text, openSc, { items: one.items, overall: { state: 'abgedeckt' } }, rows).proposed, false);
+  assert.strictEqual(rt.streamSplitPlan_({ settings: {}, llm: { available: false } }, text, openSc, one, rows).proposed, false);
+  const twoParts = { items: [{ text: 'A ist neu', status: 'new', streams: [{ id: 'Disposition' }] }, { text: 'B ist neu', status: 'new', streams: [{ id: 'Logistik' }] }], overall: { state: 'neu' } };
+  assert.strictEqual(rt.streamSplitPlan_(c, text, openSc, twoParts, rows).source, 'teile');
+  assert.strictEqual(prompts.length, before, 'kein Gemini-Aufruf in diesen Fällen');
+  // Zwei Streams zugleich zugeordnet: Gemini teilt entlang dieser beiden
+  reply = { tickets: [{ stream: 'Disposition', text: 'Teil für die Disposition.' }, { stream: 'Logistik', text: 'Teil für die Logistik.' }] };
+  const both = { assigned: [cand('Disposition', []), cand('Logistik', [])], open: false, candidates: [] };
+  assert.strictEqual(rt.streamSplitPlan_(c, text, both, one, rows).tickets.length, 2);
+});
+
+test('Aufteilung im Abgleich: Antwort trägt den Vorschlag, je Teil sortiert nur die Ranking API (nie Gemini)', () => {
+  const w = ragWorld();
+  const ranks = [];
+  // Die Ranking API urteilt je Anfrage: Leergut gehört zur Logistik (ADFCR-9), der Bestellvorschlag zur Disposition (ADFCR-7/8).
+  const score = (q, id) => (/Leergut/.test(q) && !/Bestellvorschlag/.test(q) ? (/ADFCR-9/.test(id) ? 0.9 : 0.05) : /Bestellvorschlag/.test(q) && !/Leergut/.test(q) ? (/ADFCR-9/.test(id) ? 0.05 : 0.9) : 0.5);
+  withRanker(w, (body) => ({ code: 200, text: JSON.stringify({ records: body.records.map((r) => ({ id: r.id, score: score(body.query, r.id) })) }) }), ranks);
+  const inner = w.rt.UrlFetchApp.fetch;
+  const rerankPrompts = [];
+  const reply = (obj) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] }), getHeaders: () => ({}) });
+  w.rt.UrlFetchApp.fetch = (url, req) => {
+    if (/:generateContent$/.test(url)) {
+      const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
+      if (/fachliche Teilanforderungen/.test(prompt)) return reply({ items: [{ text: 'Bestellvorschlag mit Feiertagen je Land' }, { text: 'Leergut am Automaten zählen' }] });
+      if (/Prüfe für jede Teilanforderung/.test(prompt)) return reply({ items: [{ part: 1, verdict: 'kein_treffer' }, { part: 2, verdict: 'kein_treffer' }] });
+      rerankPrompts.push(prompt);
+    }
+    return inner(url, req);
+  };
+  w.rt.abgleichEinrichten();
+  const res = call(w.rt, 'POST', '/abgleich', { text: ['Wir brauchen Feiertage je Land im Bestellvorschlag. Außerdem soll Leergut am Automaten gezählt werden.'], modus: ['pruefen'] }).ctx.result;
+  assert.ok(res.split && typeof res.split.proposed === 'boolean' && Array.isArray(res.split.tickets), JSON.stringify(res.split));
+  assert.ok(ranks.length >= 3, 'Ranking API für den ganzen Wunsch und je Teil: ' + ranks.length);
+  assert.strictEqual(rerankPrompts.filter((p) => /Bewerte|Relevanz/.test(p)).length, 0, 'je Teil kein Gemini als Reranker');
+  res.points.items.forEach((it) => assert.ok(Array.isArray(it.stream_candidates) && it.stream_candidates.length <= 3));
+  // Je Teil ein klarer Stream: Vorschlag aus den Teilanforderungen, ohne weiteren Gemini-Aufruf
+  assert.ok(res.split.proposed && res.split.source === 'teile', JSON.stringify(res.split));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(res.split.tickets.map((t) => [t.name, t.parts]))), [['Disposition', [1]], ['Logistik', [2]]]);
+  assert.ok(!rerankPrompts.some((p) => /Ein Wunsch an die Zentrale passt nicht eindeutig/.test(p)), 'kein Gemini-Aufruf zur Aufteilung');
+});
+
 test('Messung ehrlich: Duplikat-Recall nur über Duplikat-Links, Urteil der App für falsches „gibt es schon“, Stream-Vergleich nur über Wünsche', () => {
   const { evalWorld } = require('./eval');
   const w = evalWorld();

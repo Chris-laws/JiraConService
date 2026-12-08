@@ -232,6 +232,7 @@ button.pt-ref:hover, a.pt-ref:hover { text-decoration-color: currentColor; }
 .hit-top span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hit-top .mono, .hit-top [aria-hidden] { flex: none; }
 .hit-title { grid-column: 2; font-weight: 600; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-plan .hit-title { white-space: normal; overflow-wrap: anywhere; }
 .hit-text { grid-column: 2; font-size: 14px; line-height: 1.5; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hit-score { grid-column: 3; grid-row: 1 / span 3; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 84px; }
 .hit-score b { font-size: 14px; font-weight: 500; color: var(--ink-3); }
@@ -1274,7 +1275,7 @@ p_duplicate: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Sieh dir das bit
 p_similar: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Es ist kein Duplikat, behandelt aber ein sehr ähnliches Thema.',
 p_new: 'Kein Ticket und keine Seite ist diesem Anliegen wirklich ähnlich.', p_new_rel: 'Am Rand verwandt ist {c} <b>{id}</b> „{title}“.',
 p_counts: 'Insgesamt gefunden: {list}.', n_dup: ['1 Duplikat', '{n} Duplikate'], n_sim: ['1 sehr ähnlicher Eintrag', '{n} sehr ähnliche Einträge'], n_rel: ['1 verwandter Eintrag', '{n} verwandte Einträge'], and: 'und',
-p_stream: 'Thematisch gehört das in den Stream <b>{name}</b> ({n} %).', p_epic: 'Passendes Epic: <b>{id}</b>.',
+p_stream: 'Thematisch gehört das in den Stream <b>{name}</b> ({n} %).', split_lead: 'Der Wunsch gehört nicht eindeutig zu einem Stream. Vorschlag: in {n} Tickets aufteilen.', split_check: 'Einzeln prüfen', split_write: 'Einzeln formulieren', split_open: 'Stream offen', split_parts: 'Teilpunkt {list}', split_maybe: 'Am ehesten {list}', p_epic: 'Passendes Epic: <b>{id}</b>.',
 how_both: 'Stichwörter und Bedeutung', how_lex: 'Nur Stichwörter', how_vec: 'Nur Bedeutung',
 rr_ranking: 'Reranker', rr_gemini: 'Sortiert von Gemini', rr_none: 'Ohne Reranker', spots: '{n} Stellen in {s}',
 hits: 'Quellen', show_all: 'Alle {n} zeigen', show_less: 'Weniger zeigen', no_hits: 'Nichts Passendes gefunden',
@@ -1355,7 +1356,7 @@ p_duplicate: 'The closest one is {c} <b>{id}</b> “{title}”. Please look at i
 p_similar: 'The closest one is {c} <b>{id}</b> “{title}”. It is not a duplicate but covers a very similar topic.',
 p_new: 'No ticket and no page is really similar to this request.', p_new_rel: 'Loosely related: {c} <b>{id}</b> “{title}”.',
 p_counts: 'Found in total: {list}.', n_dup: ['1 duplicate', '{n} duplicates'], n_sim: ['1 very similar entry', '{n} very similar entries'], n_rel: ['1 related entry', '{n} related entries'], and: 'and',
-p_stream: 'Topic-wise this belongs to the stream <b>{name}</b> ({n}%).', p_epic: 'Matching epic: <b>{id}</b>.',
+p_stream: 'Topic-wise this belongs to the stream <b>{name}</b> ({n}%).', split_lead: 'The request does not clearly belong to one stream. Suggestion: split it into {n} tickets.', split_check: 'Check separately', split_write: 'Write separately', split_open: 'Stream open', split_parts: 'Sub-point {list}', split_maybe: 'Most likely {list}', p_epic: 'Matching epic: <b>{id}</b>.',
 how_both: 'Keywords and meaning', how_lex: 'Keywords only', how_vec: 'Meaning only',
 rr_ranking: 'Reranker', rr_gemini: 'Ordered by Gemini', rr_none: 'No reranker', spots: '{n} passages in {s}',
 hits: 'Sources', show_all: 'Show all {n}', show_less: 'Show fewer', no_hits: 'Nothing suitable found',
@@ -1545,7 +1546,8 @@ var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]
 if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
 var out = '<p class="prose">' + p + '</p>';
 if (v.state === 'widerspruch' || v.state === 'unklar') out += '<div class="note">' + icon('alert') + '<p>' + t(v.state === 'widerspruch' ? 'v_conflict' : 'v_unclear') + '</p></div>';
-if (r.streams && r.streams.length) {
+if (r.split && r.split.proposed) out += splitHtml(turn);
+else if (r.streams && r.streams.length) {
 out += '<p class="prose">' + t('p_stream', { name: esc(r.streams[0].name), n: num(r.streams[0].share) }) +
 (r.epics && r.epics.length ? ' ' + t('p_epic', { id: esc(r.epics[0].name || r.epics[0].id) }) : '') + '</p>';
 }
@@ -1558,6 +1560,31 @@ var seeFirst = key === 'req_anyway' && url;
 var see = url ? '<a class="btn' + (seeFirst ? ' btn-primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + t(top.source === 'confluence' ? 'see_conf' : board ? 'see_board' : 'see_jira') + '</span></a>' : '';
 var req = r.draft ? '<button type="button" class="btn' + (seeFirst ? '' : ' btn-primary') + '" data-go="/anforderung">' + icon('draft') + '<span>' + t('draft_open') + '</span></button>' : wishBtn(turn, key, !seeFirst);
 return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + out + '<div class="acts">' + (seeFirst ? see + req : req + see) + '</div></div>';
+}
+function splitHtml(turn) {
+var sp = turn.result.split, go = turn.form.modus === 'wunsch' ? 'split_write' : 'split_check';
+var row = function (n, top, title, sub, btn) {
+return '<li class="hit tp"><div class="hit-main is-static"><span class="hit-no" aria-hidden="true">' + n + '</span><span class="hit-top">' + icon('route') + '<span>' + top + '</span></span>' +
+'<span class="hit-title">' + title + '</span>' + (sub ? '<span class="hit-text">' + sub + '</span>' : '') + (btn ? '<span class="hit-score">' + btn + '</span>' : '') + '</div></li>';
+};
+var rows = sp.tickets.map(function (tk, i) {
+return row(i + 1, esc(tk.name || tk.stream), esc(tk.text), tk.parts && tk.parts.length ? esc(t('split_parts', { list: tk.parts.join(', ') })) : '',
+'<button type="button" class="btn" data-split="' + turn.id + ':' + i + '">' + icon('draft') + '<span>' + t(go) + '</span></button>');
+}).concat((sp.open || []).map(function (o, k) {
+var c = (o.candidates || []).map(function (x) { return x.name || x.id; }).filter(Boolean);
+return row(sp.tickets.length + k + 1, t('split_open'), esc(o.text), c.length ? esc(t('split_maybe', { list: c.join(', ') })) : '', '');
+}));
+return '<p class="prose">' + t('split_lead', { n: num(sp.tickets.length) }) + (sp.why ? ' ' + esc(sp.why) : '') + '</p><ol class="hits split-plan">' + rows.join('') + '</ol>';
+}
+function splitTurn(tw, i) {
+var sp = tw && tw.result && tw.result.split, tk = sp && sp.tickets[i];
+if (!tk || S.busy) return;
+var turn = { id: ++S.seq, form: { text: tk.text, modus: tw.form.modus, country: tw.form.country || S.form.country, quellen: tw.form.quellen.slice() }, state: 'run', step: 0, all: false };
+S.busy = true;
+S.focus = turn.id; S.insp = null; S.preview = null; S.clarify = 0; S.reqTab = 'krit'; previewSeq++;
+M.morph(function () { S.turns = [turn]; drawMain(); }, { type: 'dock' });
+drawInsp(); drawHist();
+runTurn(turn);
 }
 function clarifyHtml(turn) {
 var c = turn.clarify;
@@ -2638,6 +2665,7 @@ if (el.hasAttribute('data-copy-tests') && ts) { copyText(testsText(ts), el, 'cop
 if (el.hasAttribute('data-hit')) { openInsp(+el.getAttribute('data-turn'), 'hit', +el.getAttribute('data-hit'), el.classList.contains('cite') ? document.querySelector('[data-hit-row="' + el.getAttribute('data-turn') + '-' + el.getAttribute('data-hit') + '"] .hit-main') : el); return; }
 if (el.hasAttribute('data-draft')) { if (wide()) { S.reqTab = 'text'; drawInsp(); } else openInsp(+el.getAttribute('data-turn'), 'draft', 0, el); return; }
 if (el.hasAttribute('data-insp-close')) { closeInsp(); return; }
+if (el.hasAttribute('data-split')) { var sv = el.getAttribute('data-split').split(':'); splitTurn(turnById(sv[0]), +sv[1]); return; }
 if (el.hasAttribute('data-as-wish')) {
 var tw = turnById(el.getAttribute('data-as-wish'));
 if (!tw || S.busy || !tw.result) return;

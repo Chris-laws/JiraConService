@@ -148,6 +148,8 @@ function ragAnalyse_(c, text, modus, opts) {
   var cover = points.overall.covering[0] || null;
   var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb });
   var streams = sc.assigned, basis = streams.length ? 'tickets' : 'none';
+  // Nicht eindeutig einem Stream zuzuordnen: Vorschlag, den Wunsch auf mehrere Tickets je Stream aufzuteilen.
+  var split = streamSplitPlan_(c, text, sc, points, rr.rows);
   var out = {
     query: text, modus: modus, sources: sources,
     search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: rr.note, passages: found.rows.length, ms: 0,
@@ -155,7 +157,7 @@ function ragAnalyse_(c, text, modus, opts) {
     verdict: { level: level, duplicates: n('duplicate'), similar: n('similar'), related: n('related'),
       top: cover ? { id: cover.id, title: cover.title, url: cover.url, source: cover.source } : null,
       state: state, label: points.overall.label, coverage: points.coverage },
-    hits: hits, streams: streams, stream_basis: basis, stream_open: sc.open, stream_note: sc.reason, stream_candidates: sc.candidates,
+    hits: hits, streams: streams, stream_basis: basis, stream_open: sc.open, stream_note: sc.reason, stream_candidates: sc.candidates, split: split,
     epics: neighbourVote_(hits, 'epic'), draft: null, guide: null,
     points: points
   };

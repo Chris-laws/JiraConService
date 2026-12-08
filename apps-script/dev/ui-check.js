@@ -176,6 +176,17 @@ function audit() {
     await check(page, 'Treffer ' + tag);
     await page.keyboard.press('Escape');
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt den Detailbereich nicht'));
+    // Aufteilung nach Stream: zwei neue Teile in verschiedenen Streams, Vorschlag im Chat, ein Teil-Ticket einzeln prüfen
+    await page.fill('#text', 'Der Bestellvorschlag soll Wetterdaten je Region nutzen. Im Wareneingang sollen Rollcontainer beim Abladen per Scan gezählt werden. ' + EVIL);
+    await page.click('#composer button[type=submit]');
+    await page.waitForSelector('#main .split-plan [data-split]', { timeout: 8000 }).catch(() => note('js', ['.split-plan'], tag, 'kein Vorschlag zur Aufteilung'));
+    await page.waitForTimeout(900);
+    await check(page, 'Aufteilung ' + tag);
+    if (w === 1440 && theme === 'light' && lang !== 'en' && process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/aufteilung-1440.png', fullPage: false });
+    if (w === 375 && theme === 'dark' && lang !== 'en' && process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/aufteilung-375-dunkel.png', fullPage: false });
+    await page.locator('#main [data-split]').first().click();
+    await page.waitForFunction(() => { const h = document.querySelector('[id^=h-verdict]'); return h && !document.querySelector('.split-plan') && !document.querySelector('.think'); }, null, { timeout: 8000 })
+      .catch(() => note('js', ['[data-split]'], tag, 'Teil-Ticket startet keine eigene Prüfung'));
     // Wunsch: erst prüfen, dann per Knopf in derselben Antwort zum Wunsch machen (Stream, Entwurf, Vorbilder)
     await page.fill('#text', 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben ' + EVIL +
       '. Außerdem soll das Palettenetikett beim Wareneingang gescannt werden. Die offene Restmenge soll beim Lieferanten angefragt werden.');
