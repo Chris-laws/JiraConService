@@ -64,6 +64,10 @@ function utf8Len_(text) {
   var n = text.length;
   for (var i = 0; i < text.length; i++) {
     var c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      var d = text.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { n += 2; i += 1; continue; } // Paar (z. B. Emoji): 4 Bytes für 2 Einheiten
+    }
     if (c > 0x7f) n += c > 0x7ff ? 2 : 1;
   }
   return n;
@@ -91,13 +95,17 @@ DriveStore.prototype.folder_ = function () {
 DriveStore.prototype.file_ = function (name) {
   if (!this.listed) {
     var it;
-    try { it = this.folder_().getFiles(); } catch (exc) {
+    // getFiles liefert auch Dateien im Papierkorb: die dürfen nie gelesen oder wiederverwendet werden.
+    try { it = this.folder_().searchFiles('trashed = false'); } catch (exc) {
       if (exc instanceof SourceUnavailable) throw exc;
       throw new SourceUnavailable('Speicher-Ordner nicht lesbar: ' + safeFetchMessage_(exc));
     }
     while (it.hasNext()) {
       var f = it.next(), n = f.getName();
-      if (STORE_FILE_.test(n) && !(n in this.files)) this.files[n] = f;
+      if (!STORE_FILE_.test(n)) continue;
+      // Zwei Dateien mit gleichem Namen (gleichzeitige Läufe): die zuletzt geänderte gilt.
+      if (n in this.files && this.files[n].getLastUpdated() >= f.getLastUpdated()) continue;
+      this.files[n] = f;
     }
     this.listed = true;
   }
@@ -325,11 +333,14 @@ DriveStore.prototype.putIndexFile_ = function (text) {
   if (bytes > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(bytes / 1e6) + ' MB)');
   var f = this.file_(name);
   if (f && (f.getSize() !== bytes || ixBadList_().indexOf(hash) >= 0)) {
-    ixClearBad_(hash);
+    // Erst die neue Datei vollständig anlegen, dann die kaputte in den Papierkorb und aus der Merkliste.
+    var fresh = this.folder_().createFile(name, text, 'application/json');
+    if (fresh.getSize() !== bytes) { fresh.setTrashed(true); throw new SourceUnavailable('Indexdatei ' + name + ' ließ sich nicht vollständig schreiben (' + fresh.getSize() + ' von ' + bytes + ' Bytes)'); }
     f.setTrashed(true);
-    delete this.files[name];
+    ixClearBad_(hash);
+    this.files[name] = fresh; this.ixWritten = (this.ixWritten || 0) + 1;
     this.ixRepaired = (this.ixRepaired || 0) + 1;
-    f = null;
+    return { id: fresh.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
   }
   if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
   return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };

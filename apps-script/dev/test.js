@@ -2221,6 +2221,9 @@ test('Index: unvollständig oder falsch geschriebene Indexdatei (Abbruch beim An
       f.text = kind === 'abgeschnitten' ? f.text.slice(0, Math.floor(f.text.length / 2)) : f.text.replace(/\d/, (d) => String((+d + 1) % 10));
     });
     w.rt.__cache.advance(4000);
+    const pr = w.rt.indexPruefen();
+    assert.ok(pr.bad.length >= 10 && pr.bad.every((x) => /^(lex|cont)-/.test(x)), kind + ': indexPruefen findet die defekten Dateien: ' + pr.bad.length + ' ' + JSON.stringify(pr.bad.slice(0, 2)));
+    assert.ok(pr.ok > 0);
     const bad = call(w.rt, 'POST', '/abgleich', { text: [WISH] });
     assert.ok(/beschädigt/.test(JSON.stringify(bad.ctx)), kind + ': Fehler wird gemeldet');
     // Neubau mit unverändertem Bestand: gleiche Namen, aber die kaputten Dateien werden neu geschrieben.
@@ -2231,7 +2234,46 @@ test('Index: unvollständig oder falsch geschriebene Indexdatei (Abbruch beim An
     const ok = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
     assert.ok(ok && ok.hits && ok.hits.length, kind + ': Suche geht wieder');
     assert.strictEqual(w.rt.ixBadList_().length, 0, 'Liste der defekten Dateien wieder leer');
+    assert.strictEqual(w.rt.indexPruefen().bad.length, 0, 'danach alles in Ordnung');
   }
+});
+
+test('Index: Emoji im Text gilt nicht als unvollständig; Dateien im Papierkorb und ältere Doppel werden nie gelesen', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.board[1].fields.description = 'Freigabe 👍 für den Bestellvorschlag 🚀, Umlaute äöü und € bleiben';
+  w.rt.abgleichEinrichten();
+  const r = w.rt.indexBuild_(w.rt.buildContainer(), { full: true });
+  assert.strictEqual(r.repaired, 0, 'nichts ersetzt: ' + r.repaired);
+  assert.strictEqual(w.rt.utf8Len_('a😀ä€'), Buffer.byteLength('a😀ä€', 'utf8'));
+  // Kaputte Kopie im Papierkorb und älteres Doppel vorne im Ordner: der Speicher nimmt die gültige Datei.
+  const m = JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-' + ixPointer(w).main.hash + '.json').text);
+  const name = 'reqalign-ix-' + m.files['lex-0'].hash + '.json';
+  const good = w.drive['speicher-ordner-1'].find((f) => f.name === name);
+  w.drive['speicher-ordner-1'].unshift({ name, text: good.text.slice(0, 5), trashed: true, updated: new Date(Date.now() + 60000) });
+  w.drive['speicher-ordner-1'].unshift({ name, text: good.text.slice(0, 7), updated: new Date(0) });
+  const store = w.rt.buildContainer().store;
+  assert.strictEqual(store.file_(name).getSize(), Buffer.byteLength(good.text, 'utf8'), 'die gültige, zuletzt geänderte Datei');
+});
+
+test('Qualitätsprüfung: beschädigter Index wird höchstens zweimal neu gebaut, dann hält sie mit Meldung an; Messung beginnt nach dem Neubau von vorn', () => {
+  const w = cardsWorld();
+  w.llm = (prompt) => (/### ADF-\d+/.test(prompt) ? w.writer(prompt) : JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. ' + Math.random() }));
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
+  const inner = w.rt.evalRun_;
+  let broken = false;
+  w.rt.evalRun_ = (c, opts) => { if (broken) throw new w.rt.SourceUnavailable('Indexdatei lex-1 ist beschädigt oder fehlt.'); let k = 0; return inner(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 3 ? Infinity : 0) } })); };
+  let st = w.rt.qualitaetPruefen();
+  while (weiter().length && st.step !== 'messen') st = w.rt.qualitaetWeiter();
+  st = w.rt.qualitaetWeiter();
+  assert.ok(st.from > 0 && st.carry, 'Messung läuft');
+  broken = true;
+  const steps = [];
+  for (let i = 0; i < 40 && weiter().length; i++) { st = w.rt.qualitaetWeiter(); steps.push(st.step); }
+  assert.strictEqual(weiter().length, 0, 'angehalten');
+  assert.ok(st.step === 'fertig' && /ohne Fortschritt/.test(st.error), JSON.stringify([st.step, st.error, steps]));
+  assert.strictEqual(steps.filter((x) => x === 'index').length, 2, 'genau zwei Neubauten: ' + steps.join(','));
+  assert.ok(/auch nach 2 Index-Neubauten/.test(st.log.join('\n')), st.log.join('\n'));
+  assert.ok(steps.length < 20, 'kein stundenlanger Kreis: ' + steps.length);
 });
 
 test('Index: abgebrochener Aufbau lässt den alten Index aktiv und macht beim nächsten Lauf weiter; Aufräumen nur Unbenutztes', () => {
@@ -2619,10 +2661,10 @@ test('Qualitätsprüfung: läuft der Abgleich, wartet die Etappe; Wilson-Bereich
   const lockBusy = w.rt.LockService.getScriptLock;
   w.rt.LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock: () => {} });
   const st = w.rt.qualitaetPruefen();
-  assert.strictEqual(st.step, 'karten');
-  assert.ok(/Abgleich läuft gerade/.test(st.log.join('\n')));
+  assert.strictEqual(st, null, 'nichts gestartet, kein Stand verändert');
+  assert.ok(/nicht gestartet: Abgleich oder eine andere Etappe läuft gerade\. Bitte in fünf Minuten/.test(w.rt.__logs.join('\n')));
   assert.strictEqual(w.prompts.length, 0, 'nichts gemacht');
-  assert.strictEqual(w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter').length, 1, 'nächste Etappe geplant');
+  assert.strictEqual(w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter').length, 0, 'von Hand: kein Auslöser, der ins Leere läuft');
   w.rt.LockService.getScriptLock = lockBusy;
   const b = w.rt.qualWilson_(0.7, 100);
   assert.ok(Math.abs(b[0] - 0.604) < 0.002 && Math.abs(b[1] - 0.781) < 0.002, JSON.stringify(b));

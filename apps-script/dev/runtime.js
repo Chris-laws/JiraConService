@@ -184,7 +184,7 @@ function createRuntime(options) {
         if (!options.drive || !options.drive[id]) throw new Error('Drive ist lokal nicht verfügbar');
         const mkFile = (f) => {
           const blobOf = () => { const b = fakeBlob(f.name, f.text || ''); b._entries = f.entries; return b; };
-          return { getName: () => f.name, getSize: () => Buffer.byteLength(f.text || '', 'utf8'), getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
+          return { getName: () => f.name, isTrashed: () => !!f.trashed, getSize: () => Buffer.byteLength(f.text || '', 'utf8'), getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
             getId: () => 'id-' + f.name, setTrashed: (on) => { if (on) { const i = options.drive[id].indexOf(f); if (i >= 0) options.drive[id].splice(i, 1); options.trashed = (options.trashed || 0) + 1; } }, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
         };
         return { getFilesByName: (name) => {
@@ -195,6 +195,10 @@ function createRuntime(options) {
           const f = { name, text, mime, updated: new Date(), writes: 1 };
           options.drive[id].push(f);
           return mkFile(f);
+        }, searchFiles: (q) => {
+          // wie Drive: Dateien im Papierkorb (trashed: true) nur ohne Filter
+          const list = options.drive[id].filter((f) => !(q === 'trashed = false' && f.trashed));
+          return { hasNext: () => list.length > 0, next: () => mkFile(list.shift()) };
         }, getFiles: () => {
           const list = options.drive[id].slice();
           return { hasNext: () => list.length > 0, next: () => {

@@ -70,7 +70,7 @@ function kartenErzeugen() {
   var todo = open(), embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
   try {
     for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
-      if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
+      if (Date.now() > (QUAL_DEADLINE_ ? QUAL_DEADLINE_ - 60000 : started + CARDS_SECONDS_ * 1000)) { stopped = 'Zeit'; break; } // Platz für den letzten Aufruf
       var batch = todo.slice(i, i + CARDS_BATCH_);
       var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
       var fresh = [];
@@ -118,7 +118,7 @@ function kartenErzeugen() {
     (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes indexAktualisieren (IndexBuild.gs) ausführen, dann messenNeu und messungVergleichen (Measure.gs).');
   var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
-  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };
+  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0, stopped: stopped && stopped !== 'Zeit' ? stopped : '' };
 }
 
 /**

@@ -121,7 +121,7 @@ function indexBuild_(c, opts) {
       if (utf8Len_(deltaText) <= Math.min(IX_DELTA_BYTES_, STORE_FILE_FILL_)) deltaRef = store.putIndexFile_(deltaText); else changed = null;
     }
     if (changed) {
-      var same = (deltaRef ? deltaRef.hash : '') === (ptr.delta ? ptr.delta.hash : '') && JSON.stringify(gone) === JSON.stringify(ptr.gone || []);
+      var same = (deltaRef ? deltaRef.hash + deltaRef.id : '') === (ptr.delta ? ptr.delta.hash + ptr.delta.id : '') && JSON.stringify(gone) === JSON.stringify(ptr.gone || []);
       if (same) return done('aktuell', 'Keine Änderung seit dem letzten Lauf');
       ixSwitch_(store, { main: ptr.main, delta: deltaRef, gone: gone }, ptr);
       return done('delta', changed.length + ' geändert, ' + gone.length + ' entfernt seit dem Haupt-Index');
@@ -166,15 +166,21 @@ function ixSwitch_(store, next, ptr) {
 
 /** Dateien, auf die weder die aktive noch die vorige Fassung zeigt, in den Papierkorb. Liefert die Anzahl. */
 function ixGc_(store, ptr, deadline) {
-  var keep = {};
+  var keep = {}, unreadable = false;
   [ptr, ptr.prev].forEach(function (p) {
-    if (!p || !p.main) return;
+    if (!p || !p.main || unreadable) return;
     keep[p.main.hash] = true;
     if (p.delta) keep[p.delta.hash] = true;
-    var m = ixLoadPointer_(p).main;
+    var m;
+    try { m = ixLoadPointer_(p).main; } catch (exc) {
+      if (!(exc instanceof SourceUnavailable)) throw exc;
+      m = null; // vorige Fassung unlesbar: diesmal nichts aufräumen, der neue Index ist trotzdem aktiv
+    }
+    if (!m) { unreadable = true; return; }
     Object.keys(m.files || {}).forEach(function (n) { keep[m.files[n].hash] = true; });
   });
   var n = 0;
+  if (unreadable) return 0;
   store.indexFileNames_().forEach(function (name) {
     var hash = name.slice('reqalign-ix-'.length, -'.json'.length);
     if (keep[hash] || Date.now() > deadline) return;
@@ -188,6 +194,36 @@ function indexSummary_(r) {
   return 'Index ' + r.state + (r.note ? ': ' + r.note : '') + '. ' + r.docs + ' Tickets/Seiten' + (r.waiting ? ', ' + r.waiting + ' warten aufs Einbetten' : '') +
     (r.cards ? ', ' + r.cards + ' Karten-Vektoren neu' : '') + (r.cards_open ? ', ' + r.cards_open + ' Karten-Vektoren offen' : '') +
     ', ' + r.written + ' Dateien geschrieben' + (r.repaired ? ', ' + r.repaired + ' unvollständige ersetzt' : '') + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
+}
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): liest jede Datei des aktiven Index einmal und vergleicht sie mit ihrer
+ * Prüfsumme. Defekte Dateien kommen auf die Merkliste; das nächste indexAktualisieren schreibt sie neu. Nur lesend.
+ */
+function indexPruefen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Index braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var ptr = c.store.read_(IX_ACTIVE_);
+  if (!ptr || !ptr.main) { Logger.log('Noch kein Index. Erst indexAktualisieren (IndexBuild.gs) ausführen.'); return { ok: 0, bad: [] }; }
+  var refs = { main: ptr.main }, bad = [], ok = 0;
+  if (ptr.delta) refs.delta = ptr.delta;
+  var check = function (names, files) {
+    var texts = driveReadFiles_(names.map(function (n) { return files[n].id; }));
+    names.forEach(function (n, k) {
+      var t = texts[k], f = files[n];
+      if (t !== null && textHash_(t) === f.hash) { ok += 1; return; }
+      bad.push(n + (t === null ? ' (fehlt)' : ' (' + utf8Len_(t) + ' Bytes, Prüfsumme falsch)'));
+      ixMarkBad_(f.hash);
+    });
+  };
+  check(Object.keys(refs), refs);
+  if (!bad.length) {
+    var mainText = driveReadFiles_([ptr.main.id])[0], main = mainText ? JSON.parse(mainText) : {};
+    var names = Object.keys(main.files || {});
+    for (var i = 0; i < names.length; i += 40) check(names.slice(i, i + 40), main.files);
+  }
+  Logger.log('Index geprüft: ' + ok + ' Dateien in Ordnung' + (bad.length ? ', defekt: ' + bad.join(', ') + '. Jetzt indexAktualisieren (IndexBuild.gs) ausführen, es schreibt sie neu.' : '.'));
+  return { ok: ok, bad: bad };
 }
 
 /** Im Editor ausführen: baut den Haupt-Index neu (läuft auch automatisch nach dem Abgleich). */

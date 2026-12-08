@@ -317,15 +317,17 @@ function goldErzeugen() {
   if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   measureNoLimit_(c);
   if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
+  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0, unavailable = false;
   file.cases.forEach(function (g) { used[g.from] = true; });
   var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
   // Quer durch den Bestand: storeHash_ läge für benachbarte Ticketnummern nah beieinander, der Fingerabdruck streut.
   var mix = {};
   docs.forEach(function (d) { mix[d.id] = textHash_('gold:' + d.id); });
   docs = docs.sort(function (a, b) { return mix[a.id] < mix[b.id] ? -1 : mix[a.id] > mix[b.id] ? 1 : (a.id < b.id ? -1 : 1); });
+  var until = QUAL_DEADLINE_ ? QUAL_DEADLINE_ - 30000 : started + EVAL_SECONDS_ * 1000; // Platz für den letzten Aufruf und das Speichern
+  try {
   for (var i = 0; i < docs.length && made < GOLD_PER_RUN_ && file.cases.length < GOLD_MAX_; i++) {
-    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    if (Date.now() > until) break;
     var d = docs[i];
     try {
       var data = JSON.parse(c.llm.generate(fill_(GOLD_PROMPT_, { text: redact(d.title + '\n' + d.body).slice(0, 3000) }), true, { fast: true }));
@@ -336,14 +338,16 @@ function goldErzeugen() {
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
       failed += 1;
-      if (failed >= 5 && !made) break; // Gemini nicht erreichbar oder Tageslimit: nicht weiter probieren
+      if (failed >= 5 && !made) { unavailable = true; break; } // Gemini nicht erreichbar oder Tageslimit: nicht weiter probieren
     }
   }
-  if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); }
+  } finally {
+    if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); } // auch bei Abbruch: schon geschriebene Fälle bleiben
+  }
   var text = 'Prüffälle: ' + made + ' neu, ' + file.cases.length + ' insgesamt in ' + GOLD_FILE_ + (failed ? ' (' + failed + ' ohne brauchbare Antwort)' : '') +
     '. Als Nächstes messenBaseline, messenNeu und messenExakt ausführen.' + (made ? '\nBeispiel: ' + file.cases[file.cases.length - 1].from + ' → „' + file.cases[file.cases.length - 1].query.slice(0, 200) + '“' : '');
   Logger.log(text);
-  return { made: made, total: file.cases.length, failed: failed };
+  return { made: made, total: file.cases.length, failed: failed, unavailable: unavailable };
 }
 
 // ---------- Lauf ----------
@@ -386,7 +390,7 @@ function evalRun_(c, opts) {
   var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   // Fortsetzung einer Messung in Etappen (messenGross): Zwischenstand des vorigen Laufs übernehmen.
-  var carry = opts.carry || null, from = opts.from || 0, restarted = false;
+  var carry = opts.carry ? JSON.parse(JSON.stringify(opts.carry)) : null, from = opts.from || 0, restarted = false;
   // Hat sich die Fallmenge zwischen zwei Etappen geändert (Abgleich dazwischen), passt der Zwischenstand nicht mehr: von vorn.
   if (carry && opts.fp && opts.fp !== set.fp) { carry = null; from = 0; restarted = true; }
   if (carry) {

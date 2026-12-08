@@ -233,14 +233,14 @@ function ixAssemble_(docs, opts) {
   docs.forEach(function (d) { (d.chunks || []).forEach(function (ch) { if (ch.vec && !dims) dims = ch.vec.length; }); if (d.cardVec && !dims) dims = d.cardVec.length; });
   // Verzeichnis
   var meta = { key: [], src: [], id: [], title: [], url: [], st: [], res: [], sr: [], ep: [], sp: [], up: [], card: [], len: [], dl: [], jk: [], nch: [], sg: [] };
-  var tfs = [], vocab = {};
+  var tfs = [], vocab = Object.create(null); // ohne Prototyp: Wörter wie „constructor“ sind normale Schlüssel
   docs.forEach(function (d, i) {
     meta.key.push(d.source + ':' + d.id); meta.src.push(d.source); meta.id.push(String(d.id)); meta.title.push(d.title || '');
     meta.url.push(d.url || ''); meta.st.push(d.status || null); meta.res.push(d.res || null); meta.sr.push(d.stream || null);
     meta.ep.push(d.epic || null); meta.sp.push(d.space || null); meta.up.push(d.updated ? new Date(d.updated).toISOString() : null);
     meta.card.push(d.card ? cardSummary_(d.card) : ''); meta.dl.push(d.dl && d.dl.length ? d.dl : null); meta.jk.push(d.jk && d.jk.length ? d.jk : null);
     meta.nch.push((d.chunks || []).length); meta.sg.push(d.sg || ixDocSig_(d));
-    var tf = {}, len = 0;
+    var tf = Object.create(null), len = 0;
     len += ixAddTerms_(tf, d.title || '', IX_TITLE_W_);
     if (d.card) len += ixAddTerms_(tf, cardText_('', d.card), IX_CARD_W_);
     if (d.terms) { // schon zerlegt (Index im Speicher): nicht noch einmal
@@ -262,7 +262,7 @@ function ixAssemble_(docs, opts) {
     });
   });
   var lex = [];
-  for (var s = 0; s < lexN; s++) lex.push({});
+  for (var s = 0; s < lexN; s++) lex.push(Object.create(null));
   tfs.forEach(function (tf, i) {
     Object.keys(tf).forEach(function (t) {
       var sh = lex[ixLexShard_(t, lexN)];
@@ -477,12 +477,12 @@ IxDriveSource.prototype.load = function (names, timing) {
     var put = {}, bad = [];
     missing.forEach(function (n, k) {
       var text = texts[k], f = refs[n];
-      if (text === null) return;
+      if (text === null) { bad.push(n); return; } // gelöscht oder nicht erreichbar: nie still mit leerem Teil weitersuchen
       if (textHash_(text) !== f.hash) { ixMarkBad_(f.hash); bad.push(n); return; } // alle prüfen, dann melden: der Neubau ersetzt alle auf einmal
       out[n] = text;
       for (var p = 0; p * IX_PIECE_ < text.length || p === 0; p++) put['ix:' + f.hash + ':' + p] = text.slice(p * IX_PIECE_, (p + 1) * IX_PIECE_);
     });
-    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
+    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt oder fehlt. Im Editor indexAktualisieren (IndexBuild.gs) ausführen.');
     timing.files += missing.length;
     try { ixCachePut_(cache, put); } catch (e) { /* Cache voll: nur langsamer */ }
   }

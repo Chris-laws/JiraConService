@@ -2283,14 +2283,14 @@ function ixAssemble_(docs, opts) {
   docs.forEach(function (d) { (d.chunks || []).forEach(function (ch) { if (ch.vec && !dims) dims = ch.vec.length; }); if (d.cardVec && !dims) dims = d.cardVec.length; });
   // Verzeichnis
   var meta = { key: [], src: [], id: [], title: [], url: [], st: [], res: [], sr: [], ep: [], sp: [], up: [], card: [], len: [], dl: [], jk: [], nch: [], sg: [] };
-  var tfs = [], vocab = {};
+  var tfs = [], vocab = Object.create(null); // ohne Prototyp: Wörter wie „constructor“ sind normale Schlüssel
   docs.forEach(function (d, i) {
     meta.key.push(d.source + ':' + d.id); meta.src.push(d.source); meta.id.push(String(d.id)); meta.title.push(d.title || '');
     meta.url.push(d.url || ''); meta.st.push(d.status || null); meta.res.push(d.res || null); meta.sr.push(d.stream || null);
     meta.ep.push(d.epic || null); meta.sp.push(d.space || null); meta.up.push(d.updated ? new Date(d.updated).toISOString() : null);
     meta.card.push(d.card ? cardSummary_(d.card) : ''); meta.dl.push(d.dl && d.dl.length ? d.dl : null); meta.jk.push(d.jk && d.jk.length ? d.jk : null);
     meta.nch.push((d.chunks || []).length); meta.sg.push(d.sg || ixDocSig_(d));
-    var tf = {}, len = 0;
+    var tf = Object.create(null), len = 0;
     len += ixAddTerms_(tf, d.title || '', IX_TITLE_W_);
     if (d.card) len += ixAddTerms_(tf, cardText_('', d.card), IX_CARD_W_);
     if (d.terms) { // schon zerlegt (Index im Speicher): nicht noch einmal
@@ -2312,7 +2312,7 @@ function ixAssemble_(docs, opts) {
     });
   });
   var lex = [];
-  for (var s = 0; s < lexN; s++) lex.push({});
+  for (var s = 0; s < lexN; s++) lex.push(Object.create(null));
   tfs.forEach(function (tf, i) {
     Object.keys(tf).forEach(function (t) {
       var sh = lex[ixLexShard_(t, lexN)];
@@ -2527,12 +2527,12 @@ IxDriveSource.prototype.load = function (names, timing) {
     var put = {}, bad = [];
     missing.forEach(function (n, k) {
       var text = texts[k], f = refs[n];
-      if (text === null) return;
+      if (text === null) { bad.push(n); return; } // gelöscht oder nicht erreichbar: nie still mit leerem Teil weitersuchen
       if (textHash_(text) !== f.hash) { ixMarkBad_(f.hash); bad.push(n); return; } // alle prüfen, dann melden: der Neubau ersetzt alle auf einmal
       out[n] = text;
       for (var p = 0; p * IX_PIECE_ < text.length || p === 0; p++) put['ix:' + f.hash + ':' + p] = text.slice(p * IX_PIECE_, (p + 1) * IX_PIECE_);
     });
-    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
+    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt oder fehlt. Im Editor indexAktualisieren (IndexBuild.gs) ausführen.');
     timing.files += missing.length;
     try { ixCachePut_(cache, put); } catch (e) { /* Cache voll: nur langsamer */ }
   }
@@ -2713,7 +2713,7 @@ function indexBuild_(c, opts) {
       if (utf8Len_(deltaText) <= Math.min(IX_DELTA_BYTES_, STORE_FILE_FILL_)) deltaRef = store.putIndexFile_(deltaText); else changed = null;
     }
     if (changed) {
-      var same = (deltaRef ? deltaRef.hash : '') === (ptr.delta ? ptr.delta.hash : '') && JSON.stringify(gone) === JSON.stringify(ptr.gone || []);
+      var same = (deltaRef ? deltaRef.hash + deltaRef.id : '') === (ptr.delta ? ptr.delta.hash + ptr.delta.id : '') && JSON.stringify(gone) === JSON.stringify(ptr.gone || []);
       if (same) return done('aktuell', 'Keine Änderung seit dem letzten Lauf');
       ixSwitch_(store, { main: ptr.main, delta: deltaRef, gone: gone }, ptr);
       return done('delta', changed.length + ' geändert, ' + gone.length + ' entfernt seit dem Haupt-Index');
@@ -2758,15 +2758,21 @@ function ixSwitch_(store, next, ptr) {
 
 /** Dateien, auf die weder die aktive noch die vorige Fassung zeigt, in den Papierkorb. Liefert die Anzahl. */
 function ixGc_(store, ptr, deadline) {
-  var keep = {};
+  var keep = {}, unreadable = false;
   [ptr, ptr.prev].forEach(function (p) {
-    if (!p || !p.main) return;
+    if (!p || !p.main || unreadable) return;
     keep[p.main.hash] = true;
     if (p.delta) keep[p.delta.hash] = true;
-    var m = ixLoadPointer_(p).main;
+    var m;
+    try { m = ixLoadPointer_(p).main; } catch (exc) {
+      if (!(exc instanceof SourceUnavailable)) throw exc;
+      m = null; // vorige Fassung unlesbar: diesmal nichts aufräumen, der neue Index ist trotzdem aktiv
+    }
+    if (!m) { unreadable = true; return; }
     Object.keys(m.files || {}).forEach(function (n) { keep[m.files[n].hash] = true; });
   });
   var n = 0;
+  if (unreadable) return 0;
   store.indexFileNames_().forEach(function (name) {
     var hash = name.slice('reqalign-ix-'.length, -'.json'.length);
     if (keep[hash] || Date.now() > deadline) return;
@@ -2780,6 +2786,36 @@ function indexSummary_(r) {
   return 'Index ' + r.state + (r.note ? ': ' + r.note : '') + '. ' + r.docs + ' Tickets/Seiten' + (r.waiting ? ', ' + r.waiting + ' warten aufs Einbetten' : '') +
     (r.cards ? ', ' + r.cards + ' Karten-Vektoren neu' : '') + (r.cards_open ? ', ' + r.cards_open + ' Karten-Vektoren offen' : '') +
     ', ' + r.written + ' Dateien geschrieben' + (r.repaired ? ', ' + r.repaired + ' unvollständige ersetzt' : '') + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
+}
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): liest jede Datei des aktiven Index einmal und vergleicht sie mit ihrer
+ * Prüfsumme. Defekte Dateien kommen auf die Merkliste; das nächste indexAktualisieren schreibt sie neu. Nur lesend.
+ */
+function indexPruefen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Index braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var ptr = c.store.read_(IX_ACTIVE_);
+  if (!ptr || !ptr.main) { Logger.log('Noch kein Index. Erst indexAktualisieren (IndexBuild.gs) ausführen.'); return { ok: 0, bad: [] }; }
+  var refs = { main: ptr.main }, bad = [], ok = 0;
+  if (ptr.delta) refs.delta = ptr.delta;
+  var check = function (names, files) {
+    var texts = driveReadFiles_(names.map(function (n) { return files[n].id; }));
+    names.forEach(function (n, k) {
+      var t = texts[k], f = files[n];
+      if (t !== null && textHash_(t) === f.hash) { ok += 1; return; }
+      bad.push(n + (t === null ? ' (fehlt)' : ' (' + utf8Len_(t) + ' Bytes, Prüfsumme falsch)'));
+      ixMarkBad_(f.hash);
+    });
+  };
+  check(Object.keys(refs), refs);
+  if (!bad.length) {
+    var mainText = driveReadFiles_([ptr.main.id])[0], main = mainText ? JSON.parse(mainText) : {};
+    var names = Object.keys(main.files || {});
+    for (var i = 0; i < names.length; i += 40) check(names.slice(i, i + 40), main.files);
+  }
+  Logger.log('Index geprüft: ' + ok + ' Dateien in Ordnung' + (bad.length ? ', defekt: ' + bad.join(', ') + '. Jetzt indexAktualisieren (IndexBuild.gs) ausführen, es schreibt sie neu.' : '.'));
+  return { ok: ok, bad: bad };
 }
 
 /** Im Editor ausführen: baut den Haupt-Index neu (läuft auch automatisch nach dem Abgleich). */
@@ -4614,7 +4650,7 @@ function kartenErzeugen() {
   var todo = open(), embedder = storeSyncEmbedder_(c), made = 0, failed = 0, stopped = '';
   try {
     for (var i = 0; i < todo.length; i += CARDS_BATCH_) {
-      if (Date.now() - started > CARDS_SECONDS_ * 1000) { stopped = 'Zeit'; break; }
+      if (Date.now() > (QUAL_DEADLINE_ ? QUAL_DEADLINE_ - 60000 : started + CARDS_SECONDS_ * 1000)) { stopped = 'Zeit'; break; } // Platz für den letzten Aufruf
       var batch = todo.slice(i, i + CARDS_BATCH_);
       var list = batch.map(function (d) { return '### ' + d.id + ': ' + d.title + '\n' + String(d.body || '').slice(0, CARDS_TICKET_CHARS_); }).join('\n\n');
       var fresh = [];
@@ -4662,7 +4698,7 @@ function kartenErzeugen() {
     (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes indexAktualisieren (IndexBuild.gs) ausführen, dann messenNeu und messungVergleichen (Measure.gs).');
   var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
-  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0 };
+  return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0, stopped: stopped && stopped !== 'Zeit' ? stopped : '' };
 }
 
 /**
@@ -5142,6 +5178,10 @@ function utf8Len_(text) {
   var n = text.length;
   for (var i = 0; i < text.length; i++) {
     var c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      var d = text.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { n += 2; i += 1; continue; } // Paar (z. B. Emoji): 4 Bytes für 2 Einheiten
+    }
     if (c > 0x7f) n += c > 0x7ff ? 2 : 1;
   }
   return n;
@@ -5169,13 +5209,17 @@ DriveStore.prototype.folder_ = function () {
 DriveStore.prototype.file_ = function (name) {
   if (!this.listed) {
     var it;
-    try { it = this.folder_().getFiles(); } catch (exc) {
+    // getFiles liefert auch Dateien im Papierkorb: die dürfen nie gelesen oder wiederverwendet werden.
+    try { it = this.folder_().searchFiles('trashed = false'); } catch (exc) {
       if (exc instanceof SourceUnavailable) throw exc;
       throw new SourceUnavailable('Speicher-Ordner nicht lesbar: ' + safeFetchMessage_(exc));
     }
     while (it.hasNext()) {
       var f = it.next(), n = f.getName();
-      if (STORE_FILE_.test(n) && !(n in this.files)) this.files[n] = f;
+      if (!STORE_FILE_.test(n)) continue;
+      // Zwei Dateien mit gleichem Namen (gleichzeitige Läufe): die zuletzt geänderte gilt.
+      if (n in this.files && this.files[n].getLastUpdated() >= f.getLastUpdated()) continue;
+      this.files[n] = f;
     }
     this.listed = true;
   }
@@ -5403,11 +5447,14 @@ DriveStore.prototype.putIndexFile_ = function (text) {
   if (bytes > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(bytes / 1e6) + ' MB)');
   var f = this.file_(name);
   if (f && (f.getSize() !== bytes || ixBadList_().indexOf(hash) >= 0)) {
-    ixClearBad_(hash);
+    // Erst die neue Datei vollständig anlegen, dann die kaputte in den Papierkorb und aus der Merkliste.
+    var fresh = this.folder_().createFile(name, text, 'application/json');
+    if (fresh.getSize() !== bytes) { fresh.setTrashed(true); throw new SourceUnavailable('Indexdatei ' + name + ' ließ sich nicht vollständig schreiben (' + fresh.getSize() + ' von ' + bytes + ' Bytes)'); }
     f.setTrashed(true);
-    delete this.files[name];
+    ixClearBad_(hash);
+    this.files[name] = fresh; this.ixWritten = (this.ixWritten || 0) + 1;
     this.ixRepaired = (this.ixRepaired || 0) + 1;
-    f = null;
+    return { id: fresh.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
   }
   if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
   return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
@@ -6478,15 +6525,17 @@ function goldErzeugen() {
   if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   measureNoLimit_(c);
   if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
-  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0;
+  var started = Date.now(), built = c.corpus.build_(), meta = c.store.meta(), file = goldRead_(c.store), used = {}, made = 0, failed = 0, unavailable = false;
   file.cases.forEach(function (g) { used[g.from] = true; });
   var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
   // Quer durch den Bestand: storeHash_ läge für benachbarte Ticketnummern nah beieinander, der Fingerabdruck streut.
   var mix = {};
   docs.forEach(function (d) { mix[d.id] = textHash_('gold:' + d.id); });
   docs = docs.sort(function (a, b) { return mix[a.id] < mix[b.id] ? -1 : mix[a.id] > mix[b.id] ? 1 : (a.id < b.id ? -1 : 1); });
+  var until = QUAL_DEADLINE_ ? QUAL_DEADLINE_ - 30000 : started + EVAL_SECONDS_ * 1000; // Platz für den letzten Aufruf und das Speichern
+  try {
   for (var i = 0; i < docs.length && made < GOLD_PER_RUN_ && file.cases.length < GOLD_MAX_; i++) {
-    if (Date.now() - started > EVAL_SECONDS_ * 1000) break;
+    if (Date.now() > until) break;
     var d = docs[i];
     try {
       var data = JSON.parse(c.llm.generate(fill_(GOLD_PROMPT_, { text: redact(d.title + '\n' + d.body).slice(0, 3000) }), true, { fast: true }));
@@ -6497,14 +6546,16 @@ function goldErzeugen() {
     } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
       failed += 1;
-      if (failed >= 5 && !made) break; // Gemini nicht erreichbar oder Tageslimit: nicht weiter probieren
+      if (failed >= 5 && !made) { unavailable = true; break; } // Gemini nicht erreichbar oder Tageslimit: nicht weiter probieren
     }
   }
-  if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); }
+  } finally {
+    if (made) { c.store.write_(GOLD_FILE_, file); c.store.save(); } // auch bei Abbruch: schon geschriebene Fälle bleiben
+  }
   var text = 'Prüffälle: ' + made + ' neu, ' + file.cases.length + ' insgesamt in ' + GOLD_FILE_ + (failed ? ' (' + failed + ' ohne brauchbare Antwort)' : '') +
     '. Als Nächstes messenBaseline, messenNeu und messenExakt ausführen.' + (made ? '\nBeispiel: ' + file.cases[file.cases.length - 1].from + ' → „' + file.cases[file.cases.length - 1].query.slice(0, 200) + '“' : '');
   Logger.log(text);
-  return { made: made, total: file.cases.length, failed: failed };
+  return { made: made, total: file.cases.length, failed: failed, unavailable: unavailable };
 }
 
 // ---------- Lauf ----------
@@ -6547,7 +6598,7 @@ function evalRun_(c, opts) {
   var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
   EVAL_KEYS_.forEach(function (k) { sums[k] = 0; counts[k] = 0; });
   // Fortsetzung einer Messung in Etappen (messenGross): Zwischenstand des vorigen Laufs übernehmen.
-  var carry = opts.carry || null, from = opts.from || 0, restarted = false;
+  var carry = opts.carry ? JSON.parse(JSON.stringify(opts.carry)) : null, from = opts.from || 0, restarted = false;
   // Hat sich die Fallmenge zwischen zwei Etappen geändert (Abgleich dazwischen), passt der Zwischenstand nicht mehr: von vorn.
   if (carry && opts.fp && opts.fp !== set.fp) { carry = null; from = 0; restarted = true; }
   if (carry) {
@@ -6952,6 +7003,7 @@ function lasttestSame_(a, b) {
 var QUAL_WISHES_ = 100;          // so viele Wunsch-Prüffälle
 var QUAL_CASES_ = 200;           // Fälle insgesamt (Wünsche plus Duplikat- und Stream-Fälle)
 var QUAL_RUN_SECONDS_ = 270;     // Arbeitszeit je Etappe
+var QUAL_REPAIRS_MAX_ = 2;       // so oft baut die Messung den Index nach einer beschädigten Datei neu
 var QUAL_STALL_MAX_ = 6;         // so viele Etappen in Folge ohne Fortschritt, dann hält die Kette an
 var QUAL_RUNS_MAX_ = 300;        // äußerste Sicherheitsgrenze für die Kette
 var QUAL_STEPS_ = ['karten', 'index', 'faelle', 'messen'];
@@ -6969,89 +7021,125 @@ function qualSave_(store, state) {
   store.write_(EVAL_FILE_, h);
   store.save();
 }
-function qualNext_(again) {
+var QUAL_GUARD_MS_ = 7 * 60 * 1000; // Ersatz-Folgelauf: erst nach der 6-Minuten-Grenze, nie neben der laufenden Etappe
+var QUAL_DEADLINE_ = 0;               // Ende der laufenden Etappe; Karten und Prüffälle halten sich daran (Cards.gs, Eval.gs)
+function qualNext_(again, delayMs) {
   ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === 'qualitaetWeiter') ScriptApp.deleteTrigger(tr); });
-  if (again) ScriptApp.newTrigger('qualitaetWeiter').timeBased().after(60 * 1000).create();
+  if (again) ScriptApp.newTrigger('qualitaetWeiter').timeBased().after(delayMs || 60 * 1000).create();
 }
+/** Nur auf eine beschädigte oder fehlende Indexdatei reagiert die Messung mit einem Neubau (nicht auf andere Lesefehler). */
+function qualIndexBroken_(exc) { return /^(Indexdatei .* ist beschädigt|Suchindex nicht lesbar)/.test(String(exc && exc.message)); }
 
 function qualRun_(fresh) {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Qualitätsprüfung braucht den Drive-Speicher (STORE_FOLDER_ID).');
   measureNoLimit_(c);
-  var t0 = Date.now(), state = fresh === true ? null : qualState_(c.store);
-  if (fresh === 'weiter') {
-    // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
-    if (state && state.step === 'fertig' && state.result && !state.error) state = null;
-    if (state) {
-      if (state.step === 'fertig') state.step = state.stoppedAt || (state.carry ? 'messen' : 'karten'); // ältere Stände ohne stoppedAt: fertige Karten werden übersprungen
-      state.error = ''; state.stall = 0; state.runs = 0; delete state.stoppedAt;
-      state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' fortgesetzt bei „' + state.step + '“']).slice(-30);
-    }
-  } else if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
-  state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
-  state.runs += 1;
-  if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
-    state.stoppedAt = state.step;
-    state.error = (state.stall || 0) >= QUAL_STALL_MAX_ ? QUAL_STALL_MAX_ + ' Etappen ohne Fortschritt bei „' + state.step + '“' : 'nach ' + QUAL_RUNS_MAX_ + ' Etappen angehalten';
-    state.step = 'fertig';
-    qualSave_(c.store, state); qualNext_(false); Logger.log('Qualitätsprüfung angehalten: ' + state.error); return state;
-  }
-  qualNext_(true); // Ersatz, falls diese Etappe abbricht; wird am Ende ersetzt
-  var note = '', moveOn = false, busy = false, lock = LockService.getScriptLock();
-  // Nicht gleichzeitig mit dem Abgleich: beide schreiben in den Speicher. Der Abgleich entfällt solange und holt es danach nach.
+  var t0 = Date.now(), lock = LockService.getScriptLock();
+  // Erst die Sperre, dann den Stand lesen: so arbeitet nie ein zweiter Lauf mit einem veralteten Stand.
+  // Nicht gleichzeitig mit dem Abgleich: beide schreiben in den Speicher.
   if (!lock.tryLock(30000)) {
-    note = 'Abgleich läuft gerade, nächste Etappe'; busy = true;
-  } else try {
-    if (state.step === 'karten') {
-      var k = kartenErzeugen();
-      note = 'Karten: ' + k.total + ' von ' + k.tickets + ' Tickets';
-      moveOn = k.done || (!k.made && k.failed);
-    } else if (state.step === 'index') {
-      var r = indexBuild_(c, { full: true, deadline: t0 + QUAL_RUN_SECONDS_ * 1000 });
-      note = indexSummary_(r);
-      moveOn = r.state !== 'teilweise';
-    } else if (state.step === 'faelle') {
-      var g = goldErzeugen();
-      var wishes = goldRead_(c.store).cases.length;
-      note = 'Prüffälle: ' + wishes + ' Wünsche' + (wishes < QUAL_WISHES_ && !g.made ? ' (mehr geeignete Tickets gibt es nicht, Ziel ' + QUAL_WISHES_ + ')' : '');
-      moveOn = wishes >= QUAL_WISHES_ || !g.made;
-    } else if (state.step === 'messen') {
-      var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, from: state.from || 0, carry: state.carry || null, fp: state.fp || null, save: false,
-        label: 'Qualitätsprüfung', deadline: t0 + QUAL_RUN_SECONDS_ * 1000 });
-      state.fp = run.case_fp;
-      note = 'Messung: ' + run.cases + ' von ' + run.planned + ' Fällen' + (run.restarted ? ' (Fälle hatten sich geändert, von vorn)' : '');
-      if (run.stopped) { state.error = run.stopped; moveOn = true; }
-      if (run.next === null || run.stopped) {
-        delete run.carry; delete run.next;
-        var hist = evalHistory_(c.store);
-        hist.runs.push(run);
-        hist.qual = state;
-        state.result = run;
-        state.carry = null; state.from = 0;
-        c.store.write_(EVAL_FILE_, hist);
-        moveOn = true;
-      } else {
-        state.from = run.next; state.carry = run.carry;
+    if (fresh === false) { // Folgelauf der Kette: in einer Minute wieder versuchen
+      qualNext_(true);
+      Logger.log('Qualitätsprüfung: Abgleich oder eine andere Etappe läuft gerade, nächster Versuch in einer Minute, von selbst.');
+    } else { // von Hand gestartet: nichts geht still verloren, die Person startet einfach noch einmal
+      Logger.log('Qualitätsprüfung nicht gestartet: Abgleich oder eine andere Etappe läuft gerade. Bitte in fünf Minuten noch einmal ausführen.');
+    }
+    return qualState_(c.store);
+  }
+  var state, note = '', moveOn = false;
+  try {
+    state = fresh === true ? null : qualState_(c.store);
+    if (fresh === 'weiter') {
+      // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
+      if (state && state.step === 'fertig' && state.result && !state.error) state = null;
+      if (state) {
+        if (state.step === 'fertig') state.step = state.stoppedAt || (state.carry ? 'messen' : 'karten'); // ältere Stände ohne stoppedAt: fertige Karten werden übersprungen
+        state.error = ''; state.stall = 0; state.runs = 0; state.repairs = 0; delete state.stoppedAt;
+        state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' fortgesetzt bei „' + state.step + '“']).slice(-30);
+      }
+    } else if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
+    state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
+    state.runs += 1;
+    if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
+      state.stoppedAt = state.step;
+      state.error = (state.stall || 0) >= QUAL_STALL_MAX_ ? QUAL_STALL_MAX_ + ' Etappen ohne Fortschritt bei „' + state.step + '“' : 'nach ' + QUAL_RUNS_MAX_ + ' Etappen angehalten';
+      state.step = 'fertig';
+      qualSave_(c.store, state); qualNext_(false); Logger.log('Qualitätsprüfung angehalten: ' + state.error + '. Weiter mit qualitaetPruefen (Measure.gs).'); return state;
+    }
+    qualNext_(true, QUAL_GUARD_MS_); // Ersatz, falls Google diese Etappe abbricht; wird am Ende ersetzt
+    QUAL_DEADLINE_ = t0 + QUAL_RUN_SECONDS_ * 1000;
+    try {
+      if (state.step === 'karten') {
+        var k = kartenErzeugen();
+        note = 'Karten: ' + k.total + ' von ' + k.tickets + ' Tickets' + (k.stopped ? ' (' + k.stopped + ')' : '');
+        // Gemini nicht erreichbar oder Tageslimit: warten statt mit fehlenden Karten weiterzumachen (zählt als Stillstand)
+        moveOn = k.done || (!k.made && k.failed && !k.stopped);
+      } else if (state.step === 'index') {
+        var r = indexBuild_(c, { full: true, deadline: QUAL_DEADLINE_ });
+        note = indexSummary_(r);
+        // „wartet“ (es wird noch eingebettet) oder „leer“: nicht gegen einen alten oder fehlenden Index messen
+        moveOn = r.state === 'neu' || r.state === 'delta' || r.state === 'aktuell';
+      } else if (state.step === 'faelle') {
+        var g = goldErzeugen();
+        var wishes = goldRead_(c.store).cases.length;
+        note = 'Prüffälle: ' + wishes + ' Wünsche' + (wishes < QUAL_WISHES_ && !g.made && !g.unavailable ? ' (mehr geeignete Tickets gibt es nicht, Ziel ' + QUAL_WISHES_ + ')' : '');
+        if (g.unavailable) note += ' (Gemini nicht erreichbar, nächste Etappe versucht es wieder)';
+        moveOn = wishes >= QUAL_WISHES_ || (!g.made && !g.unavailable);
+      } else if (state.step === 'messen') {
+        var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, from: state.from || 0, carry: state.carry || null, fp: state.fp || null, save: false,
+          label: 'Qualitätsprüfung', deadline: QUAL_DEADLINE_ });
+        state.fp = run.case_fp;
+        note = 'Messung: ' + run.cases + ' von ' + run.planned + ' Fällen' + (run.restarted ? ' (Fälle hatten sich geändert, von vorn)' : '');
+        if (run.stopped) {
+          // Tageslimit oder Vertex nicht erreichbar: Zwischenstand behalten, anhalten, später mit qualitaetPruefen weiter.
+          state.from = run.next === null ? run.cases : run.next; state.carry = run.carry;
+          state.error = run.stopped; state.stoppedAt = 'messen'; state.step = 'fertig';
+          note += ', angehalten: ' + run.stopped;
+        } else if (run.next === null) {
+          delete run.carry; delete run.next;
+          var hist = evalHistory_(c.store);
+          hist.runs.push(run);
+          state.result = run;
+          state.carry = null; state.from = 0;
+          hist.qual = state;
+          c.store.write_(EVAL_FILE_, hist);
+          moveOn = true;
+        } else {
+          state.from = run.next; state.carry = run.carry;
+        }
+      }
+    } catch (exc) {
+      if (exc instanceof ConfigError || exc instanceof WriteDisabled) {
+        state.error = safeFetchMessage_(exc); state.stoppedAt = state.step; state.step = 'fertig';
+        state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' angehalten: ' + state.error]).slice(-30);
+        qualSave_(c.store, state); qualNext_(false); throw exc;
+      }
+      note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
+      // Beschädigte Indexdatei: nicht weiter gegen denselben Index messen, sondern den Index neu bauen (ersetzt sie).
+      if (state.step === 'messen' && qualIndexBroken_(exc)) {
+        state.repairs = (state.repairs || 0) + 1;
+        if (state.repairs > QUAL_REPAIRS_MAX_) {
+          // Der Neubau hat es nicht behoben: nicht stundenlang im Kreis laufen, sondern mit klarer Meldung anhalten.
+          state.stall = QUAL_STALL_MAX_;
+          note += ', auch nach ' + QUAL_REPAIRS_MAX_ + ' Index-Neubauten; bitte indexPruefen (IndexBuild.gs) ausführen und das Protokoll schicken';
+        } else {
+          state.step = 'index'; state.from = 0; state.carry = null; // neu messen: nichts gegen zwei Indexstände mischen
+          note += ', Index wird neu gebaut, Messung beginnt danach von vorn';
+        }
       }
     }
-  } catch (exc) {
-    if (exc instanceof ConfigError || exc instanceof WriteDisabled) { qualNext_(false); throw exc; }
-    note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
-    // Beschädigte Indexdatei: nicht weiter gegen denselben Index messen, sondern den Index neu bauen (ersetzt sie).
-    if (state.step === 'messen' && /beschädigt|nicht lesbar/.test(String(exc && exc.message))) {
-      state.step = 'index'; note += ', Index wird neu gebaut';
-    }
-  } finally { lock.releaseLock(); }
-  // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
-  if (!busy) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1; // Warten auf den Abgleich ist kein Stillstand
-  state.lastNote = note;
-  if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
-  state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
-  qualSave_(c.store, state);
+    // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
+    if ((state.stall || 0) < QUAL_STALL_MAX_) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1;
+    state.lastNote = note;
+    if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
+    state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
+    state.at = new Date().toISOString();
+    qualSave_(c.store, state); // noch unter der Sperre
+  } finally { QUAL_DEADLINE_ = 0; lock.releaseLock(); }
   qualNext_(state.step !== 'fertig');
   var text = 'Qualitätsprüfung, Etappe ' + state.runs + ': ' + note + '. ' + (state.step === 'fertig' ? (state.error ? 'Angehalten (' + state.error + '). Weiter mit qualitaetPruefen (Measure.gs).' : 'Fertig, Ergebnis mit qualitaetZeigen (Measure.gs).') : 'Weiter mit „' + state.step + '“ in einer Minute, von selbst.');
   Logger.log(text);
-  if (state.step === 'fertig' && state.result) Logger.log(qualText_(state.result));
+  if (state.step === 'fertig' && state.result && !state.error) Logger.log(qualText_(state.result));
   return state;
 }
 
@@ -7076,7 +7164,12 @@ function qualText_(run) {
 function qualitaetZeigen() {
   var c = buildContainer(), state = c.store ? qualState_(c.store) : null;
   if (!state) { Logger.log('Noch keine Qualitätsprüfung. Starten mit qualitaetPruefen (Measure.gs).'); return null; }
-  var lines = ['Qualitätsprüfung gestartet ' + state.started + ', ' + state.runs + ' Etappen, Schritt: ' + state.step + (state.error ? ' (' + state.error + ')' : '')].concat(state.log || []);
+  var planned = ScriptApp.getProjectTriggers().some(function (tr) { return tr.getHandlerFunction() === 'qualitaetWeiter'; });
+  var age = state.at ? Math.round((Date.now() - new Date(state.at).getTime()) / 60000) : null;
+  var lines = ['Qualitätsprüfung gestartet ' + state.started + ', ' + state.runs + ' Etappen, Schritt: ' + state.step + (state.error ? ' (' + state.error + ')' : ''),
+    'Letzte Etappe vor ' + (age === null ? '?' : age) + ' Minuten, nächste Etappe ' + (planned ? 'geplant' : 'nicht geplant') +
+    (state.step !== 'fertig' && (!planned || age > 15) ? '. ACHTUNG: die Kette scheint zu stehen, bitte qualitaetPruefen (Measure.gs) ausführen' : ''),
+    'Protokoll (Uhrzeit UTC):'].concat(state.log || []);
   if (state.error && state.stoppedAt) lines.push('', 'Weitermachen: qualitaetPruefen (Measure.gs) ausführen, es geht bei „' + state.stoppedAt + '“ weiter.');
   if (state.result) lines.push('', qualText_(state.result));
   Logger.log(lines.join('\n'));
