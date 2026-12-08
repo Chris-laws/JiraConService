@@ -412,10 +412,10 @@ function qualAbStage_(c, state) {
   var stopped = '', planned = null;
   var step = function (arm, other, isB, to, deadline) {
     var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
-      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
+      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, strict: true, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
-    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
+    arm.from = run.stopped ? run.resume : run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);

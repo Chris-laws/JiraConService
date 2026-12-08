@@ -7115,10 +7115,14 @@ function evalRun_(c, opts) {
         // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle bleiben
         // beim heutigen Weg: ihre Kennzahl nutzt nur die heutigen Kandidaten (rr.orig), und die liefert ovRetrieve_ unverändert.
         var ovr = ovRetrieve_(c, cs.text, opts.ov, so);
+        // Ranking ohne Antwort (Quote): kein gültiger Messwert, Fall nicht zählen und später wiederholen
+        if (ovr.ms.rank_failed) throw new LlmUnavailable('Ranking API ohne Antwort: ' + (ovr.rr.note || ''));
         found = ovr.found; rr = ovr.rr;
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
         rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
+        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück)
+        if (opts.strict && rr.note && OV_QUOTA_RX_.test(rr.note)) throw new LlmUnavailable('Reranker ohne Antwort: ' + rr.note.slice(-200));
         rr.orig = rr.rows.slice();
       }
       stage('rerank', Date.now() - tRr);
@@ -7270,6 +7274,7 @@ function evalRun_(c, opts) {
   if (restarted) run.restarted = true;
   // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
   run.next = i < cases.length && !stopped ? i : null;
+  if (stopped) run.resume = i; // abgebrochener Fall zählt nicht und kommt beim nächsten Mal wieder dran
   run.per_case = perCase;
   // Fallzahl je Kennzahl (für die Unsicherheitsbereiche), Zeit je Stufe, wie das Urteil entstand, Gegenprobe
   run.n = {};
@@ -8205,10 +8210,10 @@ function qualAbStage_(c, state) {
   var stopped = '', planned = null;
   var step = function (arm, other, isB, to, deadline) {
     var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
-      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
+      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, strict: true, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
-    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
+    arm.from = run.stopped ? run.resume : run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
@@ -8988,10 +8993,11 @@ function ovPack_(vec) {
 var OV_STATE_FILE_ = 'reqalign-ov-state.json';
 var OV_REPORT_FILE_ = 'reqalign-ov-report.json';
 var OV_HOURS_ = 11;              // Gesamtbudget ab Start; danach Abschluss mit dem Besten, was validiert ist
-var OV_PAUSE_HOURS_ = 13;        // so lange pausieren die Abgleich-Auslöser höchstens
+var OV_PAUSE_HOURS_ = 16;        // so lange pausieren die Abgleich-Auslöser höchstens
 var OV_RUN_SECONDS_ = 270;
 var OV_GUARD_MS_ = 7 * 60 * 1000;
 var OV_STALL_MAX_ = 6;           // Etappen ohne Fortschritt, dann gilt die Phase als gescheitert
+var OV_QUOTA_MAX_ = 12;          // Quote-Pausen hintereinander, danach gilt die Phase als gescheitert
 var OV_RUNS_MAX_ = 500;
 var OV_QUOTA_WAIT_MS_ = [120000, 300000, 600000];
 var OV_CASES_PER_FILE_ = 40;
@@ -9148,7 +9154,9 @@ function ovRun_(mode) {
     }
     ovUsage_(st);
     var progressed = ovProgress_(st) !== before;
-    st.stall = progressed ? 0 : (st.stall || 0) + 1;
+    // Quote-Pausen zählen nicht als Stillstand; zu viele hintereinander beenden die Phase
+    st.stall = progressed ? 0 : st.quota && st.quota < OV_QUOTA_MAX_ ? st.stall || 0 : (st.stall || 0) + 1;
+    if (st.quota >= OV_QUOTA_MAX_) st.stall = OV_STALL_MAX_;
     if (note) ovLog_(st, note);
     if (st.stall >= OV_STALL_MAX_) ovGiveUp_(st);
     again = st.phase !== 'DONE' && !st.stopped;
@@ -9163,8 +9171,9 @@ function ovRun_(mode) {
 
 /** Fortschritt als Text: ändert er sich, ging es voran. */
 function ovProgress_(st) {
-  var o = st.opt || {}, v = st.val || {}, a = v.armA || {}, b = v.armB || {};
-  return [st.phase, (st.cache || {}).at, (st.build || {}).at, (st.buildRanks || {}).at, o.round, o.at, a.from, b.from, st.prechecked ? 1 : 0].join('|');
+  var o = st.opt || {}, v = st.val || {}, a = v.armA || {}, b = v.armB || {}, l = st.lock || {}, la = l.armA || {}, lb = l.armB || {};
+  return [st.phase, (st.cache || {}).at, (st.build || {}).at, (st.buildRanks || {}).at, o.round, o.at, a.from, b.from, la.from, lb.from,
+    st.prechecked ? 1 : 0].join('|');
 }
 
 /** Phase scheitert dauerhaft: optionale Phasen werden übersprungen, sonst Abschluss mit Bericht. */
@@ -9173,6 +9182,7 @@ function ovGiveUp_(st) {
   ovLog_(st, 'keine Fortschritte in ' + OV_STALL_MAX_ + ' Etappen');
   st.stall = 0;
   if (p === 'BUILD' || p === 'BUILD_RANKS') { st.buildFailed = true; st.phase = 'FINALISTS'; return; }
+  if ((p === 'SCREENING' || p === 'OPTIMIZATION') && st.round === 'B' && st.keepA) { st.best = st.keepA; st.buildFailed = true; st.phase = 'FINALISTS'; return; }
   if (p === 'REPORT') { st.phase = 'DONE'; ovPause_(false); return; }
   st.failedAt = p;
   st.phase = 'REPORT';
@@ -9391,9 +9401,11 @@ function ovOptStep_(c, st, deadline) {
   st.baseline = { wish10: w.length ? w.filter(function (x) { return x.b && x.b <= 10; }).length / w.length : 0,
     wish1: w.length ? w.filter(function (x) { return x.b === 1; }).length / w.length : 0,
     dup10: dd.length ? dd.filter(function (x) { return x.b && x.b <= 10; }).length / dd.length : 0, n: cases.length };
+  // Runde B darf den Besten aus Runde A nicht verlieren (gleiche Fälle, also vergleichbar)
+  if (st.round === 'B' && st.keepA && st.keepA.metrics.wish10 > st.best.metrics.wish10) st.best = st.keepA;
   var reached = st.best.metrics.wish10 >= OV_TARGET_;
   if (st.round === 'A' && !reached && st.api.llm && !st.buildFailed && !ovOverBudget_(st) && ovTimeFor_(st, ['build', 'validation', 'lockbox', 'reserve'])) {
-    st.phase = 'BUILD'; st.round = 'B';
+    st.phase = 'BUILD'; st.round = 'B'; st.keepA = st.best;
     return 'Runde A fertig, bester Wunsch@10 ' + ovPct_(st.best.metrics.wish10) + ' unter dem Ziel: Aufbau (Doc2Query, volle Karten) folgt';
   }
   st.phase = 'FINALISTS';
@@ -9536,8 +9548,9 @@ function ovLockbox_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'lockb
 function ovAbPhase_(c, st, deadline, split) {
   var key = split === 'dev' ? 'val' : 'lock';
   if (split === 'lockbox' && !st.lock) {
-    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return x.ov || x.paket4; });
+    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return (x.ov || x.paket4) && x.run !== st.id; });
     var again = String(PropertiesService.getScriptProperties().getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
+    if (again) PropertiesService.getScriptProperties().deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
     if (earlier.length && !again) {
       st.lockboxUsed = earlier[earlier.length - 1].at || 'früher';
       st.phase = 'REPORT';
@@ -9596,10 +9609,11 @@ function ovActivate_(c, st) {
   // Integrationstest: die App mit der neuen Einstellung, noch nicht aktiv
   texts.slice(0, 2).forEach(function (t) {
     var out = ragAnalyse_(c, t, 'pruefen', { ov: { cfg: cfg } });
-    if (out.search.ov !== name || !Array.isArray(out.hits)) throw new ConfigError('Integrationstest fehlgeschlagen: neue Suche nicht genutzt (' + (out.search.note || 'ohne Hinweis') + ').');
+    if (out.search.ov !== name || !Array.isArray(out.hits)) throw new LlmUnavailable('Integrationstest fehlgeschlagen: neue Suche nicht genutzt (' + (out.search.note || 'ohne Hinweis') + ').');
   });
   var old = c.store.read_(OV_ACTIVE_FILE_);
-  var prev = old && old.cfg ? { cfg: old.cfg, at: old.at, name: old.name } : null;
+  // Wiederholte Etappe: der eigene Stand ist nicht der Vorgänger
+  var prev = old && old.run === st.id ? old.prev || null : old && old.cfg ? { cfg: old.cfg, at: old.at, name: old.name } : null;
   c.store.write_(OV_ACTIVE_FILE_, { v: 1, cfg: cfg, name: name, at: new Date().toISOString(), run: st.id, val: st.valResult ? st.valResult.b.metrics : null,
     lock: st.lockResult ? st.lockResult.b.metrics : null, prev: prev });
   c.store.save();

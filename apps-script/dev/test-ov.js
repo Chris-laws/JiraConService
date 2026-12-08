@@ -168,6 +168,24 @@ module.exports = function (test) {
     assert.ok(!st.error && st.quota === 0);
   });
 
+  test('Nachtlauf: Quote in Validierung und Lockbox zählt keinen Fall und keinen Stillstand; Lauf endet gleich', () => {
+    const ref = world(); ref.rt.overnightStart(); const r0 = ref.run(600).st;
+    const w = world();
+    w.rt.overnightStart();
+    w.run(600, (st) => st.phase === 'VALIDATION');
+    for (let i = 0; i < 8; i++) { w.faults.rank429 = 1e9; w.rt.overnightWeiter(); }
+    let st = w.state();
+    assert.strictEqual(st.phase, 'VALIDATION', JSON.stringify(st.log.slice(-12)));
+    assert.strictEqual(st.stall, 0);
+    w.faults.rank429 = 0;
+    w.run(600, (s) => s.phase === 'LOCKBOX');
+    w.faults.rank429 = 1e9; w.rt.overnightWeiter(); w.rt.overnightWeiter(); w.faults.rank429 = 0;
+    st = w.run(600).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.deepStrictEqual(st.valResult.main, r0.valResult.main, 'Validierung wie ohne Quote');
+    assert.strictEqual(!!(st.activation && st.activation.ok), !!(r0.activation && r0.activation.ok));
+  });
+
   test('Nachtlauf: Gemini liefert kein JSON: Lauf endet sauber ohne Wunsch-Karte und Aufbau, App unverändert nutzbar', () => {
     const w = world();
     w.rt.OV_TARGET_ = 1.01;

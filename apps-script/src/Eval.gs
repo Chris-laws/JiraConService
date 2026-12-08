@@ -532,10 +532,14 @@ function evalRun_(c, opts) {
         // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle bleiben
         // beim heutigen Weg: ihre Kennzahl nutzt nur die heutigen Kandidaten (rr.orig), und die liefert ovRetrieve_ unverändert.
         var ovr = ovRetrieve_(c, cs.text, opts.ov, so);
+        // Ranking ohne Antwort (Quote): kein gültiger Messwert, Fall nicht zählen und später wiederholen
+        if (ovr.ms.rank_failed) throw new LlmUnavailable('Ranking API ohne Antwort: ' + (ovr.rr.note || ''));
         found = ovr.found; rr = ovr.rr;
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
         rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
+        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück)
+        if (opts.strict && rr.note && OV_QUOTA_RX_.test(rr.note)) throw new LlmUnavailable('Reranker ohne Antwort: ' + rr.note.slice(-200));
         rr.orig = rr.rows.slice();
       }
       stage('rerank', Date.now() - tRr);
@@ -687,6 +691,7 @@ function evalRun_(c, opts) {
   if (restarted) run.restarted = true;
   // Für eine Messung in Etappen: wo es weitergeht und der Zwischenstand (nicht im Verlauf gespeichert).
   run.next = i < cases.length && !stopped ? i : null;
+  if (stopped) run.resume = i; // abgebrochener Fall zählt nicht und kommt beim nächsten Mal wieder dran
   run.per_case = perCase;
   // Fallzahl je Kennzahl (für die Unsicherheitsbereiche), Zeit je Stufe, wie das Urteil entstand, Gegenprobe
   run.n = {};
