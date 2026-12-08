@@ -334,6 +334,10 @@ function qualRun_(fresh) {
   } catch (exc) {
     if (exc instanceof ConfigError || exc instanceof WriteDisabled) { qualNext_(false); throw exc; }
     note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
+    // Beschädigte Indexdatei: nicht weiter gegen denselben Index messen, sondern den Index neu bauen (ersetzt sie).
+    if (state.step === 'messen' && /beschädigt|nicht lesbar/.test(String(exc && exc.message))) {
+      state.step = 'index'; note += ', Index wird neu gebaut';
+    }
   } finally { lock.releaseLock(); }
   // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
   if (!busy) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1; // Warten auf den Abgleich ist kein Stillstand

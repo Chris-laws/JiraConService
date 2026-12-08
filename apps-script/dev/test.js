@@ -2209,6 +2209,31 @@ test('Index: Änderung landet als eine Delta-Datei, ist sofort auffindbar; gelö
   assert.strictEqual(ixPointer(w).main.hash, now.main.hash);
 });
 
+test('Index: unvollständig oder falsch geschriebene Indexdatei (Abbruch beim Anlegen) wird beim nächsten Aufbau ersetzt, nicht wiederverwendet', () => {
+  for (const kind of ['abgeschnitten', 'gleich lang, anderer Inhalt']) {
+    const w = ragWorld({ props: { RERANKER: 'none' } });
+    w.rt.abgleichEinrichten();
+    const m = JSON.parse(w.drive['speicher-ordner-1'].find((f) => f.name === 'reqalign-ix-' + ixPointer(w).main.hash + '.json').text);
+    // Alle Stichwort-Teile beschädigen: eine Suche trifft sicher einen davon.
+    const lex = Object.keys(m.files).filter((n) => /^lex-/.test(n));
+    lex.forEach((n) => {
+      const f = w.drive['speicher-ordner-1'].find((x) => x.name === 'reqalign-ix-' + m.files[n].hash + '.json');
+      f.text = kind === 'abgeschnitten' ? f.text.slice(0, Math.floor(f.text.length / 2)) : f.text.replace(/\d/, (d) => String((+d + 1) % 10));
+    });
+    w.rt.__cache.advance(4000);
+    const bad = call(w.rt, 'POST', '/abgleich', { text: [WISH] });
+    assert.ok(/beschädigt/.test(JSON.stringify(bad.ctx)), kind + ': Fehler wird gemeldet');
+    // Neubau mit unverändertem Bestand: gleiche Namen, aber die kaputten Dateien werden neu geschrieben.
+    const r = w.rt.indexBuild_(w.rt.buildContainer(), { full: true });
+    assert.ok(r.state === 'neu' && r.repaired >= 1, kind + ': ' + JSON.stringify([r.state, r.repaired]));
+    assert.ok(/unvollständige ersetzt/.test(w.rt.indexSummary_(r)));
+    w.rt.__cache.advance(4000);
+    const ok = call(w.rt, 'POST', '/abgleich', { text: [WISH] }).ctx.result;
+    assert.ok(ok && ok.hits && ok.hits.length, kind + ': Suche geht wieder');
+    assert.strictEqual(w.rt.ixBadList_().length, 0, 'Liste der defekten Dateien wieder leer');
+  }
+});
+
 test('Index: abgebrochener Aufbau lässt den alten Index aktiv und macht beim nächsten Lauf weiter; Aufräumen nur Unbenutztes', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   w.rt.abgleichEinrichten();

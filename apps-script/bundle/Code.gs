@@ -2524,14 +2524,15 @@ IxDriveSource.prototype.load = function (names, timing) {
   });
   if (missing.length) {
     var texts = driveReadFiles_(missing.map(function (n) { return refs[n].id; }));
-    var put = {};
+    var put = {}, bad = [];
     missing.forEach(function (n, k) {
       var text = texts[k], f = refs[n];
       if (text === null) return;
-      if (textHash_(text) !== f.hash) throw new SourceUnavailable('Indexdatei ' + n + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
+      if (textHash_(text) !== f.hash) { ixMarkBad_(f.hash); bad.push(n); return; } // alle prüfen, dann melden: der Neubau ersetzt alle auf einmal
       out[n] = text;
       for (var p = 0; p * IX_PIECE_ < text.length || p === 0; p++) put['ix:' + f.hash + ':' + p] = text.slice(p * IX_PIECE_, (p + 1) * IX_PIECE_);
     });
+    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
     timing.files += missing.length;
     try { ixCachePut_(cache, put); } catch (e) { /* Cache voll: nur langsamer */ }
   }
@@ -2539,6 +2540,23 @@ IxDriveSource.prototype.load = function (names, timing) {
   Object.keys(out).forEach(function (n) { parsed[n] = JSON.parse(out[n]); });
   return parsed;
 };
+/** Merkt sich Indexdateien, deren Inhalt nicht zur Prüfsumme passt: der nächste Aufbau schreibt sie neu (Store.gs). */
+var IX_BAD_PROP_ = 'REQALIGN_IX_DEFEKT';
+function ixMarkBad_(hash) {
+  try {
+    var props = PropertiesService.getScriptProperties(), list = JSON.parse(props.getProperty(IX_BAD_PROP_) || '[]');
+    if (list.indexOf(hash) < 0) { list.push(hash); props.setProperty(IX_BAD_PROP_, JSON.stringify(list.slice(-50))); }
+  } catch (e) { /* nur ein Hinweis: die Größenprüfung beim Aufbau greift trotzdem */ }
+}
+function ixBadList_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(IX_BAD_PROP_) || '[]'); } catch (e) { return []; }
+}
+function ixClearBad_(hash) {
+  try {
+    var props = PropertiesService.getScriptProperties(), list = ixBadList_().filter(function (h) { return h !== hash; });
+    if (list.length) props.setProperty(IX_BAD_PROP_, JSON.stringify(list)); else props.deleteProperty(IX_BAD_PROP_);
+  } catch (e) { /* egal */ }
+}
 function ixCachePut_(cache, put) {
   var keys = Object.keys(put), batch = {}, size = 0;
   keys.forEach(function (k) {
@@ -2670,7 +2688,7 @@ function indexBuild_(c, opts) {
   }
   var docs = ixStoreDocs_(c, emb, deadline);
   var res = { state: '', docs: docs.list.length, waiting: docs.waiting, cards: docs.cardsMade, cards_open: docs.cardsOpen, written: 0, trashed: 0, ms: 0 };
-  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; if (docs.cardsMade) store.save(); return res; };
+  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; res.repaired = store.ixRepaired || 0; if (docs.cardsMade) store.save(); return res; };
   if (cur && cur.main.ver !== ver && docs.waiting > 0) {
     return done('wartet', 'Neue Einstellung: ' + docs.waiting + ' von ' + docs.total + ' Tickets/Seiten werden noch eingebettet, bis dahin bleibt der alte Index aktiv');
   }
@@ -2761,7 +2779,7 @@ function ixGc_(store, ptr, deadline) {
 function indexSummary_(r) {
   return 'Index ' + r.state + (r.note ? ': ' + r.note : '') + '. ' + r.docs + ' Tickets/Seiten' + (r.waiting ? ', ' + r.waiting + ' warten aufs Einbetten' : '') +
     (r.cards ? ', ' + r.cards + ' Karten-Vektoren neu' : '') + (r.cards_open ? ', ' + r.cards_open + ' Karten-Vektoren offen' : '') +
-    ', ' + r.written + ' Dateien geschrieben' + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
+    ', ' + r.written + ' Dateien geschrieben' + (r.repaired ? ', ' + r.repaired + ' unvollständige ersetzt' : '') + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
 }
 
 /** Im Editor ausführen: baut den Haupt-Index neu (läuft auch automatisch nach dem Abgleich). */
@@ -5374,14 +5392,23 @@ DriveStore.prototype.drop = function (source, ids) {
 };
 
 /**
- * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon, wird nichts
- * geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon in voller Größe, wird
+ * nichts geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ * Bricht Google einen Lauf mitten im Anlegen ab, kann eine Datei mit richtigem Namen, aber unvollständigem Inhalt
+ * liegen bleiben: die Größe passt dann nicht, die Datei kommt in den Papierkorb und wird neu geschrieben.
  */
 DriveStore.prototype.putIndexFile_ = function (text) {
-  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json';
+  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json', bytes = utf8Len_(text);
   assertStoreFile_(name);
-  if (utf8Len_(text) > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(utf8Len_(text) / 1e6) + ' MB)');
+  if (bytes > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(bytes / 1e6) + ' MB)');
   var f = this.file_(name);
+  if (f && (f.getSize() !== bytes || ixBadList_().indexOf(hash) >= 0)) {
+    ixClearBad_(hash);
+    f.setTrashed(true);
+    delete this.files[name];
+    this.ixRepaired = (this.ixRepaired || 0) + 1;
+    f = null;
+  }
   if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
   return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
 };
@@ -7010,6 +7037,10 @@ function qualRun_(fresh) {
   } catch (exc) {
     if (exc instanceof ConfigError || exc instanceof WriteDisabled) { qualNext_(false); throw exc; }
     note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
+    // Beschädigte Indexdatei: nicht weiter gegen denselben Index messen, sondern den Index neu bauen (ersetzt sie).
+    if (state.step === 'messen' && /beschädigt|nicht lesbar/.test(String(exc && exc.message))) {
+      state.step = 'index'; note += ', Index wird neu gebaut';
+    }
   } finally { lock.releaseLock(); }
   // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
   if (!busy) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1; // Warten auf den Abgleich ist kein Stillstand

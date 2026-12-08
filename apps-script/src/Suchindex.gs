@@ -474,14 +474,15 @@ IxDriveSource.prototype.load = function (names, timing) {
   });
   if (missing.length) {
     var texts = driveReadFiles_(missing.map(function (n) { return refs[n].id; }));
-    var put = {};
+    var put = {}, bad = [];
     missing.forEach(function (n, k) {
       var text = texts[k], f = refs[n];
       if (text === null) return;
-      if (textHash_(text) !== f.hash) throw new SourceUnavailable('Indexdatei ' + n + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
+      if (textHash_(text) !== f.hash) { ixMarkBad_(f.hash); bad.push(n); return; } // alle prüfen, dann melden: der Neubau ersetzt alle auf einmal
       out[n] = text;
       for (var p = 0; p * IX_PIECE_ < text.length || p === 0; p++) put['ix:' + f.hash + ':' + p] = text.slice(p * IX_PIECE_, (p + 1) * IX_PIECE_);
     });
+    if (bad.length) throw new SourceUnavailable('Indexdatei ' + bad.join(', ') + ' ist beschädigt (Prüfsumme). Im Editor indexAktualisieren ausführen.');
     timing.files += missing.length;
     try { ixCachePut_(cache, put); } catch (e) { /* Cache voll: nur langsamer */ }
   }
@@ -489,6 +490,23 @@ IxDriveSource.prototype.load = function (names, timing) {
   Object.keys(out).forEach(function (n) { parsed[n] = JSON.parse(out[n]); });
   return parsed;
 };
+/** Merkt sich Indexdateien, deren Inhalt nicht zur Prüfsumme passt: der nächste Aufbau schreibt sie neu (Store.gs). */
+var IX_BAD_PROP_ = 'REQALIGN_IX_DEFEKT';
+function ixMarkBad_(hash) {
+  try {
+    var props = PropertiesService.getScriptProperties(), list = JSON.parse(props.getProperty(IX_BAD_PROP_) || '[]');
+    if (list.indexOf(hash) < 0) { list.push(hash); props.setProperty(IX_BAD_PROP_, JSON.stringify(list.slice(-50))); }
+  } catch (e) { /* nur ein Hinweis: die Größenprüfung beim Aufbau greift trotzdem */ }
+}
+function ixBadList_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(IX_BAD_PROP_) || '[]'); } catch (e) { return []; }
+}
+function ixClearBad_(hash) {
+  try {
+    var props = PropertiesService.getScriptProperties(), list = ixBadList_().filter(function (h) { return h !== hash; });
+    if (list.length) props.setProperty(IX_BAD_PROP_, JSON.stringify(list)); else props.deleteProperty(IX_BAD_PROP_);
+  } catch (e) { /* egal */ }
+}
 function ixCachePut_(cache, put) {
   var keys = Object.keys(put), batch = {}, size = 0;
   keys.forEach(function (k) {

@@ -184,7 +184,7 @@ function createRuntime(options) {
         if (!options.drive || !options.drive[id]) throw new Error('Drive ist lokal nicht verfügbar');
         const mkFile = (f) => {
           const blobOf = () => { const b = fakeBlob(f.name, f.text || ''); b._entries = f.entries; return b; };
-          return { getName: () => f.name, getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
+          return { getName: () => f.name, getSize: () => Buffer.byteLength(f.text || '', 'utf8'), getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
             getId: () => 'id-' + f.name, setTrashed: (on) => { if (on) { const i = options.drive[id].indexOf(f); if (i >= 0) options.drive[id].splice(i, 1); options.trashed = (options.trashed || 0) + 1; } }, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
         };
         return { getFilesByName: (name) => {

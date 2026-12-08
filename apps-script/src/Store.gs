@@ -314,14 +314,23 @@ DriveStore.prototype.drop = function (source, ids) {
 };
 
 /**
- * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon, wird nichts
- * geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ * Unveränderliche Indexdatei: der Name kommt aus dem Fingerabdruck des Inhalts. Gibt es sie schon in voller Größe, wird
+ * nichts geschrieben (ein abgebrochener Aufbau macht so beim nächsten Lauf weiter). Liefert {id, hash, pieces}.
+ * Bricht Google einen Lauf mitten im Anlegen ab, kann eine Datei mit richtigem Namen, aber unvollständigem Inhalt
+ * liegen bleiben: die Größe passt dann nicht, die Datei kommt in den Papierkorb und wird neu geschrieben.
  */
 DriveStore.prototype.putIndexFile_ = function (text) {
-  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json';
+  var hash = textHash_(text), name = 'reqalign-ix-' + hash + '.json', bytes = utf8Len_(text);
   assertStoreFile_(name);
-  if (utf8Len_(text) > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(utf8Len_(text) / 1e6) + ' MB)');
+  if (bytes > STORE_FILE_MAX_) throw new SourceUnavailable('Indexdatei wird zu groß (' + Math.round(bytes / 1e6) + ' MB)');
   var f = this.file_(name);
+  if (f && (f.getSize() !== bytes || ixBadList_().indexOf(hash) >= 0)) {
+    ixClearBad_(hash);
+    f.setTrashed(true);
+    delete this.files[name];
+    this.ixRepaired = (this.ixRepaired || 0) + 1;
+    f = null;
+  }
   if (!f) { f = this.folder_().createFile(name, text, 'application/json'); this.files[name] = f; this.ixWritten = (this.ixWritten || 0) + 1; }
   return { id: f.getId(), hash: hash, pieces: Math.max(1, Math.ceil(text.length / IX_PIECE_)) };
 };

@@ -96,7 +96,7 @@ function indexBuild_(c, opts) {
   }
   var docs = ixStoreDocs_(c, emb, deadline);
   var res = { state: '', docs: docs.list.length, waiting: docs.waiting, cards: docs.cardsMade, cards_open: docs.cardsOpen, written: 0, trashed: 0, ms: 0 };
-  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; if (docs.cardsMade) store.save(); return res; };
+  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; res.repaired = store.ixRepaired || 0; if (docs.cardsMade) store.save(); return res; };
   if (cur && cur.main.ver !== ver && docs.waiting > 0) {
     return done('wartet', 'Neue Einstellung: ' + docs.waiting + ' von ' + docs.total + ' Tickets/Seiten werden noch eingebettet, bis dahin bleibt der alte Index aktiv');
   }
@@ -187,7 +187,7 @@ function ixGc_(store, ptr, deadline) {
 function indexSummary_(r) {
   return 'Index ' + r.state + (r.note ? ': ' + r.note : '') + '. ' + r.docs + ' Tickets/Seiten' + (r.waiting ? ', ' + r.waiting + ' warten aufs Einbetten' : '') +
     (r.cards ? ', ' + r.cards + ' Karten-Vektoren neu' : '') + (r.cards_open ? ', ' + r.cards_open + ' Karten-Vektoren offen' : '') +
-    ', ' + r.written + ' Dateien geschrieben' + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
+    ', ' + r.written + ' Dateien geschrieben' + (r.repaired ? ', ' + r.repaired + ' unvollständige ersetzt' : '') + (r.trashed ? ', ' + r.trashed + ' alte entfernt' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s.';
 }
 
 /** Im Editor ausführen: baut den Haupt-Index neu (läuft auch automatisch nach dem Abgleich). */
