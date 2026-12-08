@@ -8535,9 +8535,11 @@ function ovOptimizeStep_(st, cases, screen, deadline, withBuild, seed) {
   var channels = OV_CHANNELS_.filter(function (ch) {
     return (withBuild || OV_CH_B_.indexOf(ch) < 0) && cases.some(function (x) { return x.lists[ch] && x.lists[ch].length; });
   });
+  // Ohne Ranking API: nur Einstellungen, die sie nicht brauchen (fin 'f')
+  var fit = function (c) { return st.api && !st.api.rank && c.fin !== 'f' ? Object.assign({}, c, { fin: 'f' }) : c; };
   if (!o.cand) {
-    var rnd = ixRandom_(seed), list = ovAnchors_(withBuild);
-    for (var i = 0; i < OV_SCREEN_N_; i++) list.push(ovRandomCfg_(rnd, channels));
+    var rnd = ixRandom_(seed), list = ovAnchors_(withBuild).map(fit);
+    for (var i = 0; i < OV_SCREEN_N_; i++) list.push(fit(ovRandomCfg_(rnd, channels)));
     var seen = {};
     o.cand = list.filter(function (c) { var n = ovCfgName_(c); if (seen[n]) return false; seen[n] = true; return true; });
     o.scores = []; o.at = 0; o.round = 1;
@@ -8553,7 +8555,7 @@ function ovOptimizeStep_(st, cases, screen, deadline, withBuild, seed) {
   if (o.round === 1) {
     var keep = ranked.slice(0, OV_KEEP_).map(function (x) { return o.cand[x.i]; });
     // Die Startpunkte (heutiger Weg usw.) laufen immer mit: Vergleichsbasis auf allen Fällen
-    ovAnchors_(withBuild).forEach(function (a) { if (!keep.some(function (c) { return ovCfgName_(c) === ovCfgName_(a); })) keep.push(a); });
+    ovAnchors_(withBuild).map(fit).forEach(function (a) { if (!keep.some(function (c) { return ovCfgName_(c) === ovCfgName_(a); })) keep.push(a); });
     o.screen = ranked.slice(0, 10).map(function (x) { return { name: ovCfgName_(o.cand[x.i]), score: x.score, wish10: x.wish10 }; });
     o.tested = o.cand.length;
     o.cand = keep; o.scores = []; o.at = 0; o.round = 2;
@@ -8776,7 +8778,7 @@ function ovRankScores_(c, query, keys, table, no, batch) {
       if (res[n] instanceof Error && OV_QUOTA_RX_.test(String(res[n].message))) out.quota = true;
       try { backoff_(1); out.calls += 1; if (take(vertexRankAll_(s.vertexProjectId, [body(p)], true)[0], p)) return; } catch (exc) {
         if (!(exc instanceof LlmUnavailable)) throw exc;
-        out.note = String(exc.message).slice(0, 160);
+        out.note = String(exc.message).replace(/POST https:\/\/\S+/g, 'POST Ranking API').slice(0, 300);
         if (OV_QUOTA_RX_.test(out.note)) out.quota = true;
       }
       out.failed += 1;
@@ -9011,7 +9013,7 @@ var OV_P95_MAX_ = 30000;         // Laufzeit-Schutz: p95 einer Suche (ms) höchs
 var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
-var OV_COST_MAX_ = { rq: 30000, llm: 6000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
+var OV_COST_MAX_ = { rq: 30000, llm: 8000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -9246,7 +9248,7 @@ function ovPrecheck_(c, st) {
       var keys = table.keys.slice(0, size), r = ovRankScores_(c, 'Prüfung der Verbindung', keys, table, {}, size);
       if (!r.failed && r.scores.size >= Math.min(keys.length, 1)) { api.rank = size; return true; }
       notes.push('Ranking mit ' + size + ': ' + (r.note || 'ohne Antwort'));
-    } catch (e3) { if (!(e3 instanceof LlmUnavailable)) throw e3; notes.push('Ranking mit ' + size + ': ' + String(e3.message).slice(0, 120)); }
+    } catch (e3) { if (!(e3 instanceof LlmUnavailable)) throw e3; notes.push('Ranking mit ' + size + ': ' + String(e3.message).replace(/POST https:\/\/\S+/g, 'POST Ranking API').slice(0, 300)); }
     return false;
   });
   // Bestand messen: Zahl, Längen, Abschnitte, Indexgröße
@@ -9261,8 +9263,10 @@ function ovPrecheck_(c, st) {
   st.prechecked = true;
   if (!api.rank) {
     var rn = notes.join('; ');
-    if (OV_QUOTA_RX_.test(rn)) throw new LlmUnavailable('Quote bei der Ranking API, nächster Versuch gleich: ' + rn.slice(0, 200));
-    throw new ConfigError('Ranking API nicht nutzbar (' + rn.slice(0, 200) + '). Der Nachtlauf misst mit ihr; ohne sie bleibt die App unverändert.');
+    if (OV_QUOTA_RX_.test(rn) && (st.quota || 0) < 3) throw new LlmUnavailable('Quote bei der Ranking API, nächster Versuch gleich: ' + rn.slice(0, 300));
+    // Ohne Ranking API: der Lauf prüft nur Einstellungen ohne diesen Reranker (Fusion der Wege) gegen den heutigen Weg
+    Logger.log('Ranking API nicht nutzbar, der Nachtlauf läuft ohne sie weiter: ' + rn.slice(0, 400));
+    notes.push('Ranking API nicht nutzbar: nur Einstellungen ohne Ranking API');
   }
   if (!api.llm) notes.push('Gemini nicht nutzbar: keine Wunsch-Karte, keine Zerlegung, kein Aufbau');
   st.phase = 'BASELINE';
@@ -9384,7 +9388,7 @@ function ovLoadCases_(c, st) {
     if (!shard || shard.run !== st.id) { lost += 1; continue; }
     Object.keys(shard.cases).forEach(function (cid) {
       var r = shard.cases[cid];
-      if (r.rf || r.t === undefined) return;
+      if ((r.rf && st.api.rank) || r.t === undefined) return; // ohne Ranking API hat kein Fall Ränge: trotzdem nutzen
       var hide = new Set(r.hide || []);
       out.push({ id: cid, k: r.k, t: r.t, b: r.b, h: r.h, o: r.o, lists: r.L, all: hide.size ? allIds.filter(function (x) { return !hide.has(x); }) : allIds,
         r: { order: r.r || [] } });

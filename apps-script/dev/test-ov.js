@@ -198,6 +198,19 @@ module.exports = function (test) {
     assert.ok(st.log.some((l) => /Kostengrenze erreicht/.test(l)));
   });
 
+  test('Nachtlauf: Ranking API ganz gesperrt (403): Lauf läuft ohne sie durch, nur Einstellungen ohne Ranking API', () => {
+    const w = world();
+    w.faults.rankDown = true;
+    w.rt.overnightStart();
+    const st = w.run(600).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.ok(!st.error, st.error);
+    assert.strictEqual(st.api.rank, 0);
+    assert.ok(st.optCases >= 20, JSON.stringify(st.log));
+    if (st.winner) assert.strictEqual(st.winner.cfg.fin, 'f');
+    assert.ok(st.log.some((l) => /HTTP \d{3}/.test(l)), 'HTTP-Code sichtbar: ' + st.log[0]);
+  });
+
   test('Nachtlauf: Gemini liefert kein JSON: Lauf endet sauber ohne Wunsch-Karte und Aufbau, App unverändert nutzbar', () => {
     const w = world();
     w.rt.OV_TARGET_ = 1.01;

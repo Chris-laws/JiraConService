@@ -34,7 +34,7 @@ var OV_P95_MAX_ = 30000;         // Laufzeit-Schutz: p95 einer Suche (ms) höchs
 var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
-var OV_COST_MAX_ = { rq: 30000, llm: 6000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
+var OV_COST_MAX_ = { rq: 30000, llm: 8000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -269,7 +269,7 @@ function ovPrecheck_(c, st) {
       var keys = table.keys.slice(0, size), r = ovRankScores_(c, 'Prüfung der Verbindung', keys, table, {}, size);
       if (!r.failed && r.scores.size >= Math.min(keys.length, 1)) { api.rank = size; return true; }
       notes.push('Ranking mit ' + size + ': ' + (r.note || 'ohne Antwort'));
-    } catch (e3) { if (!(e3 instanceof LlmUnavailable)) throw e3; notes.push('Ranking mit ' + size + ': ' + String(e3.message).slice(0, 120)); }
+    } catch (e3) { if (!(e3 instanceof LlmUnavailable)) throw e3; notes.push('Ranking mit ' + size + ': ' + String(e3.message).replace(/POST https:\/\/\S+/g, 'POST Ranking API').slice(0, 300)); }
     return false;
   });
   // Bestand messen: Zahl, Längen, Abschnitte, Indexgröße
@@ -284,8 +284,10 @@ function ovPrecheck_(c, st) {
   st.prechecked = true;
   if (!api.rank) {
     var rn = notes.join('; ');
-    if (OV_QUOTA_RX_.test(rn)) throw new LlmUnavailable('Quote bei der Ranking API, nächster Versuch gleich: ' + rn.slice(0, 200));
-    throw new ConfigError('Ranking API nicht nutzbar (' + rn.slice(0, 200) + '). Der Nachtlauf misst mit ihr; ohne sie bleibt die App unverändert.');
+    if (OV_QUOTA_RX_.test(rn) && (st.quota || 0) < 3) throw new LlmUnavailable('Quote bei der Ranking API, nächster Versuch gleich: ' + rn.slice(0, 300));
+    // Ohne Ranking API: der Lauf prüft nur Einstellungen ohne diesen Reranker (Fusion der Wege) gegen den heutigen Weg
+    Logger.log('Ranking API nicht nutzbar, der Nachtlauf läuft ohne sie weiter: ' + rn.slice(0, 400));
+    notes.push('Ranking API nicht nutzbar: nur Einstellungen ohne Ranking API');
   }
   if (!api.llm) notes.push('Gemini nicht nutzbar: keine Wunsch-Karte, keine Zerlegung, kein Aufbau');
   st.phase = 'BASELINE';
@@ -407,7 +409,7 @@ function ovLoadCases_(c, st) {
     if (!shard || shard.run !== st.id) { lost += 1; continue; }
     Object.keys(shard.cases).forEach(function (cid) {
       var r = shard.cases[cid];
-      if (r.rf || r.t === undefined) return;
+      if ((r.rf && st.api.rank) || r.t === undefined) return; // ohne Ranking API hat kein Fall Ränge: trotzdem nutzen
       var hide = new Set(r.hide || []);
       out.push({ id: cid, k: r.k, t: r.t, b: r.b, h: r.h, o: r.o, lists: r.L, all: hide.size ? allIds.filter(function (x) { return !hide.has(x); }) : allIds,
         r: { order: r.r || [] } });

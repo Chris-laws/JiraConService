@@ -184,7 +184,7 @@ function ovRankScores_(c, query, keys, table, no, batch) {
       if (res[n] instanceof Error && OV_QUOTA_RX_.test(String(res[n].message))) out.quota = true;
       try { backoff_(1); out.calls += 1; if (take(vertexRankAll_(s.vertexProjectId, [body(p)], true)[0], p)) return; } catch (exc) {
         if (!(exc instanceof LlmUnavailable)) throw exc;
-        out.note = String(exc.message).slice(0, 160);
+        out.note = String(exc.message).replace(/POST https:\/\/\S+/g, 'POST Ranking API').slice(0, 300);
         if (OV_QUOTA_RX_.test(out.note)) out.quota = true;
       }
       out.failed += 1;

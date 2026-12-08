@@ -168,9 +168,11 @@ function ovOptimizeStep_(st, cases, screen, deadline, withBuild, seed) {
   var channels = OV_CHANNELS_.filter(function (ch) {
     return (withBuild || OV_CH_B_.indexOf(ch) < 0) && cases.some(function (x) { return x.lists[ch] && x.lists[ch].length; });
   });
+  // Ohne Ranking API: nur Einstellungen, die sie nicht brauchen (fin 'f')
+  var fit = function (c) { return st.api && !st.api.rank && c.fin !== 'f' ? Object.assign({}, c, { fin: 'f' }) : c; };
   if (!o.cand) {
-    var rnd = ixRandom_(seed), list = ovAnchors_(withBuild);
-    for (var i = 0; i < OV_SCREEN_N_; i++) list.push(ovRandomCfg_(rnd, channels));
+    var rnd = ixRandom_(seed), list = ovAnchors_(withBuild).map(fit);
+    for (var i = 0; i < OV_SCREEN_N_; i++) list.push(fit(ovRandomCfg_(rnd, channels)));
     var seen = {};
     o.cand = list.filter(function (c) { var n = ovCfgName_(c); if (seen[n]) return false; seen[n] = true; return true; });
     o.scores = []; o.at = 0; o.round = 1;
@@ -186,7 +188,7 @@ function ovOptimizeStep_(st, cases, screen, deadline, withBuild, seed) {
   if (o.round === 1) {
     var keep = ranked.slice(0, OV_KEEP_).map(function (x) { return o.cand[x.i]; });
     // Die Startpunkte (heutiger Weg usw.) laufen immer mit: Vergleichsbasis auf allen Fällen
-    ovAnchors_(withBuild).forEach(function (a) { if (!keep.some(function (c) { return ovCfgName_(c) === ovCfgName_(a); })) keep.push(a); });
+    ovAnchors_(withBuild).map(fit).forEach(function (a) { if (!keep.some(function (c) { return ovCfgName_(c) === ovCfgName_(a); })) keep.push(a); });
     o.screen = ranked.slice(0, 10).map(function (x) { return { name: ovCfgName_(o.cand[x.i]), score: x.score, wish10: x.wish10 }; });
     o.tested = o.cand.length;
     o.cand = keep; o.scores = []; o.at = 0; o.round = 2;
