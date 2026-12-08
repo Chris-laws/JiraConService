@@ -161,6 +161,7 @@ function createRuntime(options) {
       base64Encode: (bytes) => Buffer.from(bytes.map((b) => (b + 256) % 256)).toString('base64'),
       base64Decode: (text) => Array.from(Buffer.from(text, 'base64')).map((b) => (b > 127 ? b - 256 : b)),
       sleep: () => {},
+      getUuid: () => crypto.randomUUID(),
       // Nachbildung: ein „ZIP“ ist hier ein Blob mit entries [{name, text}].
       unzip: (blob) => (blob._entries || []).map((e) => fakeBlob(e.name, e.text)),
       DigestAlgorithm: { SHA_256: 'SHA_256' },

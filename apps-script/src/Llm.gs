@@ -55,7 +55,7 @@ VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
   var self = this, cache = CacheService.getScriptCache(), key = 'llm:nofast:' + String(this.model).replace(/[^\w.-]/g, '');
   var call = function (fast) {
     return parseGeminiText(requestJson('POST', vertexModelUrl(self.project, self.location, self.model, 'generateContent'), {
-      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable
+      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable, quickRetry: true
     }));
   };
   if (!(opts && opts.fast) || cache.get(key)) return call(false);
@@ -85,7 +85,7 @@ VertexLlm.prototype.generateAll = function (prompts, jsonMode, opts) {
   }
   var url = vertexModelUrl(this.project, this.location, this.model, 'generateContent');
   return requestJsonAll('POST', prompts.map(function (p) { return { url: url, json: generateBody(p, !!jsonMode, fast) }; }),
-    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true }).map(function (data) {
+    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true, quickRetry: true }).map(function (data) {
     if (data instanceof LlmUnavailable) return data;
     try { return parseGeminiText(data); } catch (exc) { return exc; }
   });

@@ -121,7 +121,7 @@ function implStatus_(row) {
 
 /** Zerlegen mit KI. Liefert [{text, fields}] oder wirft (dann ohne KI). */
 function rqSplitLlm_(c, text) {
-  var nonce = 'R' + storeHash_(text + Date.now()).toString(36);
+  var nonce = promptNonce_('R');
   var prompt = fill_(RQ_SPLIT_PROMPT_, { text: redact(text).slice(0, 3000), nonce: redact(nonce) });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
   if (!data || !Array.isArray(data.items)) throw new TypeError('KI-Antwort ohne Teilanforderungen');
@@ -163,7 +163,7 @@ function rqCandidates_(c, parts, globalRows, sources, exclude) {
 
 /** Abgleich mit KI: ein Aufruf für alle Teile. Liefert je Teil {verdict, row, quote, same} oder wirft. */
 function rqMatchLlm_(c, parts, cands) {
-  var nonce = 'M' + storeHash_(JSON.stringify(parts.map(function (p) { return p.text; })) + Date.now()).toString(36), n = 0, byNo = {};
+  var nonce = promptNonce_('M'), n = 0, byNo = {};
   var list = parts.map(function (p, i) {
     var f = p.fields || {};
     var head = 'Teilanforderung ' + (i + 1) + ': ' + p.text + '\nMerkmale: ' + RQ_FIELDS_.map(function (k) { return k + '=' + (f[k] || '-'); }).join('; ') + '\nKandidaten:';
@@ -264,7 +264,8 @@ function rqOverall_(items) {
  */
 function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   opts = opts || {};
-  var method = 'offline', note = '', parts = null;
+  var method = 'offline', note = '', parts = null, tm = { split: 0, cands: 0, match: 0, streams: 0 }, t = Date.now();
+  var lap = function (k) { var now = Date.now(); tm[k] = now - t; t = now; }; // Zeit je Stufe (Messung, ?perf=1)
   if (c.llm.available && rows.length) {
     try { parts = rqSplitLlm_(c, text); method = 'gemini'; } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
@@ -273,7 +274,9 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   }
   if (!parts) parts = splitPoints_(text).map(function (t) { var f = {}; RQ_FIELDS_.forEach(function (k) { f[k] = ''; }); return { text: t, fields: f }; });
   if (!parts.length) parts = [{ text: cleanPoint_(text).slice(0, 300) || String(text).slice(0, 300), fields: {} }];
+  lap('split');
   var cands = rqCandidates_(c, parts, rows, sources || RAG_SOURCES_, opts.exclude), matches = null;
+  lap('cands');
   if (method === 'gemini') {
     try { matches = rqMatchLlm_(c, parts, cands); } catch (exc2) {
       if (!(exc2 instanceof LlmUnavailable || exc2 instanceof SyntaxError || exc2 instanceof TypeError)) throw exc2;
@@ -281,6 +284,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
     }
   }
   if (!matches) { matches = rqMatchOffline_(c, parts, cands); if (method === 'gemini') method = 'gemini+offline'; }
+  lap('match');
   var items = parts.map(function (p, i) {
     var m = matches[i], ref = m.row ? pointRef_(m.row, m.quote) : null;
     if (ref) {
@@ -292,6 +296,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       status: RQ_STATUS_[m.verdict] || 'new', ref: ref, impl: m.row ? implStatus_(m.row) : null,
       streams: sc.assigned, stream_open: sc.open, stream_note: sc.reason, stream_candidates: sc.candidates.slice(0, 3) };
   });
+  lap('streams');
   var counts = { exists: 0, partial: 0, 'new': 0 };
   items.forEach(function (it) { counts[it.status] += 1; });
   var overall = rqOverall_(items);
@@ -302,7 +307,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
     overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (' + (method !== 'gemini' ? 'Urteil ohne KI' : 'langer Text, nur ein Teil geprüft') + ')';
     overall.capped = true;
   }
-  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note };
+  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note, timing: tm };
 }
 
 /**
@@ -353,7 +358,7 @@ function streamSplitPlan_(c, text, sc, points, rows) {
     var ex = (s.examples || []).slice(0, 2).map(function (id) { return id + (titles[id] ? ' „' + titles[id] + '“' : ''); }).join('; ');
     return '- ' + s.id + (desc[s.id] ? ': ' + desc[s.id] : '') + (ex ? ' | Beispiele: ' + ex : '');
   }).join('\n');
-  var nonce = 'S' + storeHash_(text + Date.now()).toString(36);
+  var nonce = promptNonce_('S');
   try {
     var data = JSON.parse(c.llm.generate(fill_(SPLIT_PROMPT_, { streams: redact(list), text: redact(String(text)).slice(0, 3000), nonce: redact(nonce) }), true, { fast: true }));
     var byName = {}, groups = {}, order = [];

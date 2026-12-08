@@ -128,7 +128,7 @@ function rerank_(c, query, rows, opts) {
  */
 var RERANK_ANCHORS_ = 2;
 function geminiRerank_(c, query, leads) {
-  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '', info = { batches: 0, shift: 0 };
+  var nonce = promptNonce_('T'), scores = {}, note = '', info = { batches: 0, shift: 0 };
   var docOf = function (r) { return r.source + ':' + r.doc_id; };
   var line = function (r, n) {
     return '[' + n + '] ' + r.title + (r.card ? ' | Karte: ' + r.card : '') + ' | ' + (r.heading ? r.heading + ': ' : '') +
@@ -196,7 +196,7 @@ function vertexRankUrl(project) {
 function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
 /** records: [{id, title, content}] → {id: score}. */
 VertexRanker.prototype.rank = function (query, records) {
-  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
+  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
   PERF_.vx.rank_calls += 1;

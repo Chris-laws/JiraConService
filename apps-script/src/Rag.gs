@@ -142,17 +142,22 @@ function ragAnalyse_(c, text, modus, opts) {
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
+  var tVerdict = Date.now();
   var points = requirementsAnalyse_(c, text, rr.rows, hits, sources);
+  timing.verdict = Date.now() - tVerdict;
+  Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
   var backed = {};
   points.items.forEach(function (it) { if (it.ref && it.verdict === 'identisch') backed[it.ref.source + ':' + it.ref.id] = true; });
   hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
   var state = points.overall.state;
   var level = state === 'abgedeckt' ? 'duplicate' : state === 'teilweise' || state === 'widerspruch' ? 'similar' : 'new';
   var cover = points.overall.covering[0] || null;
+  var tStream = Date.now();
   var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb });
   var streams = sc.assigned, basis = streams.length ? 'tickets' : 'none';
   // Nicht eindeutig einem Stream zuzuordnen: Vorschlag, den Wunsch auf mehrere Tickets je Stream aufzuteilen.
   var split = streamSplitPlan_(c, text, sc, points, rr.rows);
+  timing.stream = Date.now() - tStream;
   var out = {
     query: text, modus: modus, sources: sources,
     search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: rr.note, passages: found.rows.length, ms: 0,
@@ -174,7 +179,9 @@ function ragAnalyse_(c, text, modus, opts) {
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
     var written = extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base;
+    var tDraft = Date.now();
     var draft = c.ticketWriter.draft(written, country, guide.models);
+    timing.draft = Date.now() - tDraft;
     out.guide = { examples: guide.examples, sections: guide.sections };
     // Testbarkeit: unscharfe Stellen zählen nur, wenn sie wörtlich in dem stehen, was die Person geschrieben hat.
     var said = text + '\n' + written;

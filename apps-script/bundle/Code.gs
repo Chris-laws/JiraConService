@@ -643,7 +643,19 @@ function redact(text) {
 
 /** Setzt Werte in eine Vorlage ein ({name}). Der Text wird wörtlich eingesetzt: „$&“ oder „{list}“ darin bleiben, was sie sind. */
 function fill_(template, values) {
-  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]) : m; });
+  // Inhalte (Tickets, Seiten, Wünsche) können die Begrenzer der Prompts nicht nachbauen: <<< und >>> werden entschärft.
+  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) {
+    return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]).replace(/<{3,}/g, '‹‹‹').replace(/>{3,}/g, '›››') : m;
+  });
+}
+
+/**
+ * Begrenzer für einen Prompt: zufällig je Aufruf (UUID, 96 Bit), nur aus Buchstaben (die Schwärzung lässt ihn unverändert).
+ * Nicht aus dem Inhalt ableitbar; wer Text in ein Ticket schreibt, kann ihn nicht erraten.
+ */
+function promptNonce_(prefix) {
+  var hex = String(Utilities.getUuid()).replace(/[^0-9a-f]/gi, '').toLowerCase();
+  return String(prefix || 'N') + hex.replace(/[0-9]/g, function (d) { return 'ghijklmnop'.charAt(Number(d)); }).slice(0, 24);
 }
 
 // ---------- Sonstiges ----------
@@ -677,7 +689,7 @@ function upper(s) { return String(s || '').toUpperCase(); }
 // Zähler einer Ausführung. vx: Vertex-Aufrufe und Tokens (Gemini laut usageMetadata, Embedding laut statistics).
 function perfNew_() {
   return { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0,
-    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0 } };
+    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, retries: 0, retry_ok: 0 } };
 }
 var PERF_ = perfNew_();
 function perfReset_() { PERF_ = perfNew_(); }
@@ -745,6 +757,9 @@ function requestJson(method, url, options) {
   // Lesen wird bei vorübergehenden Fehlern (429, 502–504, Netz) bis zu zweimal wiederholt,
   // mit wachsender, zufälliger Wartezeit. Schreiben nie, damit nichts doppelt angelegt wird.
   var retries = options.retries !== undefined ? options.retries : (method === 'GET' ? 2 : 0);
+  // Vertex (Gemini, Ranking): eine Anfrage, die nur liest, darf nach Überlast (429/503) einmal kurz wiederholt werden,
+  // solange die Frist reicht (quickRetry). Sonst fiele die App still auf einen schwächeren Weg zurück.
+  var quick = !!options.quickRetry, retried = false;
   var resp, code;
   for (var attempt = 0; ; attempt++) {
     var t0 = Date.now();
@@ -759,8 +774,14 @@ function requestJson(method, url, options) {
     }
     PERF_.fetchMs += Date.now() - t0;
     if (attempt < retries && TRANSIENT_CODES_.indexOf(code) >= 0) { backoff_(attempt); continue; }
+    if (quick && QUICK_RETRY_CODES_.indexOf(code) >= 0 && quickRetryAllowed_()) {
+      quick = false; retried = true; PERF_.vx.retries += 1;
+      Utilities.sleep(QUICK_RETRY_MS_[0] + Math.round(Math.random() * (QUICK_RETRY_MS_[1] - QUICK_RETRY_MS_[0])));
+      continue;
+    }
     break;
   }
+  if (retried && code >= 200 && code < 300) PERF_.vx.retry_ok += 1;
   if (code < 200 || code >= 300) {
     throw new ErrorType(method + ' ' + host + ' antwortete mit HTTP ' + code + errorDetail_(resp));
   }
@@ -816,7 +837,7 @@ function requestJsonAll(method, items, options) {
     if (it.json !== undefined) { req.contentType = 'application/json'; req.payload = JSON.stringify(it.json); }
     return req;
   });
-  var one = function (it) { return requestJson(method, it.url, { headers: options.headers, params: it.params, json: it.json, error: ErrorType }); };
+  var one = function (it) { return requestJson(method, it.url, { headers: options.headers, params: it.params, json: it.json, error: ErrorType, quickRetry: options.quickRetry }); };
   if (options.settle) { // Fehler je Eintrag zurückgeben statt werfen
     var safe = one;
     one = function (it) { try { return safe(it); } catch (exc) { if (!(exc instanceof ErrorType)) throw exc; return exc; } };
@@ -868,6 +889,16 @@ function safeFetchMessage_(exc) {
 }
 
 var TRANSIENT_CODES_ = [429, 502, 503, 504];
+var QUICK_RETRY_CODES_ = [429, 503];
+var QUICK_RETRY_MS_ = [300, 800];   // Wartezeit vor der einen kurzen Wiederholung (zufällig in diesem Bereich)
+var QUICK_RETRY_MAX_ = 4;           // höchstens so viele kurze Wiederholungen je Ausführung (Dauerüberlast: nicht weiter warten)
+
+/** Kurze Wiederholung erlaubt? Nicht über die Grenze je Ausführung und nicht, wenn die Etappe einer Messung gleich endet. */
+function quickRetryAllowed_() {
+  if (PERF_.vx.retries >= QUICK_RETRY_MAX_) return false;
+  var end = typeof QUAL_DEADLINE_ === 'number' ? QUAL_DEADLINE_ : 0;
+  return !end || Date.now() + 2 * QUICK_RETRY_MS_[1] < end;
+}
 
 /** Wartezeit vor einer Wiederholung: 0,4 s, 1,2 s … mit ±50 % Zufall gegen gleichzeitige Wiederholungen. */
 function backoff_(attempt) {
@@ -1413,7 +1444,7 @@ VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
   var self = this, cache = CacheService.getScriptCache(), key = 'llm:nofast:' + String(this.model).replace(/[^\w.-]/g, '');
   var call = function (fast) {
     return parseGeminiText(requestJson('POST', vertexModelUrl(self.project, self.location, self.model, 'generateContent'), {
-      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable
+      headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable, quickRetry: true
     }));
   };
   if (!(opts && opts.fast) || cache.get(key)) return call(false);
@@ -1443,7 +1474,7 @@ VertexLlm.prototype.generateAll = function (prompts, jsonMode, opts) {
   }
   var url = vertexModelUrl(this.project, this.location, this.model, 'generateContent');
   return requestJsonAll('POST', prompts.map(function (p) { return { url: url, json: generateBody(p, !!jsonMode, fast) }; }),
-    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true }).map(function (data) {
+    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true, quickRetry: true }).map(function (data) {
     if (data instanceof LlmUnavailable) return data;
     try { return parseGeminiText(data); } catch (exc) { return exc; }
   });
@@ -2644,6 +2675,10 @@ function ixLoadPointer_(ptr) {
  * auf den Zeiger). Läuft die Zeit ab, bleibt die alte Fassung aktiv und der nächste Lauf macht weiter (gleicher
  * Inhalt, gleiche Dateinamen). Eine neue Embedding-Version wird erst aktiv, wenn alles neu eingebettet ist.
  * Der Zeiger behält die vorige Fassung (indexZurueck); Dateien, auf die keine der beiden zeigt, kommen in den Papierkorb.
+ *
+ * Referenzstand (Rat 08.12., M20): referenzFestschreiben hält die aktive Fassung samt Stream-Profilen als Referenz fest.
+ * Ihre Dateien bleiben erhalten, bis referenzLoeschen sie freigibt; referenzZurueck schaltet in einem Schritt auf sie
+ * zurück. Gesperrtes bleibt dabei gesperrt (Sperrliste, Access.gs), Gelöschtes bleibt verdeckt.
  */
 
 var IX_DELTA_MAX_ = 300;         // so viele geänderte Tickets/Seiten fasst das Delta, sonst neuer Haupt-Index
@@ -2789,6 +2824,7 @@ function ixSwitch_(store, next, ptr) {
   next.v = 1;
   next.at = new Date().toISOString();
   next.prev = ptr && ptr.main ? { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: ptr.at || null } : null;
+  if (next.ref === undefined) next.ref = ptr && ptr.ref ? ptr.ref : null; // der Referenzstand bleibt über jeden Wechsel
   store.write_(IX_ACTIVE_, next);
   store.save();
   try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
@@ -2798,7 +2834,7 @@ function ixSwitch_(store, next, ptr) {
 /** Dateien, auf die weder die aktive noch die vorige Fassung zeigt, in den Papierkorb. Liefert die Anzahl. */
 function ixGc_(store, ptr, deadline) {
   var keep = {}, unreadable = false;
-  [ptr, ptr.prev].forEach(function (p) {
+  [ptr, ptr.prev, ptr.ref].forEach(function (p) {
     if (!p || !p.main || unreadable) return;
     keep[p.main.hash] = true;
     if (p.delta) keep[p.delta.hash] = true;
@@ -2867,6 +2903,85 @@ function indexAktualisieren() {
     var r = indexBuild_(c, { full: true });
     Logger.log(indexSummary_(r) + (r.state === 'teilweise' ? ' Bitte indexAktualisieren noch einmal ausführen.' : ''));
     return r;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+var IX_REF_STREAMS_ = 'reqalign-ref-streams.json';
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): hält die aktive Fassung des Index und die Stream-Profile als Referenzstand fest.
+ * Schreibt nur eigene Dateien (Zeiger und eine Kopie der Stream-Profile). Ein zweiter Aufruf ersetzt die Referenz.
+ */
+function referenzFestschreiben() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { saved: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.main) { Logger.log('Noch kein Index. Erst indexAktualisieren (IndexBuild.gs) ausführen.'); return { saved: false }; }
+    var streams = c.store.read_(STREAMS_FILE_);
+    if (streams) c.store.write_(IX_REF_STREAMS_, streams);
+    ptr.ref = { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: new Date().toISOString(), built: ptr.at || null, streams: !!streams };
+    c.store.write_(IX_ACTIVE_, ptr);
+    c.store.save();
+    try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
+    Logger.log('Referenzstand festgehalten: Index vom ' + (ptr.at || 'unbekannt') + (streams ? ' mit Stream-Profilen' : ' (ohne Stream-Profile)') +
+      '. Zurück in einem Schritt mit referenzZurueck (IndexBuild.gs).');
+    return { saved: true, ref: ptr.ref };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): schaltet in einem Schritt auf den Referenzstand zurück (Index und Stream-Profile).
+ * Die bisher aktive Fassung wird zur vorigen (indexZurueck geht wieder vor). Was es im Speicher nicht mehr gibt, bleibt
+ * verdeckt; die Sperrliste gilt unabhängig von der Fassung.
+ */
+function referenzZurueck() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { switched: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.ref) { Logger.log('Es gibt keinen Referenzstand. Erst referenzFestschreiben (IndexBuild.gs) ausführen.'); return { switched: false }; }
+    var ref = ptr.ref, loaded = ixLoadPointer_(ref);
+    if (loaded.main.format !== IX_FORMAT_) { Logger.log('Der Referenzstand hat ein älteres Index-Format und passt nicht mehr zur App. Nicht umgeschaltet.'); return { switched: false }; }
+    // Verdeckt bleibt: was aktuell oder in der Referenz als entfernt gilt, und was es im Speicher nicht mehr gibt.
+    var meta = c.store.meta(), present = function (k) { var i = k.indexOf(':'); return !!(meta.docs[k.slice(0, i)] || {})[k.slice(i + 1)]; };
+    var keys = new IxView(loaded.main, new IxDriveSource(loaded.main)).meta().key;
+    if (loaded.delta) keys = keys.concat(new IxView(loaded.delta.manifest, new IxMemorySource(loaded.delta.files)).meta().key);
+    var gone = distinct_((ref.gone || []).concat(ptr.gone || []).concat(keys.filter(function (k) { return !present(k); })));
+    var streams = ref.streams ? c.store.read_(IX_REF_STREAMS_) : null;
+    ixSwitch_(c.store, { main: ref.main, delta: ref.delta || null, gone: gone, ref: ref }, ptr);
+    if (streams) { c.store.write_(STREAMS_FILE_, streams); c.store.save(); }
+    Logger.log('Auf den Referenzstand vom ' + ref.at + ' zurückgeschaltet' + (streams ? ' (mit Stream-Profilen)' : '') + ', ' + gone.length + ' Einträge verdeckt. ' +
+      'Wieder vor mit indexZurueck (IndexBuild.gs); die Stream-Profile erneuert dann der nächste indexAktualisieren.');
+    return { switched: true, at: ref.at, hidden: gone.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Im Editor ausführen (IndexBuild.gs): gibt den Referenzstand frei; seine Dateien räumt der nächste Index-Aufbau weg. */
+function referenzLoeschen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { removed: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.ref) { Logger.log('Es gibt keinen Referenzstand.'); return { removed: false }; }
+    ptr.ref = null;
+    c.store.write_(IX_ACTIVE_, ptr);
+    c.store.save();
+    try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
+    Logger.log('Referenzstand freigegeben.');
+    return { removed: true };
   } finally {
     lock.releaseLock();
   }
@@ -3399,7 +3514,7 @@ function rerank_(c, query, rows, opts) {
  */
 var RERANK_ANCHORS_ = 2;
 function geminiRerank_(c, query, leads) {
-  var nonce = 'T' + storeHash_(query + Date.now() + Math.random()).toString(36), scores = {}, note = '', info = { batches: 0, shift: 0 };
+  var nonce = promptNonce_('T'), scores = {}, note = '', info = { batches: 0, shift: 0 };
   var docOf = function (r) { return r.source + ':' + r.doc_id; };
   var line = function (r, n) {
     return '[' + n + '] ' + r.title + (r.card ? ' | Karte: ' + r.card : '') + ' | ' + (r.heading ? r.heading + ': ' : '') +
@@ -3467,7 +3582,7 @@ function vertexRankUrl(project) {
 function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
 /** records: [{id, title, content}] → {id: score}. */
 VertexRanker.prototype.rank = function (query, records) {
-  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable,
+  var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
   PERF_.vx.rank_calls += 1;
@@ -3623,17 +3738,22 @@ function ragAnalyse_(c, text, modus, opts) {
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
+  var tVerdict = Date.now();
   var points = requirementsAnalyse_(c, text, rr.rows, hits, sources);
+  timing.verdict = Date.now() - tVerdict;
+  Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
   var backed = {};
   points.items.forEach(function (it) { if (it.ref && it.verdict === 'identisch') backed[it.ref.source + ':' + it.ref.id] = true; });
   hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
   var state = points.overall.state;
   var level = state === 'abgedeckt' ? 'duplicate' : state === 'teilweise' || state === 'widerspruch' ? 'similar' : 'new';
   var cover = points.overall.covering[0] || null;
+  var tStream = Date.now();
   var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb });
   var streams = sc.assigned, basis = streams.length ? 'tickets' : 'none';
   // Nicht eindeutig einem Stream zuzuordnen: Vorschlag, den Wunsch auf mehrere Tickets je Stream aufzuteilen.
   var split = streamSplitPlan_(c, text, sc, points, rr.rows);
+  timing.stream = Date.now() - tStream;
   var out = {
     query: text, modus: modus, sources: sources,
     search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: rr.note, passages: found.rows.length, ms: 0,
@@ -3655,7 +3775,9 @@ function ragAnalyse_(c, text, modus, opts) {
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
     var written = extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base;
+    var tDraft = Date.now();
     var draft = c.ticketWriter.draft(written, country, guide.models);
+    timing.draft = Date.now() - tDraft;
     out.guide = { examples: guide.examples, sections: guide.sections };
     // Testbarkeit: unscharfe Stellen zählen nur, wenn sie wörtlich in dem stehen, was die Person geschrieben hat.
     var said = text + '\n' + written;
@@ -3752,7 +3874,7 @@ function streamProfilesBuild_(docs, emb, descriptions, descVecs) {
     for (var g = 0; g < k; g++) members.push([]);
     list.forEach(function (x, i) {
       var best = ixNearest_(cent, k, dims, flat, i * dims);
-      members[best].push([ixDot_(cent, best * dims, flat, i * dims, dims), x.key]);
+      members[best].push([ixDot_(cent, best * dims, flat, i * dims, dims), x.key, i]);
     });
     var protos = [];
     members.forEach(function (m, g) {
@@ -3760,7 +3882,11 @@ function streamProfilesBuild_(docs, emb, descriptions, descVecs) {
       m.sort(function (a, b) { return b[0] - a[0]; });
       var bytes = new Int8Array(dims);
       ixQuantize_(cent.subarray(g * dims, g * dims + dims), bytes, 0);
-      protos.push({ v: ixB64Encode_(bytes), n: m.length, ex: m.slice(0, 3).map(function (x) { return x[1]; }) });
+      // s: Länge der Summe der Mitglieder. Damit rechnet die Messung ein Ticket aus seinem Prototyp heraus (nur Messung).
+      var sum = new Float32Array(dims), norm = 0;
+      m.forEach(function (x) { for (var d = 0; d < dims; d++) sum[d] += flat[x[2] * dims + d]; });
+      for (var e = 0; e < dims; e++) norm += sum[e] * sum[e];
+      protos.push({ v: ixB64Encode_(bytes), n: m.length, s: Math.round(1000 * Math.sqrt(norm)) / 1000, ex: m.slice(0, 3).map(function (x) { return x[1]; }) });
     });
     out.streams[name] = { n: list.length, protos: protos };
   });
@@ -3788,10 +3914,10 @@ function streamProfilesParse_(file) {
   var vec = function (b64) { var b = ixB64Decode_(b64); return ixFloat_(b, b.length); };
   Object.keys(file.streams).forEach(function (name) {
     var s = file.streams[name];
-    out[name] = { n: s.n, protos: s.protos.map(function (p) { var f = vec(p.v); dims = f.length; return { f: f, n: p.n, ex: p.ex }; }),
+    out[name] = { n: s.n, protos: s.protos.map(function (p) { var f = vec(p.v); dims = f.length; return { f: f, n: p.n, s: p.s || 0, ex: p.ex }; }),
       desc: s.desc ? vec(s.desc) : null };
   });
-  return { streams: out, dims: dims, emb: file.emb };
+  return { streams: out, dims: dims, emb: file.emb, built: file.built || null };
 }
 
 function streamSoftmax_(pairs, t) { // [[name, value]] → {name: anteil}
@@ -3854,9 +3980,22 @@ function streamClassify_(c, qvec, rows, opts) {
     Object.keys(prof.streams).forEach(function (name) { all += prof.streams[name].n || 0; });
     if (all) Object.keys(prof.streams).forEach(function (name) { prior[name] = (prof.streams[name].n || 0) / all; });
     if (qvec && qvec.length === prof.dims) {
+      // Nur die Messung (opts.own): das gemessene Ticket aus seinem Prototyp herausrechnen, sonst verrät das Profil
+      // den eigenen Stream. Mittelpunkt ohne das Ticket ≈ normiert(s · Mittelpunkt − Vektor des Tickets).
+      var own = opts.own && opts.own.vec && opts.own.vec.length === prof.dims && prof.streams[opts.own.stream] ? opts.own : null, loo = null;
+      if (own) {
+        var os = prof.streams[own.stream], near = -1, nearV = -Infinity;
+        os.protos.forEach(function (p, pi) { var v = ixDot_(p.f, 0, own.vec, 0, prof.dims); if (v > nearV) { nearV = v; near = pi; } });
+        var np = near >= 0 ? os.protos[near] : null;
+        if (np && np.n > 1 && np.s > 1) {
+          var adj = new Float32Array(prof.dims);
+          for (var d = 0; d < prof.dims; d++) adj[d] = np.s * np.f[d] - own.vec[d];
+          loo = { proto: np, f: ixNormalize_(adj) };
+        }
+      }
       var pairs = Object.keys(prof.streams).map(function (name) {
         var s = prof.streams[name], bestP = -Infinity, ex = [];
-        s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex || []; } });
+        s.protos.forEach(function (p) { var v = ixDot_(loo && loo.proto === p ? loo.f : p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex || []; } });
         // Beispiele aus der Profildatei (beim Index-Bau gespeichert): beim Lesen filtern. Ein nachträglich gesperrtes
         // Ticket erscheint nie als Beispiel, und die Bewertung sieht ihr eigenes Ticket nicht (skip).
         ex = ex.filter(function (id) { return !skip[id] && !!c.access && c.access.allows('jira', id, null); });
@@ -4052,7 +4191,7 @@ function implStatus_(row) {
 
 /** Zerlegen mit KI. Liefert [{text, fields}] oder wirft (dann ohne KI). */
 function rqSplitLlm_(c, text) {
-  var nonce = 'R' + storeHash_(text + Date.now()).toString(36);
+  var nonce = promptNonce_('R');
   var prompt = fill_(RQ_SPLIT_PROMPT_, { text: redact(text).slice(0, 3000), nonce: redact(nonce) });
   var data = JSON.parse(c.llm.generate(prompt, true, { fast: true }));
   if (!data || !Array.isArray(data.items)) throw new TypeError('KI-Antwort ohne Teilanforderungen');
@@ -4094,7 +4233,7 @@ function rqCandidates_(c, parts, globalRows, sources, exclude) {
 
 /** Abgleich mit KI: ein Aufruf für alle Teile. Liefert je Teil {verdict, row, quote, same} oder wirft. */
 function rqMatchLlm_(c, parts, cands) {
-  var nonce = 'M' + storeHash_(JSON.stringify(parts.map(function (p) { return p.text; })) + Date.now()).toString(36), n = 0, byNo = {};
+  var nonce = promptNonce_('M'), n = 0, byNo = {};
   var list = parts.map(function (p, i) {
     var f = p.fields || {};
     var head = 'Teilanforderung ' + (i + 1) + ': ' + p.text + '\nMerkmale: ' + RQ_FIELDS_.map(function (k) { return k + '=' + (f[k] || '-'); }).join('; ') + '\nKandidaten:';
@@ -4195,7 +4334,8 @@ function rqOverall_(items) {
  */
 function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   opts = opts || {};
-  var method = 'offline', note = '', parts = null;
+  var method = 'offline', note = '', parts = null, tm = { split: 0, cands: 0, match: 0, streams: 0 }, t = Date.now();
+  var lap = function (k) { var now = Date.now(); tm[k] = now - t; t = now; }; // Zeit je Stufe (Messung, ?perf=1)
   if (c.llm.available && rows.length) {
     try { parts = rqSplitLlm_(c, text); method = 'gemini'; } catch (exc) {
       if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc;
@@ -4204,7 +4344,9 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   }
   if (!parts) parts = splitPoints_(text).map(function (t) { var f = {}; RQ_FIELDS_.forEach(function (k) { f[k] = ''; }); return { text: t, fields: f }; });
   if (!parts.length) parts = [{ text: cleanPoint_(text).slice(0, 300) || String(text).slice(0, 300), fields: {} }];
+  lap('split');
   var cands = rqCandidates_(c, parts, rows, sources || RAG_SOURCES_, opts.exclude), matches = null;
+  lap('cands');
   if (method === 'gemini') {
     try { matches = rqMatchLlm_(c, parts, cands); } catch (exc2) {
       if (!(exc2 instanceof LlmUnavailable || exc2 instanceof SyntaxError || exc2 instanceof TypeError)) throw exc2;
@@ -4212,6 +4354,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
     }
   }
   if (!matches) { matches = rqMatchOffline_(c, parts, cands); if (method === 'gemini') method = 'gemini+offline'; }
+  lap('match');
   var items = parts.map(function (p, i) {
     var m = matches[i], ref = m.row ? pointRef_(m.row, m.quote) : null;
     if (ref) {
@@ -4223,6 +4366,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       status: RQ_STATUS_[m.verdict] || 'new', ref: ref, impl: m.row ? implStatus_(m.row) : null,
       streams: sc.assigned, stream_open: sc.open, stream_note: sc.reason, stream_candidates: sc.candidates.slice(0, 3) };
   });
+  lap('streams');
   var counts = { exists: 0, partial: 0, 'new': 0 };
   items.forEach(function (it) { counts[it.status] += 1; });
   var overall = rqOverall_(items);
@@ -4233,7 +4377,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
     overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (' + (method !== 'gemini' ? 'Urteil ohne KI' : 'langer Text, nur ein Teil geprüft') + ')';
     overall.capped = true;
   }
-  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note };
+  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note, timing: tm };
 }
 
 /**
@@ -4284,7 +4428,7 @@ function streamSplitPlan_(c, text, sc, points, rows) {
     var ex = (s.examples || []).slice(0, 2).map(function (id) { return id + (titles[id] ? ' „' + titles[id] + '“' : ''); }).join('; ');
     return '- ' + s.id + (desc[s.id] ? ': ' + desc[s.id] : '') + (ex ? ' | Beispiele: ' + ex : '');
   }).join('\n');
-  var nonce = 'S' + storeHash_(text + Date.now()).toString(36);
+  var nonce = promptNonce_('S');
   try {
     var data = JSON.parse(c.llm.generate(fill_(SPLIT_PROMPT_, { streams: redact(list), text: redact(String(text)).slice(0, 3000), nonce: redact(nonce) }), true, { fast: true }));
     var byName = {}, groups = {}, order = [];
@@ -4696,7 +4840,7 @@ function answerSupport_(c, claims, texts) {
     });
   };
   if (!c.llm.available) return { verdicts: offline(), method: 'offline' };
-  var nonce = 'S' + storeHash_(JSON.stringify(claims) + Date.now()).toString(36);
+  var nonce = promptNonce_('S');
   var list = claims.map(function (cl, i) { return '[' + (i + 1) + '] Aussage: ' + cl.text + '\nBeleg: ' + texts[i].slice(0, ANSWER_ROW_CHARS_); }).join('\n\n');
   try {
     var data = JSON.parse(c.llm.generate(fill_(ANSWER_CHECK_PROMPT_, { list: redact(list), nonce: redact(nonce) }), true, { fast: true }));
@@ -4739,7 +4883,7 @@ function answerQuestion_(c, question, opts) {
   var list = rows.map(function (r, i) {
     return '[' + (i + 1) + '] ' + (r.source === 'jira' ? 'Ticket ' + r.doc_id : 'Seite') + ' „' + r.title + '“ | Stand: ' + answerKind_(r).impl.label + ':\n' + texts[i];
   }).join('\n\n');
-  var nonce = 'A' + storeHash_(question + Date.now()).toString(36);
+  var nonce = promptNonce_('A');
   var data;
   try {
     data = JSON.parse(c.llm.generate(fill_(ANSWER_PROMPT_, { question: redact(question), list: redact(list), nonce: redact(nonce) }), true, { fast: true }));
@@ -5382,7 +5526,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
 var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
@@ -6475,9 +6619,74 @@ var EVAL_VERDICT_RESERVE_MS_ = 40000; // so viel Zeit vor dem Ende beginnt kein 
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_false_dup_app', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream3', 'wish_stream_major', 'dup_cand', 'dup_found10', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
-var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Richtig als neu (eigenes Ticket herausgenommen: kein Duplikat und nichts Ähnliches)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
-  mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
+var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_false_dup_app', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream3', 'wish_stream_major', 'dup_cand', 'dup_found10', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new',
+  // seit 08.12. (Ursachenanalyse und Rat): Gegenprobe des Urteils, Verteilung des Urteils, Stream-Fehlzuordnungen
+  'wish_stream_wrong', 'stream_top', 'stream_wrong', 'stream_major_t', 'wish_own_cited', 'wish_own_all', 'wish_mut_all', 'dup_app_link', 'dup_app_all',
+  'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped'];
+var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
+  mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
+  wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
+  stream_wrong: 'Ticket-Stream zugeordnet und falsch', stream_major_t: 'Ticket-Stream-Vergleichswert (immer der häufigste, nur Ticket-Fälle)',
+  wish_own_cited: 'Gegenprobe: vorhandenes Ticket erkannt (eigenes Ticket im Bestand; abgedeckt oder teilweise, mit diesem Ticket belegt)',
+  wish_own_all: 'Gegenprobe: „Alle Teilanforderungen gibt es schon“ mit eigenem Ticket im Bestand (Angabe)',
+  wish_mut_all: 'Gegenprobe: Wunsch plus erfundene neue Teilanforderung fälschlich „Alle gibt es schon“',
+  dup_app_link: 'Duplikat-Paar: Urteil abgedeckt oder teilweise, mit dem verlinkten Ticket belegt',
+  dup_app_all: 'Duplikat-Paar: Urteil „Alle Teilanforderungen gibt es schon“ (Angabe)',
+  wish_app_teilweise: 'Urteil ohne eigenes Ticket: teilweise', wish_app_neu: 'Urteil ohne eigenes Ticket: neu', wish_app_unklar: 'Urteil ohne eigenes Ticket: unklar',
+  wish_app_widerspruch: 'Urteil ohne eigenes Ticket: Widerspruch', wish_app_ki: 'Urteil ohne eigenes Ticket ganz mit KI (Zerlegen und Abgleich)',
+  wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt' };
+
+// Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 2, beide Arme dieselben Fälle.
+var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
+var EVAL_PROBE_DUP_ = 20;   // Duplikat-Paare: Urteil gegen den Bestand mit dem verlinkten Partner
+// Erfundene, klar neue Teilanforderungen (fest, nicht aus dem Bestand); je Fall eine, über den Fingerabdruck gewählt.
+var EVAL_MUTATIONS_ = [
+  'Zusätzlich soll jede Änderung als Sprachnachricht auf die Smartwatch der Marktleitung geschickt werden.',
+  'Außerdem sollen Lieferanten das Ergebnis in einer eigenen App mit einer Augmented-Reality-Ansicht des Lagers sehen.',
+  'Zusätzlich muss der CO2-Fußabdruck jeder einzelnen Palette in Echtzeit an eine Blockchain gemeldet werden.',
+  'Außerdem soll das System aus Satellitenbildern des Wetters die Kassenbesetzung je Viertelstunde planen.',
+  'Zusätzlich sollen Kundinnen und Kunden per Gewinnspiel auf dem Kassenbon über neue Artikel abstimmen.',
+  'Außerdem muss jede Abweichung automatisch als Comic im Intranet veröffentlicht werden.',
+  'Zusätzlich soll nachts eine Drohne die Regale fotografieren und die Füllstände selbst nachbestellen.',
+  'Außerdem sollen Beschäftigte jede Bestellung per Gesichtserkennung am Lagertor bestätigen.',
+  'Zusätzlich muss beim Wareneingang je Warengruppe ein eigener Klingelton abgespielt werden.',
+  'Außerdem sollen alle Daten zusätzlich als Morsecode an die Zentrale gefunkt werden.'];
+
+/** Wunsch mit einer erfundenen neuen Teilanforderung am Ende (wie ein nachgeschobener Zusatz). */
+function evalMutate_(cs) {
+  return String(cs.text).replace(/[.!?\s]*$/, '.') + ' ' + EVAL_MUTATIONS_[textHash_('mut:' + cs.id).charCodeAt(1) % EVAL_MUTATIONS_.length];
+}
+
+/**
+ * Vektor des eigenen Tickets wie beim Bau der Stream-Profile (Karte, sonst Mittel der Abschnitte), damit die Messung
+ * das Ticket aus seinem Prototyp herausrechnen kann (Streams.gs, opts.own). Lädt die Karten erst beim ersten Bedarf.
+ */
+function evalOwnVecs_(c, built) {
+  var prof, usable = false, cards = null, byDoc = null;
+  return function (id, stream) {
+    if (prof === undefined) { // einmal je Lauf; eigene Lesung, damit der Merker der App (streamProfiles_) unberührt bleibt
+      prof = null;
+      try { var file = c.store ? c.store.read_(STREAMS_FILE_) : null; if (file && file.streams) prof = streamProfilesParse_(file); } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; }
+      usable = !!prof && Object.keys(prof.streams).some(function (k) { return prof.streams[k].protos.some(function (p) { return p.s > 0; }); });
+    }
+    if (!usable || !id || !stream || !prof.streams[stream]) return null;
+    if (cards === null) { try { cards = (cardsRead_(c.store) || {}).cards || {}; } catch (exc2) { if (!(exc2 instanceof SourceUnavailable)) throw exc2; cards = {}; } }
+    var card = cards[id], v = null;
+    if (card && card.r && card.vec && card.ev === prof.emb) v = ixNormalize_(ixB64Decode_(card.vec));
+    else {
+      if (!byDoc) {
+        byDoc = {};
+        built.chunks.forEach(function (ch) { if (ch.doc.source === 'jira' && ch.vec) (byDoc[ch.doc.id] = byDoc[ch.doc.id] || []).push(ch.vec); });
+      }
+      var vs = byDoc[id];
+      if (!vs || !vs.length) return null;
+      var sum = new Float32Array(vs[0].length);
+      vs.forEach(function (x) { var n = ixNormalize_(x); for (var i = 0; i < sum.length; i++) sum[i] += n[i]; });
+      v = ixNormalize_(sum);
+    }
+    return v.length === prof.dims ? { stream: stream, vec: v } : null;
+  };
+}
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
 var GOLD_MAX_ = 200;           // so viele Prüffälle insgesamt
@@ -6894,7 +7103,7 @@ function evalRunInner_(c, opts) {
   var set = opts.split ? evalCaseSetV2_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
-  var streamsWish = {}, rerankKinds = {}, fullTimes = [];
+  var streamsWish = {}, rerankKinds = {}, fullTimes = [], streamsTicket = {}, stageTimes = {}, verdictMethods = {}, partialCases = [], stamps = [];
   // Modus (Messung, Measure.gs): neu = Suche wie in der App; baseline = Zusammenführung wie früher; exakt = genaue Suche
   // statt Gruppen (plus Vergleich mit den Gruppen: ANN-Recall). Alle Modi auf denselben Fällen (Fingerabdruck).
   var mode = opts.mode || 'neu', vx0 = JSON.parse(JSON.stringify(PERF_.vx)), files0 = PERF_.driveFiles, scanned = [], budgetHits = 0, loadMs = null;
@@ -6907,15 +7116,27 @@ function evalRunInner_(c, opts) {
     sums = carry.sums; counts = carry.counts; times = carry.times; streamsSeen = carry.streams; done = carry.done; misses = carry.misses;
     wishMisses = carry.wishMisses; plain = carry.plain; scanned = carry.scanned; budgetHits = carry.budgetHits; loadMs = carry.loadMs; rerankUsed = carry.rerankUsed;
     streamsWish = carry.streamsWish || {}; rerankKinds = carry.rerankKinds || {}; fullTimes = carry.fullTimes || [];
+    streamsTicket = carry.streamsTicket || {}; stageTimes = carry.stageTimes || {}; verdictMethods = carry.verdictMethods || {}; partialCases = carry.partialCases || []; stamps = carry.stamps || [];
     EVAL_KEYS_.forEach(function (k) { if (typeof sums[k] !== 'number') { sums[k] = 0; counts[k] = 0; } }); // Zwischenstand aus älterer Fassung
   }
   var perCase = (carry && carry.perCase) || {}, curRow = null; // Ergebnis je Fall: für den gepaarten Vergleich und die Fehlfall-Diagnose
   var add = function (m) { Object.keys(m || {}).forEach(function (k) { sums[k] += m[k]; counts[k] += 1; if (curRow) curRow[k] = m[k]; }); };
+  var stage = function (k, v) { if (typeof v === 'number') (stageTimes[k] = stageTimes[k] || []).push(v); }; // Zeit je Stufe (M16)
+  var withVerdict = opts.verdict !== false && mode === 'neu';
+  // Gegenprobe (M4): feste Teilmenge aus der Reihenfolge der Fallmenge, daher in beiden Armen und jeder Etappe dieselbe.
+  var probe = {}, probeW = 0, probeD = 0;
+  if (opts.probe && opts.split && withVerdict) {
+    cases.forEach(function (x) {
+      if (x.wish && x.from && probeW < EVAL_PROBE_WISH_) { probe[x.id] = 'w'; probeW += 1; }
+      else if (!x.wish && x.gold && probeD < EVAL_PROBE_DUP_ && Object.keys(x.gold).some(function (k) { return x.gold[k] === 2; })) { probe[x.id] = 'd'; probeD += 1; }
+    });
+  }
+  var ownOf = opts.split ? evalOwnVecs_(c, built) : function () { return null; }; // Stream-Profil ohne das eigene Ticket (M3)
   var end = Math.min(cases.length, typeof opts.to === 'number' ? opts.to : cases.length);
   for (var i = from; i < end; i++) {
     // Mit dem Urteil der App (zwei Gemini-Aufrufe) braucht ein Fall länger: Reserve, damit die Etappe sicher unter
     // Googles sechs Minuten bleibt.
-    if (Date.now() > deadline - (opts.verdict !== false && mode === 'neu' ? EVAL_VERDICT_RESERVE_MS_ : 0)) break;
+    if (Date.now() > deadline - (withVerdict ? EVAL_VERDICT_RESERVE_MS_ * (probe[cases[i].id] ? 2 : 1) : 0)) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
     curRow = {};
@@ -6935,7 +7156,10 @@ function evalRunInner_(c, opts) {
       var t = found.timing || {};
       scanned.push(t.vectors_scanned || 0);
       if (t.ivf && t.ivf.budget) budgetHits += 1;
+      stage('build', t.build); stage('embed', t.embed); stage('lexical', t.lexical); stage('dense', t.dense);
+      var tRr = Date.now();
       rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
+      stage('rerank', Date.now() - tRr);
     } catch (exc) {
       // Einbettung der Anfrage nicht möglich (Tageslimit, Vertex nicht erreichbar): mit den bisherigen Fällen auswerten.
       if (!(exc instanceof LlmUnavailable)) throw exc;
@@ -6972,16 +7196,34 @@ function evalRunInner_(c, opts) {
         if (opts.verdict !== false && mode === 'neu') {
           var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
           try {
-            var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] });
-            add({ wish_false_dup_app: pts.overall.state === 'abgedeckt' ? 1 : 0 });
+            var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] }), st = pts.overall.state;
+            add({ wish_false_dup_app: st === 'abgedeckt' ? 1 : 0 });
+            // Verteilung des Urteils (die Summe der fünf Zustände ist 1) und wie es entstand
+            add({ wish_app_teilweise: st === 'teilweise' ? 1 : 0, wish_app_neu: st === 'neu' ? 1 : 0, wish_app_unklar: st === 'unklar' ? 1 : 0,
+              wish_app_widerspruch: st === 'widerspruch' ? 1 : 0, wish_app_ki: pts.method === 'gemini' ? 1 : 0, wish_app_capped: pts.overall.capped ? 1 : 0 });
+            verdictMethods[pts.method] = (verdictMethods[pts.method] || 0) + 1;
+            if (st === 'teilweise' && partialCases.length < 20) partialCases.push(cs.from + (pts.overall.covering[0] ? ' → ' + pts.overall.covering[0].id : ''));
+            stage('verdict', Date.now() - tv);
+            Object.keys(pts.timing || {}).forEach(function (k) { stage('verdict_' + k, pts.timing[k]); });
             fullTimes.push(times[times.length - 1] + Date.now() - tv); // Suche plus Urteil: näher an der Wartezeit in der App
           } catch (exc3) { if (!(exc3 instanceof LlmUnavailable)) throw exc3; }
         }
       }
-      // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
+      // Gegenprobe (M4): erkennt das Urteil das vorhandene Ticket (es steht diesmal im Bestand), und kippt es, wenn eine
+      // erfundene neue Teilanforderung dazukommt? Dieselben Treffer der Suche, keine weitere Anfrage an den Index.
+      if (probe[cs.id] === 'w') {
+        try {
+          var own = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, {}), ownSt = own.overall.state;
+          var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
+          add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          var mut = requirementsAnalyse_(c, evalMutate_(cs), rr.rows, hits, RAG_SOURCES_, {});
+          add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0 });
+        } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
+      }
+      // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).
       if (cs.stream) {
-        var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from] }), sv = evalStream_(sc, cs.stream);
-        add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1,
+        var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) }), sv = evalStream_(sc, cs.stream);
+        add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1, wish_stream_wrong: sc.assigned.length && !sv.stream1 ? 1 : 0,
           wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
         if (sc.assigned.length) add({ wish_stream_prec: sv.stream1 });
         streamsWish[cs.stream] = (streamsWish[cs.stream] || 0) + 1;
@@ -7000,10 +7242,24 @@ function evalRunInner_(c, opts) {
           var m2 = evalRanking_(ranked, only2);
           add({ dup_recall5: m2.recall5, dup_recall10: m2.recall10, dup_mrr10: m2.mrr10 });
           if (m2.recall10 < 1 && misses.length < EVAL_MISSES_) misses.push(cs.id);
+          // Gegenstück zum falschen „gibt es schon“ (Ursachenanalyse kennzahlen-6): erkennt das Urteil das verlinkte Duplikat?
+          // Nur auf Fallmenge 2 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
+          if (probe[cs.id] === 'd') {
+            try {
+              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: ['jira:' + cs.id] }), dSt = dp.overall.state;
+              var linked = dp.overall.covering.some(function (x) { return x.source === 'jira' && cs.gold['jira:' + x.id] === 2; });
+              add({ dup_app_link: (dSt === 'abgedeckt' || dSt === 'teilweise') && linked ? 1 : 0, dup_app_all: dSt === 'abgedeckt' ? 1 : 0 });
+            } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }
+          }
         }
         add(evalRanking_(ranked, cs.gold));
       }
-      if (cs.stream) add(evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.from ? [cs.from] : [] }), cs.stream));
+      if (cs.stream) {
+        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.id], own: ownOf(cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        add(svT);
+        add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
+        streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;
+      }
     }
     // Rang des erwarteten Tickets vor dem Reranker (Reihenfolge der Suche, RRF) und danach (0 = nicht dabei)
     var target = cs.wish ? (cs.from ? 'jira:' + cs.from : null) : (cs.gold ? Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; })[0] || null : null);
@@ -7021,6 +7277,9 @@ function evalRunInner_(c, opts) {
   var nW = 0, topW = 0;
   Object.keys(streamsWish).forEach(function (k) { nW += streamsWish[k]; topW = Math.max(topW, streamsWish[k]); });
   if (nW) { sums.wish_stream_major = topW; counts.wish_stream_major = nW; }
+  var nT = 0, topT = 0;
+  Object.keys(streamsTicket).forEach(function (k) { nT += streamsTicket[k]; topT = Math.max(topT, streamsTicket[k]); });
+  if (nT) { sums.stream_major_t = topT; counts.stream_major_t = nT; }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
   metrics.ms_p50 = evalQuantile_(times, 0.5);
@@ -7037,9 +7296,22 @@ function evalRunInner_(c, opts) {
   run.next = i < cases.length && !stopped ? i : null;
   run.per_case = perCase;
   run.flags = ragFlagsText_(RAG_FLAGS_OVERRIDE_ || c.settings.flags || {});
+  // Fallzahl je Kennzahl (für die Unsicherheitsbereiche), Zeit je Stufe, wie das Urteil entstand, Gegenprobe
+  run.n = {};
+  EVAL_KEYS_.forEach(function (k) { if (counts[k]) run.n[k] = counts[k]; });
+  run.stage_ms = {};
+  Object.keys(stageTimes).forEach(function (k) { run.stage_ms[k] = [evalQuantile_(stageTimes[k], 0.5), evalQuantile_(stageTimes[k], 0.95), stageTimes[k].length]; });
+  run.verdict_methods = verdictMethods;
+  run.partial_cases = partialCases;
+  if (opts.probe) run.probe = { wish: probeW, dup: probeD };
+  // Stempel: auf welchem Index und welchen Stream-Profilen gemessen wurde (M1); wechselt der Index zwischen Etappen, steht es da.
+  run.stamp = evalStamp_(c);
+  if (run.stamp.index && stamps.indexOf(run.stamp.index) < 0) stamps.push(run.stamp.index);
+  run.index_versions = stamps.length;
   if (opts.split) run.split = opts.split;
   run.carry = { sums: sums, counts: counts, times: times, streams: streamsSeen, done: done, misses: misses, wishMisses: wishMisses, plain: plain,
-    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx, streamsWish: streamsWish, rerankKinds: rerankKinds, fullTimes: fullTimes, perCase: perCase };
+    scanned: scanned, budgetHits: budgetHits, loadMs: loadMs, rerankUsed: rerankUsed, vx: vx, streamsWish: streamsWish, rerankKinds: rerankKinds, fullTimes: fullTimes, perCase: perCase,
+    streamsTicket: streamsTicket, stageTimes: stageTimes, verdictMethods: verdictMethods, partialCases: partialCases, stamps: stamps };
   if (opts.save !== false) {
     var hist = evalHistory_(c.store), kept = {};
     Object.keys(run).forEach(function (k) { if (k !== 'carry' && k !== 'next' && k !== 'per_case') kept[k] = run[k]; });
@@ -7053,6 +7325,19 @@ function evalRunInner_(c, opts) {
     c.store.save();
   }
   return run;
+}
+
+/** Stempel eines Laufs: aktive Fassung des Index (Haupt-Index und Delta), Referenzstand, Stream-Profile. */
+function evalStamp_(c) {
+  var out = { index: null, ref: null, streams: null };
+  if (!c.store) return out;
+  try {
+    var ap = c.store.read_(IX_ACTIVE_);
+    if (ap && ap.main) out.index = ap.main.hash + (ap.delta ? '+' + ap.delta.hash : '');
+    if (ap && ap.ref && ap.ref.main) out.ref = ap.ref.main.hash;
+  } catch (exc) { if (!(exc instanceof SourceUnavailable)) throw exc; }
+  if (c.streamProfiles) out.streams = c.streamProfiles.built || null;
+  return out;
 }
 
 /** Platz eines Tickets/einer Seite in einer Zeilenliste (je Treffer gezählt), 0 = nicht dabei. */
@@ -7089,7 +7374,10 @@ function evalSummary_(store) {
 function evalText_(run, hist) {
   var base = evalBaseline_(hist);
   var name = EVAL_NAMES_;
-  var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen [' + (run.case_fp || '-') + '] (' + (run.wish_cases || 0) + ' Wünsche, ' + (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' mit Stream), ' +
+  var nn = run.n || {};
+  var lines = ['Bewertung: ' + run.cases + ' von ' + (run.planned || run.cases) + ' Fällen [' + (run.case_fp || '-') + '] (' + (run.wish_cases || 0) + ' Wünsche' +
+    (nn.wish_stream_open ? ', davon ' + nn.wish_stream_open + ' mit Stream' : '') + (run.verdict_cases ? ', ' + run.verdict_cases + ' mit Urteil ohne eigenes Ticket' : '') + ', ' +
+    (run.dup_cases || 0) + ' mit Duplikat-Link, ' + (run.stream_cases || 0) + ' Ticket-Fälle mit Stream), ' +
     'Laufzeit der Suche je Anfrage p50 ' + run.metrics.ms_p50 + ' ms, p95 ' + run.metrics.ms_p95 + ' ms' +
     (run.metrics.ms_full_p50 ? '; mit Urteil über die Teilanforderungen p50 ' + run.metrics.ms_full_p50 + ' ms, p95 ' + run.metrics.ms_full_p95 + ' ms' : '') + '.'];
   EVAL_KEYS_.forEach(function (k) {
@@ -7106,6 +7394,15 @@ function evalText_(run, hist) {
   }
   if (run.stopped) lines.push('Hinweis: Der Lauf endete vorzeitig (' + run.stopped + ').');
   if (!run.none_cases && !run.verdict_cases) lines.push('Hinweis: Keine Wünsche ohne passendes Ticket in reqalign-gold.json ("from": null). Ohne sie ist nicht gemessen, wie oft die App fälschlich „gibt es schon“ sagt.');
+  else if (!run.none_cases) lines.push('Hinweis: Echte Negativfälle ("from": null) fehlen; falsches „gibt es schon“ ist nur an Wünschen gemessen, deren eigenes Ticket herausgenommen wurde.');
+  var sm = run.stage_ms || {}, sk = Object.keys(sm);
+  if (sk.length) lines.push('Zeit je Stufe p50/p95 ms (Fälle): ' + sk.map(function (k) { return k + ' ' + sm[k][0] + '/' + sm[k][1] + ' (' + sm[k][2] + ')'; }).join(', ') + '.');
+  var vm = Object.keys(run.verdict_methods || {});
+  if (vm.length) lines.push('Urteil entstand: ' + vm.map(function (k) { return (k === 'gemini' ? 'mit KI' : k === 'gemini+offline' ? 'Zerlegen mit KI, Abgleich ohne' : 'ohne KI') + ' ' + run.verdict_methods[k]; }).join(', ') + '.');
+  if (run.vertex && run.vertex.retries) lines.push('Kurze Wiederholungen nach Überlast (429/503): ' + run.vertex.retries + ', davon erfolgreich ' + (run.vertex.retry_ok || 0) + '.');
+  if (run.probe) lines.push('Gegenprobe des Urteils auf ' + run.probe.wish + ' Wünschen und ' + run.probe.dup + ' Duplikat-Paaren (feste Teilmenge).');
+  if (run.partial_cases && run.partial_cases.length) lines.push('Urteil „teilweise“ ohne eigenes Ticket (zur Durchsicht, Wunsch → belegendes Ticket): ' + run.partial_cases.join(', '));
+  if (run.index_versions > 1) lines.push('Achtung: Der Index hat während der Messung gewechselt (' + run.index_versions + ' Fassungen). Gepaart bleibt es gültig, solange beide Arme in derselben Etappe liefen.');
   var kinds = Object.keys(run.rerank_kinds || {}).filter(function (k) { return k !== 'none'; });
   if (kinds.length > 1) lines.push('Hinweis: Reranker wechselte im Lauf (' + kinds.map(function (k) { return k + ' ' + run.rerank_kinds[k]; }).join(', ') + ' Fälle). Die Zahlen mischen beides.');
   if (run.unranked && run.mode !== 'exakt') lines.push('Hinweis: ' + run.unranked + ' von ' + run.cases + ' Fällen liefen ohne Reranker (Tageslimit oder Ausfall)' + (run.unranked < run.cases ? '. Die Zahlen mischen beides.' : '.'));
@@ -7131,7 +7428,8 @@ function evalText_(run, hist) {
  *   messungVergleichen   Tabelle der letzten Läufe je Modus auf denselben Fällen
  *   indexLadezeitMessen  Laden des Index kalt (Cache geleert) und warm, Dateien aus Drive
  *   quantisierungPruefen 8-Bit-Verlust: Rangfolge mit gespeicherten 8-Bit-Vektoren gegen frisch geholte volle Genauigkeit
- *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit, Drive-Dateien, Vertex je Anfrage
+ *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit gesamt und je Stufe,
+ *                        Drive-Dateien, Vertex je Anfrage; lasttestSeriellWunsch dasselbe im Modus Wunsch (mit Entwurf)
  *   lasttestParallel     Wellen von 5, 10, 20 und 30 gleichzeitigen Abgleichen gegen die eigene Web-App (braucht LASTTEST_TOKEN)
  *
  * Zahlen kommen nur aus diesen Läufen. Was nicht gelaufen ist, steht als „nicht gemessen“ da.
@@ -7274,27 +7572,40 @@ function lasttestStats_(ms) {
 }
 
 /**
- * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt,
- * Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. Modus „pruefen“ (Suche, Reranker, Teilanforderungen).
+ * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt und
+ * je Stufe (p50/p95), Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. lasttestSeriell: Modus „pruefen“ (Suche,
+ * Reranker, Teilanforderungen); lasttestSeriellWunsch: Modus „wunsch“ (zusätzlich Stream-Aufteilung und Entwurf).
  */
-function lasttestSeriell() {
+function lasttestSeriell() { return lasttestSeriellRun_('pruefen'); }
+function lasttestSeriellWunsch() { return lasttestSeriellRun_('wunsch'); }
+
+var LASTTEST_STAGES_ = ['build', 'embed', 'lexical', 'dense', 'rerank', 'verdict_split', 'verdict_cands', 'verdict_match', 'verdict_streams', 'stream', 'draft'];
+function lasttestSeriellRun_(modus) {
   var c0 = buildContainer();
   if (!c0.store) throw new ConfigError('Braucht den Drive-Speicher (STORE_FOLDER_ID).');
-  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0;
+  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0, stages = {};
   queries.forEach(function (q) {
     if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) return;
     perfReset_();
     var c = buildContainer(), t = Date.now();
-    try { ragAnalyse_(c, q, 'pruefen', {}); ms.push(Date.now() - t); } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
+    try {
+      var res = ragAnalyse_(c, q, modus, {});
+      ms.push(Date.now() - t);
+      var tm = (res.search && res.search.timing) || {};
+      LASTTEST_STAGES_.forEach(function (k) { if (typeof tm[k] === 'number') (stages[k] = stages[k] || []).push(tm[k]); });
+    } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
     drive += PERF_.driveFiles;
     Object.keys(vx).forEach(function (k) { vx[k] += PERF_.vx[k] || 0; });
     done += 1;
   });
-  var st = lasttestStats_(ms), n = Math.max(1, done);
-  Logger.log('Lasttest nacheinander: ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
+  var st = lasttestStats_(ms), n = Math.max(1, done), per = {};
+  Object.keys(stages).forEach(function (k) { per[k] = lasttestStats_(stages[k]); });
+  Logger.log('Lasttest nacheinander (' + modus + '): ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
     'Je Anfrage: Drive-Dateien ' + Math.round(10 * drive / n) / 10 + ', Gemini-Aufrufe ' + Math.round(10 * vx.llm_calls / n) / 10 + ', Embedding-Aufrufe ' +
-    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) + '.');
-  return { done: done, failed: failed, ms: st, drive_per_request: drive / n, vertex: vx };
+    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) +
+    ', kurze Wiederholungen nach Überlast ' + vx.retries + ' (' + vx.retry_ok + ' erfolgreich).\nJe Stufe p50/p95 ms: ' +
+    LASTTEST_STAGES_.filter(function (k) { return per[k]; }).map(function (k) { return k + ' ' + per[k].p50 + '/' + per[k].p95; }).join(', '));
+  return { modus: modus, done: done, failed: failed, ms: st, stages: per, drive_per_request: drive / n, vertex: vx };
 }
 
 /**
@@ -7485,8 +7796,8 @@ function qualRun_(fresh) {
         note = ab.note;
         if (ab.stopped) { state.error = ab.stopped; state.stoppedAt = 'messen'; state.step = 'fertig'; }
         else if (ab.done) {
-          var hist2 = evalHistory_(c.store), strip = function (r) { var o = {}; Object.keys(r).forEach(function (k) { if (k !== 'per_case') o[k] = r[k]; }); return o; };
-          hist2.runs.push(strip(state.armA.run)); hist2.runs.push(strip(state.armB.run));
+          var hist2 = evalHistory_(c.store);
+          hist2.runs.push(qualLean_(state.armA.run, ['per_case'])); hist2.runs.push(qualLean_(state.armB.run, ['per_case']));
           state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run, cmp: qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
           if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags }]).slice(-20);
           state.armA = { from: 0, carry: null, run: null }; state.armB = { from: 0, carry: null, run: null };
@@ -7560,11 +7871,11 @@ function qualAbStage_(c, state) {
   var A = state.armA || (state.armA = { from: 0, carry: null, run: null }), B = state.armB || (state.armB = { from: 0, carry: null, run: null });
   var stopped = '', planned = null;
   var step = function (arm, other, flags, to, deadline) {
-    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null,
+    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: true,
       to: to, save: false, deadline: deadline, label: 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
-    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = run;
+    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
@@ -7573,6 +7884,13 @@ function qualAbStage_(c, state) {
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
   return { note: 'A/B-Messung (' + state.split + ', B: ' + ragFlagsText_(state.ab) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
+}
+
+/** Lauf ohne Zwischenstand (carry, next) und ohne die genannten Felder: hält die Datei der Messung klein. */
+function qualLean_(run, drop) {
+  var o = {};
+  Object.keys(run || {}).forEach(function (k) { if (k !== 'carry' && k !== 'next' && drop.indexOf(k) < 0) o[k] = run[k]; });
+  return o;
 }
 
 /** Vorzeichentest, zweiseitig: Wahrscheinlichkeit für ein mindestens so ungleiches Verhältnis bei Zufall. */
@@ -7584,15 +7902,20 @@ function qualSignP_(better, worse) {
   return Math.min(1, 2 * p / Math.pow(2, n));
 }
 
-var QUAL_PAIRED_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_cand', 'wish_false_dup_app', 'wish_stream_top', 'wish_stream_open', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'dup_cand', 'stream1', 'stream3'];
-var QUAL_LOWER_BETTER_ = { wish_false_dup_app: true, wish_stream_open: true };
-var QUAL_GUARD_KEYS_ = ['wish1', 'wish10', 'wish_false_dup_app', 'dup_recall10', 'wish_stream_top'];
+// „Weniger offen“ ist nicht von sich aus besser (Ursachenanalyse kennzahlen-8): bei den Streams zählen „zugeordnet und
+// richtig“ (höher besser) und „zugeordnet und falsch“ (niedriger besser, Schutzkennzahl). Offen bleibt nur Anzeige.
+var QUAL_PAIRED_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_cand', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link',
+  'wish_stream_top', 'wish_stream1', 'wish_stream_wrong', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'dup_cand', 'stream_top', 'stream1', 'stream_wrong', 'stream3'];
+var QUAL_LOWER_BETTER_ = { wish_false_dup_app: true, wish_mut_all: true, wish_stream_wrong: true, stream_wrong: true };
+var QUAL_GUARD_KEYS_ = ['wish1', 'wish10', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link', 'dup_recall10', 'wish_stream_top', 'wish_stream_wrong', 'stream_wrong'];
+var QUAL_NEVER_MORE_ = ['wish_false_dup_app', 'wish_mut_all']; // falsches „gibt es schon“: nie in einem Fall mehr als in A
 
 /**
  * Gepaarter Vergleich zweier Arme je Fall. Annahmeregel (vorher festgelegt, 08.12.): B gilt nur als besser, wenn
  * mindestens eine Kennzahl im Vorzeichentest mit p < 0,05 besser ist und keine Schutzkennzahl (Wunsch@1, Wunsch@10,
- * falsches „gibt es schon“, Duplikat-Recall@10, Stream erster Vorschlag) mit p < 0,2 schlechter wird und falsches
- * „gibt es schon“ nie häufiger vorkommt.
+ * falsches „gibt es schon“ mit und ohne erfundene Teilanforderung, vorhandenes Ticket erkannt, Duplikat-Paar erkannt,
+ * Duplikat-Recall@10, Stream erster Vorschlag, Stream zugeordnet und falsch) mit p < 0,2 schlechter wird und falsches
+ * „gibt es schon“ in keinem Fall häufiger vorkommt. Präzisiert 08.12. nachmittags (Ursachenanalyse), vor jedem A/B-Lauf.
  */
 function qualPaired_(pa, pb) {
   var rows = [], better = false, guardBad = false;
@@ -7610,7 +7933,7 @@ function qualPaired_(pa, pb) {
     rows.push({ key: k, n: n, a: sa / n, b: sb / n, better: b, worse: w, p: p });
     if (b > w && p < 0.05) better = true;
     if (QUAL_GUARD_KEYS_.indexOf(k) >= 0 && w > b && p < 0.2) guardBad = true;
-    if (k === 'wish_false_dup_app' && w > 0) guardBad = true;
+    if (QUAL_NEVER_MORE_.indexOf(k) >= 0 && w > 0) guardBad = true;
   });
   return { rows: rows, accept: better && !guardBad, guardBad: guardBad };
 }
@@ -7632,11 +7955,27 @@ function qualAbText_(res) {
   var f = function (x) { return (Math.round(x * 1000) / 1000).toFixed(3).replace('.', ','); };
   var lines = ['A/B-Messung, ' + (res.split === 'lockbox' ? 'verschlossene Prüfmenge' : 'Entwicklungshälfte') + ', A: alle Schalter aus, B: ' + res.flags,
     'Fälle: ' + res.a.cases + ' (' + (res.a.wish_cases || 0) + ' Wünsche, ' + (res.a.dup_link_cases || 0) + ' Duplikat-Paare, ' + (res.a.stream_cases || 0) + ' mit Stream), Fingerabdruck ' + res.a.case_fp,
-    'Laufzeit Suche p50/p95: A ' + res.a.metrics.ms_p50 + '/' + res.a.metrics.ms_p95 + ' ms, B ' + res.b.metrics.ms_p50 + '/' + res.b.metrics.ms_p95 + ' ms', 'Je Kennzahl (A → B, besser/schlechter je Fall, p im Vorzeichentest):'];
+    'Laufzeit Suche p50/p95: A ' + res.a.metrics.ms_p50 + '/' + res.a.metrics.ms_p95 + ' ms, B ' + res.b.metrics.ms_p50 + '/' + res.b.metrics.ms_p95 + ' ms' +
+      (res.a.metrics.ms_full_p50 ? '; mit Urteil A ' + res.a.metrics.ms_full_p50 + '/' + res.a.metrics.ms_full_p95 + ' ms, B ' + res.b.metrics.ms_full_p50 + '/' + res.b.metrics.ms_full_p95 + ' ms' : ''),
+    'Je Kennzahl (A → B, besser/schlechter je Fall, p im Vorzeichentest):'];
+  var sa = res.a.stamp || {}, sb = res.b.stamp || {};
+  if (sa.index && sb.index && sa.index !== sb.index) lines.splice(2, 0, 'Achtung: A und B endeten auf verschiedenen Fassungen des Index (gepaart nur gültig, weil beide Arme je Etappe dieselben Fälle rechnen).');
+  if (res.a.probe) lines.splice(2, 0, 'Gegenprobe des Urteils: ' + res.a.probe.wish + ' Wünsche, ' + res.a.probe.dup + ' Duplikat-Paare (feste Teilmenge).');
   res.cmp.rows.forEach(function (r) {
     lines.push('- ' + (EVAL_NAMES_[r.key] || r.key) + ': ' + f(r.a) + ' → ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')');
   });
   lines.push('Annahmeregel: ' + (res.cmp.accept ? 'erfüllt. B ist gepaart besser, ohne Verlust bei den Schutzkennzahlen.' : res.cmp.guardBad ? 'NICHT erfüllt: eine Schutzkennzahl wird schlechter. Schalter aus lassen.' : 'nicht erfüllt: kein gesicherter Gewinn. Schalter aus lassen.'));
+  var stageLine = function (name, run) {
+    var sm = run.stage_ms || {}, keys = Object.keys(sm);
+    return keys.length ? 'Zeit je Stufe ' + name + ' p50/p95 ms: ' + keys.map(function (k) { return k + ' ' + sm[k][0] + '/' + sm[k][1]; }).join(', ') : '';
+  };
+  [stageLine('A', res.a), stageLine('B', res.b)].forEach(function (l) { if (l) lines.push(l); });
+  ['a', 'b'].forEach(function (arm) {
+    var r = res[arm], vx = r.vertex || {}, vm = r.verdict_methods || {}, off = (vm.offline || 0) + (vm['gemini+offline'] || 0);
+    var kinds = Object.keys(r.rerank_kinds || {}).map(function (k) { return k + ' ' + r.rerank_kinds[k]; }).join(', ');
+    lines.push('Wege ' + arm.toUpperCase() + ': Reranker ' + (kinds || '–') + '; Urteil ohne KI ' + off + ' von ' + Object.keys(vm).reduce(function (a, k) { return a + vm[k]; }, 0) +
+      '; kurze Wiederholungen nach Überlast ' + (vx.retries || 0) + ' (' + (vx.retry_ok || 0) + ' erfolgreich).');
+  });
   if (res.split !== 'lockbox') {
     var da = qualDiag_(res.a.per_case, 20), db = qualDiag_(res.b.per_case, 20);
     if (da.length) lines.push('Verfehlt in A (Diagnose):').concat ? Array.prototype.push.apply(lines, da) : null;
@@ -7656,10 +7995,14 @@ function qualText_(run) {
   if (run && run.ab) return qualAbText_(run);
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
   lines.push('Unsicherheit (95 %-Bereich):');
-  var stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
-  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['wish_false_dup_app', run.verdict_cases],
-    ['wish_stream_top', run.wish_cases], ['wish_stream_major', run.wish_cases], ['wish_stream_prec', stream],
-    ['dup_recall10', run.dup_link_cases], ['dup_found10', run.dup_link_cases], ['dup_cand', run.dup_link_cases]].forEach(function (x) {
+  // Fallzahl je Kennzahl aus dem Lauf (run.n); ältere Läufe ohne run.n wie bisher genähert
+  var nn = run.n || {}, stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
+  var nOf = function (k, old) { return typeof nn[k] === 'number' ? nn[k] : old; };
+  [['wish10', nOf('wish10', run.wish_cases)], ['wish1', nOf('wish1', run.wish_cases)], ['wish_cand', nOf('wish_cand', run.wish_cases)], ['wish_false_dup_app', nOf('wish_false_dup_app', run.verdict_cases)],
+    ['wish_stream_top', nOf('wish_stream_top', run.wish_cases)], ['wish_stream_major', nOf('wish_stream_major', run.wish_cases)], ['wish_stream_prec', nOf('wish_stream_prec', stream)],
+    ['wish_stream_wrong', nOf('wish_stream_wrong', 0)], ['stream_top', nOf('stream_top', 0)], ['stream_major_t', nOf('stream_major_t', 0)],
+    ['wish_own_cited', nOf('wish_own_cited', 0)], ['wish_mut_all', nOf('wish_mut_all', 0)], ['dup_app_link', nOf('dup_app_link', 0)],
+    ['dup_recall10', nOf('dup_recall10', run.dup_link_cases)], ['dup_found10', nOf('dup_found10', run.dup_link_cases)], ['dup_cand', nOf('dup_cand', run.dup_link_cases)]].forEach(function (x) {
     var v = m[x[0]], b = v === null || v === undefined ? null : qualWilson_(v, x[1] || 0);
     if (b) lines.push('- ' + (EVAL_NAMES_[x[0]] || x[0]) + ': ' + f(v) + ' (' + f(b[0]) + ' bis ' + f(b[1]) + ', ' + x[1] + ' Fälle)');
   });

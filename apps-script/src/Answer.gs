@@ -69,7 +69,7 @@ function answerSupport_(c, claims, texts) {
     });
   };
   if (!c.llm.available) return { verdicts: offline(), method: 'offline' };
-  var nonce = 'S' + storeHash_(JSON.stringify(claims) + Date.now()).toString(36);
+  var nonce = promptNonce_('S');
   var list = claims.map(function (cl, i) { return '[' + (i + 1) + '] Aussage: ' + cl.text + '\nBeleg: ' + texts[i].slice(0, ANSWER_ROW_CHARS_); }).join('\n\n');
   try {
     var data = JSON.parse(c.llm.generate(fill_(ANSWER_CHECK_PROMPT_, { list: redact(list), nonce: redact(nonce) }), true, { fast: true }));
@@ -112,7 +112,7 @@ function answerQuestion_(c, question, opts) {
   var list = rows.map(function (r, i) {
     return '[' + (i + 1) + '] ' + (r.source === 'jira' ? 'Ticket ' + r.doc_id : 'Seite') + ' „' + r.title + '“ | Stand: ' + answerKind_(r).impl.label + ':\n' + texts[i];
   }).join('\n\n');
-  var nonce = 'A' + storeHash_(question + Date.now()).toString(36);
+  var nonce = promptNonce_('A');
   var data;
   try {
     data = JSON.parse(c.llm.generate(fill_(ANSWER_PROMPT_, { question: redact(question), list: redact(list), nonce: redact(nonce) }), true, { fast: true }));

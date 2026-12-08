@@ -178,7 +178,19 @@ function redact(text) {
 
 /** Setzt Werte in eine Vorlage ein ({name}). Der Text wird wörtlich eingesetzt: „$&“ oder „{list}“ darin bleiben, was sie sind. */
 function fill_(template, values) {
-  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) { return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]) : m; });
+  // Inhalte (Tickets, Seiten, Wünsche) können die Begrenzer der Prompts nicht nachbauen: <<< und >>> werden entschärft.
+  return String(template).replace(/\{([a-z_]+)\}/g, function (m, k) {
+    return Object.prototype.hasOwnProperty.call(values, k) ? String(values[k]).replace(/<{3,}/g, '‹‹‹').replace(/>{3,}/g, '›››') : m;
+  });
+}
+
+/**
+ * Begrenzer für einen Prompt: zufällig je Aufruf (UUID, 96 Bit), nur aus Buchstaben (die Schwärzung lässt ihn unverändert).
+ * Nicht aus dem Inhalt ableitbar; wer Text in ein Ticket schreibt, kann ihn nicht erraten.
+ */
+function promptNonce_(prefix) {
+  var hex = String(Utilities.getUuid()).replace(/[^0-9a-f]/gi, '').toLowerCase();
+  return String(prefix || 'N') + hex.replace(/[0-9]/g, function (d) { return 'ghijklmnop'.charAt(Number(d)); }).slice(0, 24);
 }
 
 // ---------- Sonstiges ----------
@@ -212,7 +224,7 @@ function upper(s) { return String(s || '').toUpperCase(); }
 // Zähler einer Ausführung. vx: Vertex-Aufrufe und Tokens (Gemini laut usageMetadata, Embedding laut statistics).
 function perfNew_() {
   return { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0,
-    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0 } };
+    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, retries: 0, retry_ok: 0 } };
 }
 var PERF_ = perfNew_();
 function perfReset_() { PERF_ = perfNew_(); }

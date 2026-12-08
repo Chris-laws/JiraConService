@@ -59,7 +59,7 @@ function streamProfilesBuild_(docs, emb, descriptions, descVecs) {
     for (var g = 0; g < k; g++) members.push([]);
     list.forEach(function (x, i) {
       var best = ixNearest_(cent, k, dims, flat, i * dims);
-      members[best].push([ixDot_(cent, best * dims, flat, i * dims, dims), x.key]);
+      members[best].push([ixDot_(cent, best * dims, flat, i * dims, dims), x.key, i]);
     });
     var protos = [];
     members.forEach(function (m, g) {
@@ -67,7 +67,11 @@ function streamProfilesBuild_(docs, emb, descriptions, descVecs) {
       m.sort(function (a, b) { return b[0] - a[0]; });
       var bytes = new Int8Array(dims);
       ixQuantize_(cent.subarray(g * dims, g * dims + dims), bytes, 0);
-      protos.push({ v: ixB64Encode_(bytes), n: m.length, ex: m.slice(0, 3).map(function (x) { return x[1]; }) });
+      // s: Länge der Summe der Mitglieder. Damit rechnet die Messung ein Ticket aus seinem Prototyp heraus (nur Messung).
+      var sum = new Float32Array(dims), norm = 0;
+      m.forEach(function (x) { for (var d = 0; d < dims; d++) sum[d] += flat[x[2] * dims + d]; });
+      for (var e = 0; e < dims; e++) norm += sum[e] * sum[e];
+      protos.push({ v: ixB64Encode_(bytes), n: m.length, s: Math.round(1000 * Math.sqrt(norm)) / 1000, ex: m.slice(0, 3).map(function (x) { return x[1]; }) });
     });
     out.streams[name] = { n: list.length, protos: protos };
   });
@@ -95,10 +99,10 @@ function streamProfilesParse_(file) {
   var vec = function (b64) { var b = ixB64Decode_(b64); return ixFloat_(b, b.length); };
   Object.keys(file.streams).forEach(function (name) {
     var s = file.streams[name];
-    out[name] = { n: s.n, protos: s.protos.map(function (p) { var f = vec(p.v); dims = f.length; return { f: f, n: p.n, ex: p.ex }; }),
+    out[name] = { n: s.n, protos: s.protos.map(function (p) { var f = vec(p.v); dims = f.length; return { f: f, n: p.n, s: p.s || 0, ex: p.ex }; }),
       desc: s.desc ? vec(s.desc) : null };
   });
-  return { streams: out, dims: dims, emb: file.emb };
+  return { streams: out, dims: dims, emb: file.emb, built: file.built || null };
 }
 
 function streamSoftmax_(pairs, t) { // [[name, value]] → {name: anteil}
@@ -161,9 +165,22 @@ function streamClassify_(c, qvec, rows, opts) {
     Object.keys(prof.streams).forEach(function (name) { all += prof.streams[name].n || 0; });
     if (all) Object.keys(prof.streams).forEach(function (name) { prior[name] = (prof.streams[name].n || 0) / all; });
     if (qvec && qvec.length === prof.dims) {
+      // Nur die Messung (opts.own): das gemessene Ticket aus seinem Prototyp herausrechnen, sonst verrät das Profil
+      // den eigenen Stream. Mittelpunkt ohne das Ticket ≈ normiert(s · Mittelpunkt − Vektor des Tickets).
+      var own = opts.own && opts.own.vec && opts.own.vec.length === prof.dims && prof.streams[opts.own.stream] ? opts.own : null, loo = null;
+      if (own) {
+        var os = prof.streams[own.stream], near = -1, nearV = -Infinity;
+        os.protos.forEach(function (p, pi) { var v = ixDot_(p.f, 0, own.vec, 0, prof.dims); if (v > nearV) { nearV = v; near = pi; } });
+        var np = near >= 0 ? os.protos[near] : null;
+        if (np && np.n > 1 && np.s > 1) {
+          var adj = new Float32Array(prof.dims);
+          for (var d = 0; d < prof.dims; d++) adj[d] = np.s * np.f[d] - own.vec[d];
+          loo = { proto: np, f: ixNormalize_(adj) };
+        }
+      }
       var pairs = Object.keys(prof.streams).map(function (name) {
         var s = prof.streams[name], bestP = -Infinity, ex = [];
-        s.protos.forEach(function (p) { var v = ixDot_(p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex || []; } });
+        s.protos.forEach(function (p) { var v = ixDot_(loo && loo.proto === p ? loo.f : p.f, 0, qvec, 0, prof.dims); if (v > bestP) { bestP = v; ex = p.ex || []; } });
         // Beispiele aus der Profildatei (beim Index-Bau gespeichert): beim Lesen filtern. Ein nachträglich gesperrtes
         // Ticket erscheint nie als Beispiel, und die Bewertung sieht ihr eigenes Ticket nicht (skip).
         ex = ex.filter(function (id) { return !skip[id] && !!c.access && c.access.allows('jira', id, null); });

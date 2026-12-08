@@ -13,6 +13,10 @@
  * auf den Zeiger). Läuft die Zeit ab, bleibt die alte Fassung aktiv und der nächste Lauf macht weiter (gleicher
  * Inhalt, gleiche Dateinamen). Eine neue Embedding-Version wird erst aktiv, wenn alles neu eingebettet ist.
  * Der Zeiger behält die vorige Fassung (indexZurueck); Dateien, auf die keine der beiden zeigt, kommen in den Papierkorb.
+ *
+ * Referenzstand (Rat 08.12., M20): referenzFestschreiben hält die aktive Fassung samt Stream-Profilen als Referenz fest.
+ * Ihre Dateien bleiben erhalten, bis referenzLoeschen sie freigibt; referenzZurueck schaltet in einem Schritt auf sie
+ * zurück. Gesperrtes bleibt dabei gesperrt (Sperrliste, Access.gs), Gelöschtes bleibt verdeckt.
  */
 
 var IX_DELTA_MAX_ = 300;         // so viele geänderte Tickets/Seiten fasst das Delta, sonst neuer Haupt-Index
@@ -158,6 +162,7 @@ function ixSwitch_(store, next, ptr) {
   next.v = 1;
   next.at = new Date().toISOString();
   next.prev = ptr && ptr.main ? { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: ptr.at || null } : null;
+  if (next.ref === undefined) next.ref = ptr && ptr.ref ? ptr.ref : null; // der Referenzstand bleibt über jeden Wechsel
   store.write_(IX_ACTIVE_, next);
   store.save();
   try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
@@ -167,7 +172,7 @@ function ixSwitch_(store, next, ptr) {
 /** Dateien, auf die weder die aktive noch die vorige Fassung zeigt, in den Papierkorb. Liefert die Anzahl. */
 function ixGc_(store, ptr, deadline) {
   var keep = {}, unreadable = false;
-  [ptr, ptr.prev].forEach(function (p) {
+  [ptr, ptr.prev, ptr.ref].forEach(function (p) {
     if (!p || !p.main || unreadable) return;
     keep[p.main.hash] = true;
     if (p.delta) keep[p.delta.hash] = true;
@@ -236,6 +241,85 @@ function indexAktualisieren() {
     var r = indexBuild_(c, { full: true });
     Logger.log(indexSummary_(r) + (r.state === 'teilweise' ? ' Bitte indexAktualisieren noch einmal ausführen.' : ''));
     return r;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+var IX_REF_STREAMS_ = 'reqalign-ref-streams.json';
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): hält die aktive Fassung des Index und die Stream-Profile als Referenzstand fest.
+ * Schreibt nur eigene Dateien (Zeiger und eine Kopie der Stream-Profile). Ein zweiter Aufruf ersetzt die Referenz.
+ */
+function referenzFestschreiben() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { saved: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.main) { Logger.log('Noch kein Index. Erst indexAktualisieren (IndexBuild.gs) ausführen.'); return { saved: false }; }
+    var streams = c.store.read_(STREAMS_FILE_);
+    if (streams) c.store.write_(IX_REF_STREAMS_, streams);
+    ptr.ref = { main: ptr.main, delta: ptr.delta || null, gone: ptr.gone || [], at: new Date().toISOString(), built: ptr.at || null, streams: !!streams };
+    c.store.write_(IX_ACTIVE_, ptr);
+    c.store.save();
+    try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
+    Logger.log('Referenzstand festgehalten: Index vom ' + (ptr.at || 'unbekannt') + (streams ? ' mit Stream-Profilen' : ' (ohne Stream-Profile)') +
+      '. Zurück in einem Schritt mit referenzZurueck (IndexBuild.gs).');
+    return { saved: true, ref: ptr.ref };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Im Editor ausführen (IndexBuild.gs): schaltet in einem Schritt auf den Referenzstand zurück (Index und Stream-Profile).
+ * Die bisher aktive Fassung wird zur vorigen (indexZurueck geht wieder vor). Was es im Speicher nicht mehr gibt, bleibt
+ * verdeckt; die Sperrliste gilt unabhängig von der Fassung.
+ */
+function referenzZurueck() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { switched: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.ref) { Logger.log('Es gibt keinen Referenzstand. Erst referenzFestschreiben (IndexBuild.gs) ausführen.'); return { switched: false }; }
+    var ref = ptr.ref, loaded = ixLoadPointer_(ref);
+    if (loaded.main.format !== IX_FORMAT_) { Logger.log('Der Referenzstand hat ein älteres Index-Format und passt nicht mehr zur App. Nicht umgeschaltet.'); return { switched: false }; }
+    // Verdeckt bleibt: was aktuell oder in der Referenz als entfernt gilt, und was es im Speicher nicht mehr gibt.
+    var meta = c.store.meta(), present = function (k) { var i = k.indexOf(':'); return !!(meta.docs[k.slice(0, i)] || {})[k.slice(i + 1)]; };
+    var keys = new IxView(loaded.main, new IxDriveSource(loaded.main)).meta().key;
+    if (loaded.delta) keys = keys.concat(new IxView(loaded.delta.manifest, new IxMemorySource(loaded.delta.files)).meta().key);
+    var gone = distinct_((ref.gone || []).concat(ptr.gone || []).concat(keys.filter(function (k) { return !present(k); })));
+    var streams = ref.streams ? c.store.read_(IX_REF_STREAMS_) : null;
+    ixSwitch_(c.store, { main: ref.main, delta: ref.delta || null, gone: gone, ref: ref }, ptr);
+    if (streams) { c.store.write_(STREAMS_FILE_, streams); c.store.save(); }
+    Logger.log('Auf den Referenzstand vom ' + ref.at + ' zurückgeschaltet' + (streams ? ' (mit Stream-Profilen)' : '') + ', ' + gone.length + ' Einträge verdeckt. ' +
+      'Wieder vor mit indexZurueck (IndexBuild.gs); die Stream-Profile erneuert dann der nächste indexAktualisieren.');
+    return { switched: true, at: ref.at, hidden: gone.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Im Editor ausführen (IndexBuild.gs): gibt den Referenzstand frei; seine Dateien räumt der nächste Index-Aufbau weg. */
+function referenzLoeschen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Der Suchindex braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Abgleich oder Aufbau läuft gerade, bitte in ein paar Minuten noch einmal.'); return { removed: false }; }
+  try {
+    var ptr = c.store.read_(IX_ACTIVE_);
+    if (!ptr || !ptr.ref) { Logger.log('Es gibt keinen Referenzstand.'); return { removed: false }; }
+    ptr.ref = null;
+    c.store.write_(IX_ACTIVE_, ptr);
+    c.store.save();
+    try { CacheService.getScriptCache().remove('ix:active'); } catch (e) { /* der Zeiger im Cache läuft nach zehn Minuten ab */ }
+    Logger.log('Referenzstand freigegeben.');
+    return { removed: true };
   } finally {
     lock.releaseLock();
   }

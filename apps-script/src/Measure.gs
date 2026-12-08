@@ -10,7 +10,8 @@
  *   messungVergleichen   Tabelle der letzten Läufe je Modus auf denselben Fällen
  *   indexLadezeitMessen  Laden des Index kalt (Cache geleert) und warm, Dateien aus Drive
  *   quantisierungPruefen 8-Bit-Verlust: Rangfolge mit gespeicherten 8-Bit-Vektoren gegen frisch geholte volle Genauigkeit
- *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit, Drive-Dateien, Vertex je Anfrage
+ *   lasttestSeriell      echte Abgleiche nacheinander gegen den Drive-Index mit Vertex: Laufzeit gesamt und je Stufe,
+ *                        Drive-Dateien, Vertex je Anfrage; lasttestSeriellWunsch dasselbe im Modus Wunsch (mit Entwurf)
  *   lasttestParallel     Wellen von 5, 10, 20 und 30 gleichzeitigen Abgleichen gegen die eigene Web-App (braucht LASTTEST_TOKEN)
  *
  * Zahlen kommen nur aus diesen Läufen. Was nicht gelaufen ist, steht als „nicht gemessen“ da.
@@ -153,27 +154,40 @@ function lasttestStats_(ms) {
 }
 
 /**
- * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt,
- * Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. Modus „pruefen“ (Suche, Reranker, Teilanforderungen).
+ * Echte Abgleiche nacheinander, jeder mit frischem Container (wie ein eigener Aufruf der Web-App): Laufzeit gesamt und
+ * je Stufe (p50/p95), Drive-Dateien, Vertex-Aufrufe und Token je Anfrage. lasttestSeriell: Modus „pruefen“ (Suche,
+ * Reranker, Teilanforderungen); lasttestSeriellWunsch: Modus „wunsch“ (zusätzlich Stream-Aufteilung und Entwurf).
  */
-function lasttestSeriell() {
+function lasttestSeriell() { return lasttestSeriellRun_('pruefen'); }
+function lasttestSeriellWunsch() { return lasttestSeriellRun_('wunsch'); }
+
+var LASTTEST_STAGES_ = ['build', 'embed', 'lexical', 'dense', 'rerank', 'verdict_split', 'verdict_cands', 'verdict_match', 'verdict_streams', 'stream', 'draft'];
+function lasttestSeriellRun_(modus) {
   var c0 = buildContainer();
   if (!c0.store) throw new ConfigError('Braucht den Drive-Speicher (STORE_FOLDER_ID).');
-  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0;
+  var queries = lasttestQueries_(c0, 20), t0 = Date.now(), ms = [], drive = 0, vx = perfNew_().vx, failed = 0, done = 0, stages = {};
   queries.forEach(function (q) {
     if (Date.now() - t0 > LASTTEST_SECONDS_ * 1000) return;
     perfReset_();
     var c = buildContainer(), t = Date.now();
-    try { ragAnalyse_(c, q, 'pruefen', {}); ms.push(Date.now() - t); } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
+    try {
+      var res = ragAnalyse_(c, q, modus, {});
+      ms.push(Date.now() - t);
+      var tm = (res.search && res.search.timing) || {};
+      LASTTEST_STAGES_.forEach(function (k) { if (typeof tm[k] === 'number') (stages[k] = stages[k] || []).push(tm[k]); });
+    } catch (exc) { failed += 1; Logger.log('Fehler: ' + (exc && exc.name)); }
     drive += PERF_.driveFiles;
     Object.keys(vx).forEach(function (k) { vx[k] += PERF_.vx[k] || 0; });
     done += 1;
   });
-  var st = lasttestStats_(ms), n = Math.max(1, done);
-  Logger.log('Lasttest nacheinander: ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
+  var st = lasttestStats_(ms), n = Math.max(1, done), per = {};
+  Object.keys(stages).forEach(function (k) { per[k] = lasttestStats_(stages[k]); });
+  Logger.log('Lasttest nacheinander (' + modus + '): ' + done + ' Abgleiche, ' + failed + ' gescheitert. Laufzeit p50 ' + st.p50 + ' ms, p95 ' + st.p95 + ' ms, max ' + st.max + ' ms. ' +
     'Je Anfrage: Drive-Dateien ' + Math.round(10 * drive / n) / 10 + ', Gemini-Aufrufe ' + Math.round(10 * vx.llm_calls / n) / 10 + ', Embedding-Aufrufe ' +
-    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) + '.');
-  return { done: done, failed: failed, ms: st, drive_per_request: drive / n, vertex: vx };
+    Math.round(10 * vx.emb_calls / n) / 10 + ', Ranking-Aufrufe ' + Math.round(10 * vx.rank_calls / n) / 10 + ', Gemini-Token ' + Math.round((vx.llm_in + vx.llm_out + vx.llm_think) / n) +
+    ', kurze Wiederholungen nach Überlast ' + vx.retries + ' (' + vx.retry_ok + ' erfolgreich).\nJe Stufe p50/p95 ms: ' +
+    LASTTEST_STAGES_.filter(function (k) { return per[k]; }).map(function (k) { return k + ' ' + per[k].p50 + '/' + per[k].p95; }).join(', '));
+  return { modus: modus, done: done, failed: failed, ms: st, stages: per, drive_per_request: drive / n, vertex: vx };
 }
 
 /**
@@ -364,8 +378,8 @@ function qualRun_(fresh) {
         note = ab.note;
         if (ab.stopped) { state.error = ab.stopped; state.stoppedAt = 'messen'; state.step = 'fertig'; }
         else if (ab.done) {
-          var hist2 = evalHistory_(c.store), strip = function (r) { var o = {}; Object.keys(r).forEach(function (k) { if (k !== 'per_case') o[k] = r[k]; }); return o; };
-          hist2.runs.push(strip(state.armA.run)); hist2.runs.push(strip(state.armB.run));
+          var hist2 = evalHistory_(c.store);
+          hist2.runs.push(qualLean_(state.armA.run, ['per_case'])); hist2.runs.push(qualLean_(state.armB.run, ['per_case']));
           state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run, cmp: qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
           if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags }]).slice(-20);
           state.armA = { from: 0, carry: null, run: null }; state.armB = { from: 0, carry: null, run: null };
@@ -439,11 +453,11 @@ function qualAbStage_(c, state) {
   var A = state.armA || (state.armA = { from: 0, carry: null, run: null }), B = state.armB || (state.armB = { from: 0, carry: null, run: null });
   var stopped = '', planned = null;
   var step = function (arm, other, flags, to, deadline) {
-    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null,
+    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: true,
       to: to, save: false, deadline: deadline, label: 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
-    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = run;
+    arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
@@ -452,6 +466,13 @@ function qualAbStage_(c, state) {
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
   return { note: 'A/B-Messung (' + state.split + ', B: ' + ragFlagsText_(state.ab) + '): A ' + A.from + ', B ' + B.from + ' von ' + planned + ' Fällen', done: done, stopped: stopped };
+}
+
+/** Lauf ohne Zwischenstand (carry, next) und ohne die genannten Felder: hält die Datei der Messung klein. */
+function qualLean_(run, drop) {
+  var o = {};
+  Object.keys(run || {}).forEach(function (k) { if (k !== 'carry' && k !== 'next' && drop.indexOf(k) < 0) o[k] = run[k]; });
+  return o;
 }
 
 /** Vorzeichentest, zweiseitig: Wahrscheinlichkeit für ein mindestens so ungleiches Verhältnis bei Zufall. */
@@ -463,15 +484,20 @@ function qualSignP_(better, worse) {
   return Math.min(1, 2 * p / Math.pow(2, n));
 }
 
-var QUAL_PAIRED_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_cand', 'wish_false_dup_app', 'wish_stream_top', 'wish_stream_open', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'dup_cand', 'stream1', 'stream3'];
-var QUAL_LOWER_BETTER_ = { wish_false_dup_app: true, wish_stream_open: true };
-var QUAL_GUARD_KEYS_ = ['wish1', 'wish10', 'wish_false_dup_app', 'dup_recall10', 'wish_stream_top'];
+// „Weniger offen“ ist nicht von sich aus besser (Ursachenanalyse kennzahlen-8): bei den Streams zählen „zugeordnet und
+// richtig“ (höher besser) und „zugeordnet und falsch“ (niedriger besser, Schutzkennzahl). Offen bleibt nur Anzeige.
+var QUAL_PAIRED_KEYS_ = ['wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_cand', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link',
+  'wish_stream_top', 'wish_stream1', 'wish_stream_wrong', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'dup_cand', 'stream_top', 'stream1', 'stream_wrong', 'stream3'];
+var QUAL_LOWER_BETTER_ = { wish_false_dup_app: true, wish_mut_all: true, wish_stream_wrong: true, stream_wrong: true };
+var QUAL_GUARD_KEYS_ = ['wish1', 'wish10', 'wish_false_dup_app', 'wish_mut_all', 'wish_own_cited', 'dup_app_link', 'dup_recall10', 'wish_stream_top', 'wish_stream_wrong', 'stream_wrong'];
+var QUAL_NEVER_MORE_ = ['wish_false_dup_app', 'wish_mut_all']; // falsches „gibt es schon“: nie in einem Fall mehr als in A
 
 /**
  * Gepaarter Vergleich zweier Arme je Fall. Annahmeregel (vorher festgelegt, 08.12.): B gilt nur als besser, wenn
  * mindestens eine Kennzahl im Vorzeichentest mit p < 0,05 besser ist und keine Schutzkennzahl (Wunsch@1, Wunsch@10,
- * falsches „gibt es schon“, Duplikat-Recall@10, Stream erster Vorschlag) mit p < 0,2 schlechter wird und falsches
- * „gibt es schon“ nie häufiger vorkommt.
+ * falsches „gibt es schon“ mit und ohne erfundene Teilanforderung, vorhandenes Ticket erkannt, Duplikat-Paar erkannt,
+ * Duplikat-Recall@10, Stream erster Vorschlag, Stream zugeordnet und falsch) mit p < 0,2 schlechter wird und falsches
+ * „gibt es schon“ in keinem Fall häufiger vorkommt. Präzisiert 08.12. nachmittags (Ursachenanalyse), vor jedem A/B-Lauf.
  */
 function qualPaired_(pa, pb) {
   var rows = [], better = false, guardBad = false;
@@ -489,7 +515,7 @@ function qualPaired_(pa, pb) {
     rows.push({ key: k, n: n, a: sa / n, b: sb / n, better: b, worse: w, p: p });
     if (b > w && p < 0.05) better = true;
     if (QUAL_GUARD_KEYS_.indexOf(k) >= 0 && w > b && p < 0.2) guardBad = true;
-    if (k === 'wish_false_dup_app' && w > 0) guardBad = true;
+    if (QUAL_NEVER_MORE_.indexOf(k) >= 0 && w > 0) guardBad = true;
   });
   return { rows: rows, accept: better && !guardBad, guardBad: guardBad };
 }
@@ -511,11 +537,27 @@ function qualAbText_(res) {
   var f = function (x) { return (Math.round(x * 1000) / 1000).toFixed(3).replace('.', ','); };
   var lines = ['A/B-Messung, ' + (res.split === 'lockbox' ? 'verschlossene Prüfmenge' : 'Entwicklungshälfte') + ', A: alle Schalter aus, B: ' + res.flags,
     'Fälle: ' + res.a.cases + ' (' + (res.a.wish_cases || 0) + ' Wünsche, ' + (res.a.dup_link_cases || 0) + ' Duplikat-Paare, ' + (res.a.stream_cases || 0) + ' mit Stream), Fingerabdruck ' + res.a.case_fp,
-    'Laufzeit Suche p50/p95: A ' + res.a.metrics.ms_p50 + '/' + res.a.metrics.ms_p95 + ' ms, B ' + res.b.metrics.ms_p50 + '/' + res.b.metrics.ms_p95 + ' ms', 'Je Kennzahl (A → B, besser/schlechter je Fall, p im Vorzeichentest):'];
+    'Laufzeit Suche p50/p95: A ' + res.a.metrics.ms_p50 + '/' + res.a.metrics.ms_p95 + ' ms, B ' + res.b.metrics.ms_p50 + '/' + res.b.metrics.ms_p95 + ' ms' +
+      (res.a.metrics.ms_full_p50 ? '; mit Urteil A ' + res.a.metrics.ms_full_p50 + '/' + res.a.metrics.ms_full_p95 + ' ms, B ' + res.b.metrics.ms_full_p50 + '/' + res.b.metrics.ms_full_p95 + ' ms' : ''),
+    'Je Kennzahl (A → B, besser/schlechter je Fall, p im Vorzeichentest):'];
+  var sa = res.a.stamp || {}, sb = res.b.stamp || {};
+  if (sa.index && sb.index && sa.index !== sb.index) lines.splice(2, 0, 'Achtung: A und B endeten auf verschiedenen Fassungen des Index (gepaart nur gültig, weil beide Arme je Etappe dieselben Fälle rechnen).');
+  if (res.a.probe) lines.splice(2, 0, 'Gegenprobe des Urteils: ' + res.a.probe.wish + ' Wünsche, ' + res.a.probe.dup + ' Duplikat-Paare (feste Teilmenge).');
   res.cmp.rows.forEach(function (r) {
     lines.push('- ' + (EVAL_NAMES_[r.key] || r.key) + ': ' + f(r.a) + ' → ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')');
   });
   lines.push('Annahmeregel: ' + (res.cmp.accept ? 'erfüllt. B ist gepaart besser, ohne Verlust bei den Schutzkennzahlen.' : res.cmp.guardBad ? 'NICHT erfüllt: eine Schutzkennzahl wird schlechter. Schalter aus lassen.' : 'nicht erfüllt: kein gesicherter Gewinn. Schalter aus lassen.'));
+  var stageLine = function (name, run) {
+    var sm = run.stage_ms || {}, keys = Object.keys(sm);
+    return keys.length ? 'Zeit je Stufe ' + name + ' p50/p95 ms: ' + keys.map(function (k) { return k + ' ' + sm[k][0] + '/' + sm[k][1]; }).join(', ') : '';
+  };
+  [stageLine('A', res.a), stageLine('B', res.b)].forEach(function (l) { if (l) lines.push(l); });
+  ['a', 'b'].forEach(function (arm) {
+    var r = res[arm], vx = r.vertex || {}, vm = r.verdict_methods || {}, off = (vm.offline || 0) + (vm['gemini+offline'] || 0);
+    var kinds = Object.keys(r.rerank_kinds || {}).map(function (k) { return k + ' ' + r.rerank_kinds[k]; }).join(', ');
+    lines.push('Wege ' + arm.toUpperCase() + ': Reranker ' + (kinds || '–') + '; Urteil ohne KI ' + off + ' von ' + Object.keys(vm).reduce(function (a, k) { return a + vm[k]; }, 0) +
+      '; kurze Wiederholungen nach Überlast ' + (vx.retries || 0) + ' (' + (vx.retry_ok || 0) + ' erfolgreich).');
+  });
   if (res.split !== 'lockbox') {
     var da = qualDiag_(res.a.per_case, 20), db = qualDiag_(res.b.per_case, 20);
     if (da.length) lines.push('Verfehlt in A (Diagnose):').concat ? Array.prototype.push.apply(lines, da) : null;
@@ -535,10 +577,14 @@ function qualText_(run) {
   if (run && run.ab) return qualAbText_(run);
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
   lines.push('Unsicherheit (95 %-Bereich):');
-  var stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
-  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['wish_false_dup_app', run.verdict_cases],
-    ['wish_stream_top', run.wish_cases], ['wish_stream_major', run.wish_cases], ['wish_stream_prec', stream],
-    ['dup_recall10', run.dup_link_cases], ['dup_found10', run.dup_link_cases], ['dup_cand', run.dup_link_cases]].forEach(function (x) {
+  // Fallzahl je Kennzahl aus dem Lauf (run.n); ältere Läufe ohne run.n wie bisher genähert
+  var nn = run.n || {}, stream = m.wish_stream_open === null || m.wish_stream_open === undefined ? 0 : Math.round((1 - m.wish_stream_open) * (run.wish_cases || 0));
+  var nOf = function (k, old) { return typeof nn[k] === 'number' ? nn[k] : old; };
+  [['wish10', nOf('wish10', run.wish_cases)], ['wish1', nOf('wish1', run.wish_cases)], ['wish_cand', nOf('wish_cand', run.wish_cases)], ['wish_false_dup_app', nOf('wish_false_dup_app', run.verdict_cases)],
+    ['wish_stream_top', nOf('wish_stream_top', run.wish_cases)], ['wish_stream_major', nOf('wish_stream_major', run.wish_cases)], ['wish_stream_prec', nOf('wish_stream_prec', stream)],
+    ['wish_stream_wrong', nOf('wish_stream_wrong', 0)], ['stream_top', nOf('stream_top', 0)], ['stream_major_t', nOf('stream_major_t', 0)],
+    ['wish_own_cited', nOf('wish_own_cited', 0)], ['wish_mut_all', nOf('wish_mut_all', 0)], ['dup_app_link', nOf('dup_app_link', 0)],
+    ['dup_recall10', nOf('dup_recall10', run.dup_link_cases)], ['dup_found10', nOf('dup_found10', run.dup_link_cases)], ['dup_cand', nOf('dup_cand', run.dup_link_cases)]].forEach(function (x) {
     var v = m[x[0]], b = v === null || v === undefined ? null : qualWilson_(v, x[1] || 0);
     if (b) lines.push('- ' + (EVAL_NAMES_[x[0]] || x[0]) + ': ' + f(v) + ' (' + f(b[0]) + ' bis ' + f(b[1]) + ', ' + x[1] + ' Fälle)');
   });

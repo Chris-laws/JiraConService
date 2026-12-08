@@ -59,6 +59,9 @@ function requestJson(method, url, options) {
   // Lesen wird bei vorübergehenden Fehlern (429, 502–504, Netz) bis zu zweimal wiederholt,
   // mit wachsender, zufälliger Wartezeit. Schreiben nie, damit nichts doppelt angelegt wird.
   var retries = options.retries !== undefined ? options.retries : (method === 'GET' ? 2 : 0);
+  // Vertex (Gemini, Ranking): eine Anfrage, die nur liest, darf nach Überlast (429/503) einmal kurz wiederholt werden,
+  // solange die Frist reicht (quickRetry). Sonst fiele die App still auf einen schwächeren Weg zurück.
+  var quick = !!options.quickRetry, retried = false;
   var resp, code;
   for (var attempt = 0; ; attempt++) {
     var t0 = Date.now();
@@ -73,8 +76,14 @@ function requestJson(method, url, options) {
     }
     PERF_.fetchMs += Date.now() - t0;
     if (attempt < retries && TRANSIENT_CODES_.indexOf(code) >= 0) { backoff_(attempt); continue; }
+    if (quick && QUICK_RETRY_CODES_.indexOf(code) >= 0 && quickRetryAllowed_()) {
+      quick = false; retried = true; PERF_.vx.retries += 1;
+      Utilities.sleep(QUICK_RETRY_MS_[0] + Math.round(Math.random() * (QUICK_RETRY_MS_[1] - QUICK_RETRY_MS_[0])));
+      continue;
+    }
     break;
   }
+  if (retried && code >= 200 && code < 300) PERF_.vx.retry_ok += 1;
   if (code < 200 || code >= 300) {
     throw new ErrorType(method + ' ' + host + ' antwortete mit HTTP ' + code + errorDetail_(resp));
   }
@@ -130,7 +139,7 @@ function requestJsonAll(method, items, options) {
     if (it.json !== undefined) { req.contentType = 'application/json'; req.payload = JSON.stringify(it.json); }
     return req;
   });
-  var one = function (it) { return requestJson(method, it.url, { headers: options.headers, params: it.params, json: it.json, error: ErrorType }); };
+  var one = function (it) { return requestJson(method, it.url, { headers: options.headers, params: it.params, json: it.json, error: ErrorType, quickRetry: options.quickRetry }); };
   if (options.settle) { // Fehler je Eintrag zurückgeben statt werfen
     var safe = one;
     one = function (it) { try { return safe(it); } catch (exc) { if (!(exc instanceof ErrorType)) throw exc; return exc; } };
@@ -182,6 +191,16 @@ function safeFetchMessage_(exc) {
 }
 
 var TRANSIENT_CODES_ = [429, 502, 503, 504];
+var QUICK_RETRY_CODES_ = [429, 503];
+var QUICK_RETRY_MS_ = [300, 800];   // Wartezeit vor der einen kurzen Wiederholung (zufällig in diesem Bereich)
+var QUICK_RETRY_MAX_ = 4;           // höchstens so viele kurze Wiederholungen je Ausführung (Dauerüberlast: nicht weiter warten)
+
+/** Kurze Wiederholung erlaubt? Nicht über die Grenze je Ausführung und nicht, wenn die Etappe einer Messung gleich endet. */
+function quickRetryAllowed_() {
+  if (PERF_.vx.retries >= QUICK_RETRY_MAX_) return false;
+  var end = typeof QUAL_DEADLINE_ === 'number' ? QUAL_DEADLINE_ : 0;
+  return !end || Date.now() + 2 * QUICK_RETRY_MS_[1] < end;
+}
 
 /** Wartezeit vor einer Wiederholung: 0,4 s, 1,2 s … mit ±50 % Zufall gegen gleichzeitige Wiederholungen. */
 function backoff_(attempt) {
