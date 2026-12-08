@@ -143,9 +143,13 @@ function geminiRerank_(c, query, leads) {
  */
 function vertexRankAll_(project, bodies, single) {
   var opts = { headers: vertexHeaders(project), error: LlmUnavailable, quickRetry: true };
+  bodies.forEach(function (b) { rankCount_((b.records || []).length); }); // auch Versuche zählen: lieber zu viel als zu wenig
   if (single) return [requestJson('POST', vertexRankUrl(project), Object.assign({ json: bodies[0] }, opts))];
   return requestJsonAll('POST', bodies.map(function (b) { return { url: vertexRankUrl(project), json: b }; }), Object.assign({ settle: true }, opts));
 }
+
+/** Ranking-Aufrufe zählen; abgerechnet wird je angefangene 100 Datensätze (rank_q). */
+function rankCount_(n) { PERF_.vx.rank_calls += 1; PERF_.vx.rank_records += n; PERF_.vx.rank_q += Math.max(1, Math.ceil(n / 100)); }
 
 function vertexRankUrl(project) {
   return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
@@ -156,8 +160,7 @@ VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
-  PERF_.vx.rank_calls += 1;
-  PERF_.vx.rank_records += records.length;
+  rankCount_(records.length);
   var scores = {};
   data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
   return scores;

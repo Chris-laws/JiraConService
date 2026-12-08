@@ -38,7 +38,7 @@ function ovMed_(list) { return list && list.length ? evalQuantile_(list, 0.5) : 
 function ovStatusText_(st) {
   if (!st) return 'Kein Nachtlauf vorhanden. Starten mit Ov.gs → overnightStart.';
   var L = ['Nachtlauf ' + st.id + ': Phase ' + st.phase + (st.stopped ? ' (angehalten)' : '') + (st.error ? ' (Fehler: ' + st.error + ')' : ''),
-    'Start ' + st.started + ', Etappen ' + st.runs + ', Rest Budget ' + Math.max(0, Math.round((st.endAt - Date.now()) / 360000) / 10) + ' Stunden'];
+    'Start ' + st.started + ', Etappen ' + st.runs + ', Rest Budget ' + Math.max(0, Math.round((st.endAt - Date.now()) / 360000) / 10) + ' Stunden', 'Kosten bisher: ' + ((st.usage || {}).rq || 0) + ' von höchstens ' + OV_COST_MAX_.rq + ' Ranking-Abfragen, ' + ((st.usage || {}).llm || 0) + ' von ' + OV_COST_MAX_.llm + ' Gemini-Aufrufen'];
   if (st.cache) L.push('Zwischenspeicher: ' + st.cache.at + ' von ' + ((st.cases && st.cases.w) || 0) + ' + ' + ((st.cases && st.cases.d) || 0) + ' Fällen, ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' s je Fall');
   if (st.opt && st.opt.cand) L.push('Optimierung Runde ' + st.opt.round + ': ' + st.opt.at + ' von ' + st.opt.cand.length);
   if (st.build) L.push('Aufbau: ' + st.build.at + ' Tickets, ' + st.build.made + ' mit Ergebnis');
@@ -66,7 +66,7 @@ function ovReportText_(st, interim) {
     'Länge in Wörtern 10/50/90 Prozent und max ' + (inv.len || []).join('/') + ', Index ' + String(inv.index_mb || 0).replace('.', ',') + ' MB, Ladezeit ' + (inv.load_ms || 0) + ' ms');
   var api = st.api || {};
   L.push('APIs geprüft: Einbettung ' + (api.emb ? 'ja' : 'nein') + ', Gemini ' + (api.llm ? 'ja' : 'nein') + ', Ranking ' + (api.rank ? api.rank + ' Datensätze je Aufruf' : 'nein'));
-  L.push('Aufrufe: Ranking ' + (u.rank || 0) + ', Gemini ' + (u.llm || 0) + ', Einbettung ' + (u.emb || 0));
+  L.push('Aufrufe: Ranking ' + (u.rank || 0) + ' (' + (u.rq || 0) + ' abgerechnete Abfragen, Grenze ' + OV_COST_MAX_.rq + '), Gemini ' + (u.llm || 0) + ' (Grenze ' + OV_COST_MAX_.llm + '), Einbettung ' + (u.emb || 0) + (st.costStop ? '. Kostengrenze erreicht, Lauf vorzeitig beendet' : ''));
   if (st.cache) {
     var cm = st.cache.chMs || {};
     L.push('Durchsatz Zwischenspeicher: Median ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' Sekunden je Fall; Laufzeiten Median ms: heutiger Weg ' + ovMed_(cm.legacy) +

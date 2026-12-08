@@ -34,7 +34,7 @@ var OV_P95_MAX_ = 30000;         // Laufzeit-Schutz: p95 einer Suche (ms) höchs
 var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
-var OV_MAX_CALLS_ = { rank: 30000, llm: 8000 };
+var OV_COST_MAX_ = { rq: 30000, llm: 6000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -165,6 +165,10 @@ function ovRun_(mode) {
       ovLog_(st, 'Zeitbudget weit überschritten: Validierung abgebrochen, keine Aktivierung');
       st.phase = 'REPORT';
     }
+    if (ovCostHit_(st) && ['ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
+      ovLog_(st, 'Kostengrenze erreicht (' + (st.usage.rq || 0) + ' Ranking-Abfragen, ' + st.usage.llm + ' Gemini-Aufrufe): Abschluss ohne weitere Aufrufe');
+      st.costStop = true; st.phase = 'REPORT';
+    }
     var before = ovProgress_(st), phase = st.phase, note = '';
     try {
       note = OV_STEPS_[phase](c, st, deadline) || '';
@@ -231,10 +235,13 @@ function ovNew_(c) {
 
 function ovUsage_(st) {
   var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), vx = PERF_.vx || {};
-  u.rank += vx.rank_calls || 0; u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
+  u.rank += vx.rank_calls || 0; u.rq = (u.rq || 0) + (vx.rank_q || 0); u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
 }
 
-function ovOverBudget_(st) { return st.usage.rank > OV_MAX_CALLS_.rank || st.usage.llm > OV_MAX_CALLS_.llm; }
+/** Aufbau nur, wenn danach noch genug Kostenrahmen für Validierung und Lockbox bleibt. */
+function ovOverBudget_(st) { return (st.usage.rq || 0) > OV_COST_MAX_.rq / 2 || st.usage.llm > OV_COST_MAX_.llm / 2; }
+/** Harte Kostengrenze für den ganzen Lauf (Listenpreis grob: 1.000 Ranking-Abfragen ≈ 1 Dollar). */
+function ovCostHit_(st) { var u = st.usage || {}; return (u.rq || 0) >= OV_COST_MAX_.rq || (u.llm || 0) >= OV_COST_MAX_.llm; }
 
 // ---------- Phasen ----------
 

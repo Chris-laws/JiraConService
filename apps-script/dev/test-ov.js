@@ -186,6 +186,18 @@ module.exports = function (test) {
     assert.strictEqual(!!(st.activation && st.activation.ok), !!(r0.activation && r0.activation.ok));
   });
 
+  test('Nachtlauf: harte Kostengrenze beendet den Lauf ohne Aktivierung; Ranking-Abfragen werden je 100 Datensätze gezählt', () => {
+    const w = world();
+    w.rt.OV_COST_MAX_ = { rq: 60, llm: 1e9 };
+    w.rt.overnightStart();
+    const st = w.run(600).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.ok(st.costStop, 'Kostengrenze gemeldet');
+    assert.ok(!(st.activation && st.activation.ok), 'nichts aktiviert');
+    assert.ok(st.usage.rq >= 60 && st.usage.rq < 60 + 200, 'gezählt: ' + st.usage.rq);
+    assert.ok(st.log.some((l) => /Kostengrenze erreicht/.test(l)));
+  });
+
   test('Nachtlauf: Gemini liefert kein JSON: Lauf endet sauber ohne Wunsch-Karte und Aufbau, App unverändert nutzbar', () => {
     const w = world();
     w.rt.OV_TARGET_ = 1.01;

@@ -665,7 +665,7 @@ function upper(s) { return String(s || '').toUpperCase(); }
 // Zähler einer Ausführung. vx: Vertex-Aufrufe und Tokens (Gemini laut usageMetadata, Embedding laut statistics).
 function perfNew_() {
   return { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0,
-    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, retries: 0, retry_ok: 0 } };
+    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, rank_q: 0, retries: 0, retry_ok: 0 } };
 }
 var PERF_ = perfNew_();
 function perfReset_() { PERF_ = perfNew_(); }
@@ -3505,9 +3505,13 @@ function geminiRerank_(c, query, leads) {
  */
 function vertexRankAll_(project, bodies, single) {
   var opts = { headers: vertexHeaders(project), error: LlmUnavailable, quickRetry: true };
+  bodies.forEach(function (b) { rankCount_((b.records || []).length); }); // auch Versuche zählen: lieber zu viel als zu wenig
   if (single) return [requestJson('POST', vertexRankUrl(project), Object.assign({ json: bodies[0] }, opts))];
   return requestJsonAll('POST', bodies.map(function (b) { return { url: vertexRankUrl(project), json: b }; }), Object.assign({ settle: true }, opts));
 }
+
+/** Ranking-Aufrufe zählen; abgerechnet wird je angefangene 100 Datensätze (rank_q). */
+function rankCount_(n) { PERF_.vx.rank_calls += 1; PERF_.vx.rank_records += n; PERF_.vx.rank_q += Math.max(1, Math.ceil(n / 100)); }
 
 function vertexRankUrl(project) {
   return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
@@ -3518,8 +3522,7 @@ VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,
     json: { model: this.model, query: String(query).slice(0, 2000), records: records, topN: records.length, ignoreRecordDetailsInResponse: true } });
   if (!data || !Array.isArray(data.records)) throw new LlmUnavailable('Ranking-Antwort ohne Ergebnisliste');
-  PERF_.vx.rank_calls += 1;
-  PERF_.vx.rank_records += records.length;
+  rankCount_(records.length);
   var scores = {};
   data.records.forEach(function (r) { if (r && r.id !== undefined && typeof r.score === 'number') scores[r.id] = r.score; });
   return scores;
@@ -9008,7 +9011,7 @@ var OV_P95_MAX_ = 30000;         // Laufzeit-Schutz: p95 einer Suche (ms) höchs
 var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
-var OV_MAX_CALLS_ = { rank: 30000, llm: 8000 };
+var OV_COST_MAX_ = { rq: 30000, llm: 6000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -9139,6 +9142,10 @@ function ovRun_(mode) {
       ovLog_(st, 'Zeitbudget weit überschritten: Validierung abgebrochen, keine Aktivierung');
       st.phase = 'REPORT';
     }
+    if (ovCostHit_(st) && ['ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
+      ovLog_(st, 'Kostengrenze erreicht (' + (st.usage.rq || 0) + ' Ranking-Abfragen, ' + st.usage.llm + ' Gemini-Aufrufe): Abschluss ohne weitere Aufrufe');
+      st.costStop = true; st.phase = 'REPORT';
+    }
     var before = ovProgress_(st), phase = st.phase, note = '';
     try {
       note = OV_STEPS_[phase](c, st, deadline) || '';
@@ -9205,10 +9212,13 @@ function ovNew_(c) {
 
 function ovUsage_(st) {
   var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), vx = PERF_.vx || {};
-  u.rank += vx.rank_calls || 0; u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
+  u.rank += vx.rank_calls || 0; u.rq = (u.rq || 0) + (vx.rank_q || 0); u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
 }
 
-function ovOverBudget_(st) { return st.usage.rank > OV_MAX_CALLS_.rank || st.usage.llm > OV_MAX_CALLS_.llm; }
+/** Aufbau nur, wenn danach noch genug Kostenrahmen für Validierung und Lockbox bleibt. */
+function ovOverBudget_(st) { return (st.usage.rq || 0) > OV_COST_MAX_.rq / 2 || st.usage.llm > OV_COST_MAX_.llm / 2; }
+/** Harte Kostengrenze für den ganzen Lauf (Listenpreis grob: 1.000 Ranking-Abfragen ≈ 1 Dollar). */
+function ovCostHit_(st) { var u = st.usage || {}; return (u.rq || 0) >= OV_COST_MAX_.rq || (u.llm || 0) >= OV_COST_MAX_.llm; }
 
 // ---------- Phasen ----------
 
@@ -9715,7 +9725,7 @@ function ovMed_(list) { return list && list.length ? evalQuantile_(list, 0.5) : 
 function ovStatusText_(st) {
   if (!st) return 'Kein Nachtlauf vorhanden. Starten mit Ov.gs → overnightStart.';
   var L = ['Nachtlauf ' + st.id + ': Phase ' + st.phase + (st.stopped ? ' (angehalten)' : '') + (st.error ? ' (Fehler: ' + st.error + ')' : ''),
-    'Start ' + st.started + ', Etappen ' + st.runs + ', Rest Budget ' + Math.max(0, Math.round((st.endAt - Date.now()) / 360000) / 10) + ' Stunden'];
+    'Start ' + st.started + ', Etappen ' + st.runs + ', Rest Budget ' + Math.max(0, Math.round((st.endAt - Date.now()) / 360000) / 10) + ' Stunden', 'Kosten bisher: ' + ((st.usage || {}).rq || 0) + ' von höchstens ' + OV_COST_MAX_.rq + ' Ranking-Abfragen, ' + ((st.usage || {}).llm || 0) + ' von ' + OV_COST_MAX_.llm + ' Gemini-Aufrufen'];
   if (st.cache) L.push('Zwischenspeicher: ' + st.cache.at + ' von ' + ((st.cases && st.cases.w) || 0) + ' + ' + ((st.cases && st.cases.d) || 0) + ' Fällen, ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' s je Fall');
   if (st.opt && st.opt.cand) L.push('Optimierung Runde ' + st.opt.round + ': ' + st.opt.at + ' von ' + st.opt.cand.length);
   if (st.build) L.push('Aufbau: ' + st.build.at + ' Tickets, ' + st.build.made + ' mit Ergebnis');
@@ -9743,7 +9753,7 @@ function ovReportText_(st, interim) {
     'Länge in Wörtern 10/50/90 Prozent und max ' + (inv.len || []).join('/') + ', Index ' + String(inv.index_mb || 0).replace('.', ',') + ' MB, Ladezeit ' + (inv.load_ms || 0) + ' ms');
   var api = st.api || {};
   L.push('APIs geprüft: Einbettung ' + (api.emb ? 'ja' : 'nein') + ', Gemini ' + (api.llm ? 'ja' : 'nein') + ', Ranking ' + (api.rank ? api.rank + ' Datensätze je Aufruf' : 'nein'));
-  L.push('Aufrufe: Ranking ' + (u.rank || 0) + ', Gemini ' + (u.llm || 0) + ', Einbettung ' + (u.emb || 0));
+  L.push('Aufrufe: Ranking ' + (u.rank || 0) + ' (' + (u.rq || 0) + ' abgerechnete Abfragen, Grenze ' + OV_COST_MAX_.rq + '), Gemini ' + (u.llm || 0) + ' (Grenze ' + OV_COST_MAX_.llm + '), Einbettung ' + (u.emb || 0) + (st.costStop ? '. Kostengrenze erreicht, Lauf vorzeitig beendet' : ''));
   if (st.cache) {
     var cm = st.cache.chMs || {};
     L.push('Durchsatz Zwischenspeicher: Median ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' Sekunden je Fall; Laufzeiten Median ms: heutiger Weg ' + ovMed_(cm.legacy) +
