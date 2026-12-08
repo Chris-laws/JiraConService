@@ -259,6 +259,8 @@ function qualitaetPruefen() { return qualRun_('weiter'); }
 /** Verwirft den Stand und beginnt ganz von vorn (Karten und Prüffälle bleiben trotzdem erhalten, nur die Messung startet neu). */
 function qualitaetNeuStarten() { return qualRun_(true); }
 function qualitaetWeiter() { return qualRun_(false); }
+/** Nur noch einmal messen (Karten, Index und Prüffälle stehen schon): beginnt direkt bei der Messung, läuft in Etappen weiter. */
+function qualitaetNurMessen() { return qualRun_('messen'); }
 
 function qualState_(store) { var h = evalHistory_(store); return h.qual || null; }
 function qualSave_(store, state) {
@@ -294,7 +296,7 @@ function qualRun_(fresh) {
   }
   var state, note = '', moveOn = false;
   try {
-    state = fresh === true ? null : qualState_(c.store);
+    state = fresh === true || fresh === 'messen' ? null : qualState_(c.store);
     if (fresh === 'weiter') {
       // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
       if (state && state.step === 'fertig' && state.result && !state.error) state = null;
@@ -303,8 +305,8 @@ function qualRun_(fresh) {
         state.error = ''; state.stall = 0; state.runs = 0; state.repairs = 0; delete state.stoppedAt;
         state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' fortgesetzt bei „' + state.step + '“']).slice(-30);
       }
-    } else if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
-    state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
+    } else if (fresh === false && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
+    state = state || { started: new Date().toISOString(), step: fresh === 'messen' ? 'messen' : 'karten', runs: 0, log: [] };
     state.runs += 1;
     if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
       state.stoppedAt = state.step;
@@ -399,7 +401,7 @@ function qualWilson_(p, n) {
 function qualText_(run) {
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: [] })];
   lines.push('Unsicherheit (95 %-Bereich):');
-  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['recall10', run.dup_cases]].forEach(function (x) {
+  [['wish10', run.wish_cases], ['wish1', run.wish_cases], ['wish_cand', run.wish_cases], ['wish_false_dup', run.holdout_cases], ['wish_stream_top', run.wish_cases], ['recall10', run.dup_cases]].forEach(function (x) {
     var v = m[x[0]], b = v === null || v === undefined ? null : qualWilson_(v, x[1] || 0);
     if (b) lines.push('- ' + (EVAL_NAMES_[x[0]] || x[0]) + ': ' + f(v) + ' (' + f(b[0]) + ' bis ' + f(b[1]) + ', ' + x[1] + ' Fälle)');
   });

@@ -29,8 +29,8 @@ var EVAL_CASES_ = 60;          // so viele Fälle je Lauf höchstens (Vertex: je
 var EVAL_SECONDS_ = 280;       // danach aufhören und mit den bisherigen Fällen auswerten
 var EVAL_KEEP_ = 50;           // so viele Läufe bleiben im Verlauf
 var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
-var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_stream1', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
-var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1', wish_stream3: 'Wunsch-Stream@3', recall5: 'Recall@5', recall10: 'Recall@10',
+var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream3', 'dup_cand', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new'];
+var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert (immer der häufigste)', none_new: 'Ohne Treffer richtig als neu erkannt', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Fälschlich Stufe „Duplikat“ (eigenes Ticket herausgenommen, es gibt kein Duplikat)', wish_holdout_new: 'Richtig als neu (eigenes Ticket herausgenommen: kein Duplikat und nichts Ähnliches)', recall5: 'Recall@5', recall10: 'Recall@10',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Stream@1', stream3: 'Stream@3' };
 var GOLD_FILE_ = 'reqalign-gold.json';
 var GOLD_PER_RUN_ = 40;        // so viele neue Prüffälle erzeugt ein Lauf von goldErzeugen höchstens
@@ -302,7 +302,7 @@ function goldCases_(store, meta, built) {
     var m = jira[g.from] || {}, gold = {};
     gold['jira:' + g.from] = 2;
     (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; }); // das verlinkte Duplikat zählt als „passt auch“
-    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: m.sr || g.stream || null };
+    return { id: g.id, wish: true, from: g.from, text: String(g.query).slice(0, EVAL_QUERY_CHARS_), gold: gold, stream: m.sr || g.stream || null, dups: Object.keys(gold).length > 1 };
   });
 }
 
@@ -444,10 +444,18 @@ function evalRun_(c, opts) {
       add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
       add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
       if (!(pos && pos <= 10) && wishMisses.length < 10) wishMisses.push(cs.from);
+      // Als wäre der Wunsch neu: das eigene Ticket aus denselben Treffern nehmen (keine weitere Anfrage). Ohne verlinktes
+      // Duplikat ist dann „gibt es schon“ falsch. Misst die gefährlichste Fehlaussage der App.
+      if (!cs.dups) {
+        var held = groupHits_(rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); }), th, found, rr.used !== 'none');
+        add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
+          wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
+      }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten.
       if (cs.stream) {
-        var sv = evalStream_(streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from] }), cs.stream);
-        add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3 });
+        var sc = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.from] }), sv = evalStream_(sc, cs.stream);
+        add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1,
+          wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
       }
     } else {
       if (cs.gold) {
@@ -472,7 +480,7 @@ function evalRun_(c, opts) {
   var vx = {};
   Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0) + (carry && carry.vx ? carry.vx[k] || 0 : 0); });
   var run = { at: new Date().toISOString(), cases: done, mode: mode, vertex: vx, drive_files: PERF_.driveFiles - files0, index_load_ms: loadMs,
-    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, wish_misses: wishMisses,
+    vectors_scanned_avg: scanned.length ? Math.round(scanned.reduce(function (a, b) { return a + b; }, 0) / scanned.length) : 0, budget_hits: budgetHits, planned: cases.length, case_fp: set.fp, none_cases: counts.none_new, dup_cases: counts.recall5, stream_cases: counts.stream1, wish_cases: counts.wish1, holdout_cases: counts.wish_false_dup, wish_misses: wishMisses,
     config: evalConfig_(c, lastFound, rerankUsed), metrics: metrics, misses: misses, baseline: !!opts.baseline, unranked: plain, stopped: stopped,
     label: opts.label ? String(opts.label).slice(0, 80) : '' };
   if (restarted) run.restarted = true;

@@ -2533,6 +2533,10 @@ test('Bewertung: dieselbe feste Fallmenge mit Fingerabdruck, Kandidaten-Kennzahl
   const a = w.rt.evalRun_(w.rt.buildContainer(), { save: false });
   const b = w.rt.evalRun_(w.rt.buildContainer(), { save: false });
   assert.ok(a.case_fp && a.case_fp === b.case_fp, 'gleiche Fälle, gleicher Fingerabdruck');
+  // Wunsch als neu (eigenes Ticket herausgenommen) und Stream-Aufschlüsselung: ohne weitere Anfragen gemessen
+  assert.ok(a.holdout_cases > 0 && a.metrics.wish_false_dup !== null && a.metrics.wish_holdout_new !== null, JSON.stringify([a.holdout_cases, a.metrics.wish_false_dup]));
+  assert.ok(a.metrics.wish_stream_top !== null && a.metrics.wish_stream_open !== null);
+  assert.ok(a.metrics.wish_stream_top >= a.metrics.wish_stream1 - 1e-9, 'erster Vorschlag ≥ zugeordnet und richtig');
   const m = a.metrics;
   assert.ok(m.wish_cand !== null && m.wish_cand >= m.wish_found10, 'Kandidaten ≥ erste 10: ' + m.wish_cand + ' / ' + m.wish_found10);
   assert.ok(m.dup_cand !== null && m.dup_cand >= m.recall10 - 1e-9, 'Duplikate unter den Kandidaten ≥ Recall@10');
@@ -2608,6 +2612,14 @@ test('Qualitätsprüfung: Karten, Index, Prüffälle und Messung laufen in Etapp
   // Noch einmal weiter: nichts offen, kein neuer Auslöser.
   w.rt.qualitaetWeiter();
   assert.strictEqual(weiter().length, 0);
+  // Nur messen: beginnt direkt bei der Messung, ohne Karten, Index und Prüffälle.
+  const p0 = w.prompts.length;
+  let m = w.rt.qualitaetNurMessen(), k = 0;
+  assert.strictEqual(m.log.length, 1);
+  assert.ok(/^\d\d:\d\d Messung:/.test(m.log[0]), m.log[0]);
+  while (weiter().length && k++ < 60) m = w.rt.qualitaetWeiter();
+  assert.ok(m.step === 'fertig' && m.result && !m.error, JSON.stringify([m.step, m.error]));
+  assert.strictEqual(w.prompts.length, p0, 'keine Karten, keine Prüffälle');
 });
 
 test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weiter; viele Etappen mit Fortschritt laufen durch', () => {
