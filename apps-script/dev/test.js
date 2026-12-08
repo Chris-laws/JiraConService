@@ -2543,6 +2543,51 @@ test('Qualitätsprüfung: Karten, Index, Prüffälle und Messung laufen in Etapp
   assert.strictEqual(weiter().length, 0);
 });
 
+test('Qualitätsprüfung: Stillstand hält an, qualitaetPruefen macht dort weiter; viele Etappen mit Fortschritt laufen durch', () => {
+  const w = cardsWorld();
+  let n = 0;
+  w.llm = (prompt) => {
+    if (/### ADF-\d+/.test(prompt)) return w.writer(prompt);
+    n += 1;
+    return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+  };
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
+  // Messung schafft je Etappe nur einen Fall: weit mehr als 40 Etappen, solange es vorangeht, läuft es weiter.
+  const inner = w.rt.evalRun_;
+  let frozen = false;
+  w.rt.evalRun_ = (c, opts) => { if (frozen) throw new Error('Drive hakt'); let k = 0; return inner(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 1 ? Infinity : 0) } })); };
+  let st = w.rt.qualitaetPruefen(), runs = 1;
+  while (weiter().length && st.step !== 'messen' && runs < 20) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'messen');
+  for (let i = 0; i < 5; i++) st = w.rt.qualitaetWeiter();
+  const from = st.from;
+  assert.ok(from >= 5, 'Messung kommt voran: ' + from);
+  // Jetzt scheitert jede Etappe gleich: nach QUAL_STALL_MAX_ Etappen ohne Fortschritt hält die Kette an.
+  frozen = true;
+  for (let i = 0; i < 12 && weiter().length; i++) st = w.rt.qualitaetWeiter();
+  assert.strictEqual(weiter().length, 0, 'angehalten, kein Auslöser mehr');
+  assert.ok(st.step === 'fertig' && /ohne Fortschritt bei „messen“/.test(st.error) && st.stoppedAt === 'messen', JSON.stringify([st.step, st.error]));
+  w.rt.__logs.length = 0;
+  w.rt.qualitaetZeigen();
+  assert.ok(/es geht bei „messen“ weiter/.test(w.rt.__logs.join('\n')), w.rt.__logs.join('\n'));
+  // Von Hand fortsetzen: gleicher Messstand, nichts wird neu gemacht.
+  frozen = false;
+  const prompts = w.prompts.length;
+  st = w.rt.qualitaetPruefen();
+  assert.ok(st.step === 'messen' && !st.error && st.from > from, JSON.stringify([st.step, st.error, st.from, from]));
+  assert.strictEqual(w.prompts.length, prompts, 'Karten und Prüffälle nicht noch einmal');
+  for (let i = 0; i < 300 && weiter().length; i++) st = w.rt.qualitaetWeiter();
+  assert.ok(st.step === 'fertig' && !st.error && st.result && st.result.cases === st.result.planned, JSON.stringify([st.step, st.error]));
+  assert.ok(st.result.planned > 40, 'mehr als 40 Etappen: ' + st.result.planned);
+  // Älterer Stand (vor dieser Fassung) ohne stoppedAt, mitten in der Messung angehalten: geht bei der Messung weiter.
+  const c = w.rt.buildContainer(), h = c.store.read_('reqalign-eval.json');
+  h.qual = { started: 'x', step: 'fertig', error: 'nach 40 Etappen angehalten', runs: 41, log: [], from: 3, carry: st.result && null };
+  c.store.write_('reqalign-eval.json', h); c.store.save();
+  st = w.rt.qualitaetPruefen();
+  assert.strictEqual(st.step, 'index', 'ohne Zwischenstand: Karten sind fertig und in einer Etappe übersprungen');
+  assert.strictEqual(w.prompts.length, prompts, 'keine Karte neu geschrieben');
+});
+
 test('Qualitätsprüfung: läuft der Abgleich, wartet die Etappe; Wilson-Bereich stimmt', () => {
   const w = cardsWorld();
   w.llm = w.writer;

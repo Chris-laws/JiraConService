@@ -249,10 +249,14 @@ function lasttestSame_(a, b) {
 var QUAL_WISHES_ = 100;          // so viele Wunsch-Prüffälle
 var QUAL_CASES_ = 200;           // Fälle insgesamt (Wünsche plus Duplikat- und Stream-Fälle)
 var QUAL_RUN_SECONDS_ = 270;     // Arbeitszeit je Etappe
-var QUAL_RUNS_MAX_ = 40;         // Sicherheitsgrenze für die Kette
+var QUAL_STALL_MAX_ = 6;         // so viele Etappen in Folge ohne Fortschritt, dann hält die Kette an
+var QUAL_RUNS_MAX_ = 300;        // äußerste Sicherheitsgrenze für die Kette
 var QUAL_STEPS_ = ['karten', 'index', 'faelle', 'messen'];
 
-function qualitaetPruefen() { return qualRun_(true); }
+/** Startet die Prüfung; ist eine angehalten oder unfertig, macht sie dort weiter (Karten, Prüffälle und Messstand bleiben). */
+function qualitaetPruefen() { return qualRun_('weiter'); }
+/** Verwirft den Stand und beginnt ganz von vorn (Karten und Prüffälle bleiben trotzdem erhalten, nur die Messung startet neu). */
+function qualitaetNeuStarten() { return qualRun_(true); }
 function qualitaetWeiter() { return qualRun_(false); }
 
 function qualState_(store) { var h = evalHistory_(store); return h.qual || null; }
@@ -271,19 +275,29 @@ function qualRun_(fresh) {
   var c = buildContainer();
   if (!c.store) throw new ConfigError('Die Qualitätsprüfung braucht den Drive-Speicher (STORE_FOLDER_ID).');
   measureNoLimit_(c);
-  var t0 = Date.now(), state = fresh ? null : qualState_(c.store);
-  if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
+  var t0 = Date.now(), state = fresh === true ? null : qualState_(c.store);
+  if (fresh === 'weiter') {
+    // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
+    if (state && state.step === 'fertig' && state.result && !state.error) state = null;
+    if (state) {
+      if (state.step === 'fertig') state.step = state.stoppedAt || (state.carry ? 'messen' : 'karten'); // ältere Stände ohne stoppedAt: fertige Karten werden übersprungen
+      state.error = ''; state.stall = 0; state.runs = 0; delete state.stoppedAt;
+      state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' fortgesetzt bei „' + state.step + '“']).slice(-30);
+    }
+  } else if (!fresh && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
   state = state || { started: new Date().toISOString(), step: 'karten', runs: 0, log: [] };
   state.runs += 1;
-  if (state.runs > QUAL_RUNS_MAX_) {
-    state.step = 'fertig'; state.error = 'nach ' + QUAL_RUNS_MAX_ + ' Etappen angehalten';
+  if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
+    state.stoppedAt = state.step;
+    state.error = (state.stall || 0) >= QUAL_STALL_MAX_ ? QUAL_STALL_MAX_ + ' Etappen ohne Fortschritt bei „' + state.step + '“' : 'nach ' + QUAL_RUNS_MAX_ + ' Etappen angehalten';
+    state.step = 'fertig';
     qualSave_(c.store, state); qualNext_(false); Logger.log('Qualitätsprüfung angehalten: ' + state.error); return state;
   }
   qualNext_(true); // Ersatz, falls diese Etappe abbricht; wird am Ende ersetzt
-  var note = '', moveOn = false, lock = LockService.getScriptLock();
+  var note = '', moveOn = false, busy = false, lock = LockService.getScriptLock();
   // Nicht gleichzeitig mit dem Abgleich: beide schreiben in den Speicher. Der Abgleich entfällt solange und holt es danach nach.
   if (!lock.tryLock(30000)) {
-    note = 'Abgleich läuft gerade, nächste Etappe';
+    note = 'Abgleich läuft gerade, nächste Etappe'; busy = true;
   } else try {
     if (state.step === 'karten') {
       var k = kartenErzeugen();
@@ -321,11 +335,14 @@ function qualRun_(fresh) {
     if (exc instanceof ConfigError || exc instanceof WriteDisabled) { qualNext_(false); throw exc; }
     note = state.step + ': ' + safeFetchMessage_(exc) + ' (nächste Etappe versucht es wieder)';
   } finally { lock.releaseLock(); }
+  // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
+  if (!busy) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1; // Warten auf den Abgleich ist kein Stillstand
+  state.lastNote = note;
   if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
   state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
   qualSave_(c.store, state);
   qualNext_(state.step !== 'fertig');
-  var text = 'Qualitätsprüfung, Etappe ' + state.runs + ': ' + note + '. ' + (state.step === 'fertig' ? 'Fertig, Ergebnis mit qualitaetZeigen (Measure.gs).' : 'Weiter mit „' + state.step + '“ in einer Minute, von selbst.');
+  var text = 'Qualitätsprüfung, Etappe ' + state.runs + ': ' + note + '. ' + (state.step === 'fertig' ? (state.error ? 'Angehalten (' + state.error + '). Weiter mit qualitaetPruefen (Measure.gs).' : 'Fertig, Ergebnis mit qualitaetZeigen (Measure.gs).') : 'Weiter mit „' + state.step + '“ in einer Minute, von selbst.');
   Logger.log(text);
   if (state.step === 'fertig' && state.result) Logger.log(qualText_(state.result));
   return state;
@@ -353,6 +370,7 @@ function qualitaetZeigen() {
   var c = buildContainer(), state = c.store ? qualState_(c.store) : null;
   if (!state) { Logger.log('Noch keine Qualitätsprüfung. Starten mit qualitaetPruefen (Measure.gs).'); return null; }
   var lines = ['Qualitätsprüfung gestartet ' + state.started + ', ' + state.runs + ' Etappen, Schritt: ' + state.step + (state.error ? ' (' + state.error + ')' : '')].concat(state.log || []);
+  if (state.error && state.stoppedAt) lines.push('', 'Weitermachen: qualitaetPruefen (Measure.gs) ausführen, es geht bei „' + state.stoppedAt + '“ weiter.');
   if (state.result) lines.push('', qualText_(state.result));
   Logger.log(lines.join('\n'));
   return state;
