@@ -37,7 +37,9 @@ var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
 var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_false_dup_app', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream3', 'wish_stream_major', 'dup_cand', 'dup_found10', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new',
   // seit 08.12. (Ursachenanalyse und Rat): Gegenprobe des Urteils, Verteilung des Urteils, Stream-Fehlzuordnungen
   'wish_stream_wrong', 'stream_top', 'stream_wrong', 'stream_major_t', 'wish_own_cited', 'wish_own_all', 'wish_mut_all', 'dup_app_link', 'dup_app_all',
-  'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped'];
+  'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped',
+  // seit Paket 4 (Fallmenge 3): Neu-Fälle mit echten Tickets
+  'new_false_all', 'new_vec_dup', 'new_app_neu'];
 var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
   wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
@@ -49,7 +51,9 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   dup_app_all: 'Duplikat-Paar: Urteil „Alle Teilanforderungen gibt es schon“ (Angabe)',
   wish_app_teilweise: 'Urteil ohne eigenes Ticket: teilweise', wish_app_neu: 'Urteil ohne eigenes Ticket: neu', wish_app_unklar: 'Urteil ohne eigenes Ticket: unklar',
   wish_app_widerspruch: 'Urteil ohne eigenes Ticket: Widerspruch', wish_app_ki: 'Urteil ohne eigenes Ticket ganz mit KI (Zerlegen und Abgleich)',
-  wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt' };
+  wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt',
+  new_false_all: 'Neu-Fall (echtes Ticket, Verlinkte ausgeblendet): fälschlich „Alle Teilanforderungen gibt es schon“',
+  new_vec_dup: 'Neu-Fall: erster Treffer in der Vektor-Stufe „Duplikat“ (Angabe)', new_app_neu: 'Neu-Fall: Urteil „neu“ (Angabe)' };
 
 // Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 2, beide Arme dieselben Fälle.
 var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
@@ -425,7 +429,14 @@ function goldErzeugen() {
 function evalConfig_(c, found, rerankUsed) {
   var cfg = chunkConfig_(c.settings);
   return { chunk_chars: cfg.chars, chunk_overlap: cfg.overlap, chunk_version: CHUNK_VERSION_, embedder: found ? found.embedder : c.embedder.name,
-    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
+    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_,
+    ranking_model: c.settings.rankingModel, gemini_model: c.settings.geminiModel, prompts: evalPromptHash_() };
+}
+
+/** Fingerabdruck der Prompts, die Prüffälle, Karten und Urteil schreiben: Läufe mit anderem Fingerabdruck nicht gepaart vergleichen. */
+function evalPromptHash_() {
+  var parts = [GOLD_PROMPT_, GOLD3_PROMPT_, CARDS_PROMPT_, RQ_SPLIT_PROMPT_, RQ_MATCH_PROMPT_, RERANK_PROMPT_];
+  return storeHash_(parts.join('\n§\n')).toString(36);
 }
 
 /**
@@ -506,8 +517,11 @@ function evalCaseSetV2_(c, built, split) {
  */
 function evalRun_(c, opts) {
   var before = RAG_FLAGS_OVERRIDE_;
+  var pool = RAG_POOL_, rk = RAG_RERANK_;
   if (opts && opts.flags) RAG_FLAGS_OVERRIDE_ = opts.flags;
-  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; }
+  // Vergleichsarm „Stand 11:07“ (nur die Messung): Pool und Reranker wie vor dem 08.12. mittags
+  if (opts && opts.flags && opts.flags.stand_alt) { RAG_POOL_ = 60; RAG_RERANK_ = 60; }
+  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; RAG_POOL_ = pool; RAG_RERANK_ = rk; }
 }
 
 function evalRunInner_(c, opts) {
@@ -515,7 +529,7 @@ function evalRunInner_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split ? evalCaseSetV2_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split ? (opts.set === 3 ? evalCaseSetV3_(c, built, opts.split) : evalCaseSetV2_(c, built, opts.split)) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   var streamsWish = {}, rerankKinds = {}, fullTimes = [], streamsTicket = {}, stageTimes = {}, verdictMethods = {}, partialCases = [], stamps = [];
@@ -557,7 +571,7 @@ function evalRunInner_(c, opts) {
     curRow = {};
     var found, rr;
     try {
-      var so = { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' };
+      var so = { sources: RAG_SOURCES_, exclude: cs.hide || (cs.wish ? [] : ['jira:' + cs.id]), exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' || !!opts.funnel };
       found = c.retriever.search(cs.text, so);
       if (loadMs === null) loadMs = (found.timing || {}).build || 0;
       if (mode === 'exakt') {
@@ -590,7 +604,17 @@ function evalRunInner_(c, opts) {
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; }), cand = found.candidates || [];
     if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
-    if (cs.wish && !cs.from) {
+    if (cs.kind === 'n') {
+      // Neu-Fall (Fallmenge 3): echtes Ticket, es selbst und alle verlinkten Tickets ausgeblendet. Richtig ist nicht „gibt es schon“.
+      add({ new_vec_dup: hits.length && hits[0].level === 'duplicate' ? 1 : 0 });
+      if (withVerdict) {
+        try {
+          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide });
+          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0 });
+          stage('verdict', Date.now() - tn);
+        } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
+      }
+    } else if (cs.wish && !cs.from) {
       // Wunsch ohne passendes Ticket: richtig ist „neu“ (kein Duplikat, nichts Ähnliches)
       add({ none_new: hits.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
     } else if (cs.wish) {
@@ -608,7 +632,7 @@ function evalRunInner_(c, opts) {
         add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
           wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
         // Das Urteil, das die App zeigt: Teilanforderungen gegen die Treffer ohne das eigene Ticket (auch in den Suchen je Teil).
-        if (opts.verdict !== false && mode === 'neu') {
+        if (opts.verdict !== false && mode === 'neu' && opts.set !== 3) { // Fallmenge 3: Schutz über die Neu-Fälle und die Gegenprobe
           var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
           try {
             var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] }), st = pts.overall.state;
@@ -661,7 +685,7 @@ function evalRunInner_(c, opts) {
           // Nur auf Fallmenge 2 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
           if (probe[cs.id] === 'd') {
             try {
-              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: ['jira:' + cs.id] }), dSt = dp.overall.state;
+              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
               var linked = dp.overall.covering.some(function (x) { return x.source === 'jira' && cs.gold['jira:' + x.id] === 2; });
               add({ dup_app_link: (dSt === 'abgedeckt' || dSt === 'teilweise') && linked ? 1 : 0, dup_app_all: dSt === 'abgedeckt' ? 1 : 0 });
             } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }
@@ -670,7 +694,7 @@ function evalRunInner_(c, opts) {
         add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) {
-        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.id], own: ownOf(cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
         add(svT);
         add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
         streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;
@@ -679,7 +703,11 @@ function evalRunInner_(c, opts) {
     // Rang des erwarteten Tickets vor dem Reranker (Reihenfolge der Suche, RRF) und danach (0 = nicht dabei)
     var target = cs.wish ? (cs.from ? 'jira:' + cs.from : null) : (cs.gold ? Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; })[0] || null : null);
     if (target) curRow._r = [evalDocRank_(found.rows, target), evalDocRank_(rr.rows, target), (found.candidates || []).indexOf(target) >= 0 ? 1 : 0];
-    curRow._k = cs.wish ? 'w' : cs.gold ? 'd' : 's';
+    if (target && opts.funnel) curRow._f = evalFunnel_(found, rr.rows, hits, target, cs, built);
+    curRow._k = cs.kind || (cs.wish ? 'w' : cs.gold ? 'd' : 's');
+    if (cs.human) curRow._h = 1;
+    if (typeof cs.ov === 'number') curRow._o = cs.ov;
+    curRow._u = rr.used;
     curRow._n = String(cs.text).length;
     perCase[cs.id] = curRow;
     curRow = null;

@@ -77,11 +77,18 @@ var PROPERTY_DEFAULTS = {
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
-  RANKING_MODEL: 'semantic-ranker-default@latest'
+  RANKING_MODEL: 'semantic-ranker-default-005' // feste Version: @latest wechselt ohne Ankündigung (01.09.2026: 004 → 005), Messungen wären nicht vergleichbar
 };
 
 function ConfigError(message) { this.name = 'ConfigError'; this.message = message; }
 ConfigError.prototype = Object.create(Error.prototype);
+
+var RANKING_MODEL_FEST_ = 'semantic-ranker-default-005';
+/** Reranker-Modell: eine feste Version. Ein Alias wie „@latest“ (auch aus einer älteren Skripteigenschaft) wird auf die feste Version gesetzt. */
+function rankingModel_(raw) {
+  var v = String(raw || '').trim();
+  return /^[\w.-]{3,80}$/.test(v) ? v : RANKING_MODEL_FEST_;
+}
 
 /**
  * Grundadresse aus dem, was man im Browser kopiert: „https://jira.firma/secure/RapidBoard.jspa?rapidView=1“ wird
@@ -183,7 +190,7 @@ function loadSettings(props) {
     chunkOverlap: prop_(props, 'CHUNK_OVERLAP') || '150',
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0
       ? String(prop_(props, 'RERANKER') || 'auto').toLowerCase() : 'auto',
-    rankingModel: /^[\w@.-]{3,80}$/.test(prop_(props, 'RANKING_MODEL') || '') ? prop_(props, 'RANKING_MODEL') : 'semantic-ranker-default@latest',
+    rankingModel: rankingModel_(prop_(props, 'RANKING_MODEL')),
     streamDescriptions: prop_(props, 'STREAM_BESCHREIBUNG') || '',
     flags: ragFlagsParse_(prop_(props, 'RAG_SCHALTER')), // Versuchsschalter der Suche (Search.gs), Standard: alle aus
     userRoles: userRoles
@@ -231,13 +238,14 @@ function thresholdsFor(embedderName) {
 
 /**
  * Versuchsschalter der Suche (Skripteigenschaft RAG_SCHALTER, Namen durch Komma getrennt, z. B. „rerank_kurz,gnade“).
- * rerank_kurz: lange Anfragen verdichtet an den Reranker; gnade: RRF-Spitzen auf Platz 8 bis 10; leitplanken: „gibt es
- * schon“ nur nach vollständigem Urteil mit KI; schwaerzen: Personendaten auch vor dem Einbetten der Anfrage schwärzen.
+ * rerank_kurz: lange Anfragen verdichtet an den Reranker; gnade: RRF-Spitzen auf Platz 8 bis 10; schwaerzen: Personendaten auch vor dem Einbetten der Anfrage schwärzen.
  * Jeder Schalter ist eine einzelne, umkehrbare Änderung der Rangfolge; ohne Eigenschaft läuft alles wie bisher.
  * Eingeschaltet wird erst nach einer gepaarten Messung (qualitaetAB in Measure.gs). Unbekannte Namen zählen nicht.
  */
-var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'leitplanken', 'schwaerzen'];
-var RAG_EVAL_FLAGS_ = ['ohne_karten']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
+// leitplanken ist seit Paket 4 (Rat 08.12.) fest eingebaut: „gibt es schon“ nur nach vollständigem Urteil mit KI.
+var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'schwaerzen'];
+// stand_alt: Vergleichsarm der Paket-4-Messung (Stand 11:07: Pool und Reranker 60). Nur evalRun_ setzt ihn, nie RAG_SCHALTER.
+var RAG_EVAL_FLAGS_ = ['ohne_karten', 'stand_alt']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
 var RAG_FLAGS_OVERRIDE_ = null; // nur die Messung (Arm A/B) setzt das, nie die App
 function ragFlagsParse_(raw, names) {
   var out = {};

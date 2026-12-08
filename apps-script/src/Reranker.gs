@@ -193,7 +193,7 @@ function geminiRerank_(c, query, leads) {
 function vertexRankUrl(project) {
   return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
 }
-function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
+function VertexRanker(project, model) { this.project = project; this.model = model || RANKING_MODEL_FEST_; }
 /** records: [{id, title, content}] → {id: score}. */
 VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,

@@ -190,8 +190,8 @@ function rqMatchLlm_(c, parts, cands) {
       // Zitat muss wörtlich im Kandidaten stehen; sonst der passendste Satz, und ohne den bleibt das Urteil offen
       var verbatim = !!quote && body.indexOf(quote.replace(/…$/, '')) >= 0;
       if (!verbatim) quote = quoteFor_(parts[i].text, ref.row);
-      // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Schalter leitplanken)
-      if (!verbatim && v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise';
+      // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
+      if (!verbatim && v === 'identisch') v = 'teilweise';
       if (!quote) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' }; return; }
       out[i] = { verdict: v, row: ref.row, quote: quote, same: (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }) };
     } else {
@@ -224,7 +224,7 @@ function rqMatchOffline_(c, parts, cands) {
     if ((sim >= th.duplicate && cov >= 0.4) || (sim >= mid && cov >= 0.5) || (want.length >= 3 && cov >= 0.75)) v = 'identisch';
     else if ((sim >= mid && cov >= 0.3) || (sim >= th.similar && cov >= 0.5) || cov >= 0.5) v = 'teilweise';
     else if (sim >= th.similar * 0.9 || cov >= 0.3) v = 'verwandt';
-    if (v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise'; // ohne KI nie „gibt es schon“ (Schalter leitplanken)
+    if (v === 'identisch') v = 'teilweise'; // ohne KI nie „gibt es schon“ (Leitplanke, fest)
     if (v === 'kein_treffer') return { verdict: v, row: null, quote: '', same: [] };
     var quote = quoteFor_(p.text, best.row);
     return quote ? { verdict: v, row: best.row, quote: quote, same: [] } : { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' };
@@ -300,9 +300,9 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   var counts = { exists: 0, partial: 0, 'new': 0 };
   items.forEach(function (it) { counts[it.status] += 1; });
   var overall = rqOverall_(items);
-  // Leitplanke (Schalter leitplanken): „Alle Teilanforderungen gibt es schon“ nur nach vollständigem Urteil mit KI über den
+  // Leitplanke (Leitplanke, fest): „Alle Teilanforderungen gibt es schon“ nur nach vollständigem Urteil mit KI über den
   // ganzen Text. Ohne KI, mit gekürztem Text oder an der Grenze der Teile heißt es höchstens „teilweise“.
-  if (overall.state === 'abgedeckt' && ragFlag_(c, 'leitplanken') && (method !== 'gemini' || String(text).length > 3000 || parts.length >= POINTS_MAX_)) {
+  if (overall.state === 'abgedeckt' && (method !== 'gemini' || String(text).length > 3000 || parts.length >= POINTS_MAX_)) {
     overall.state = 'teilweise';
     overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (' + (method !== 'gemini' ? 'Urteil ohne KI' : 'langer Text, nur ein Teil geprüft') + ')';
     overall.capped = true;

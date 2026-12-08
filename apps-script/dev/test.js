@@ -593,7 +593,7 @@ test('Abgleich: Hybrid-Suche (Stichwörter + Vektor), Reranker ordnet, Treffer j
   assert.strictEqual(ranks[0].url, RANK_URL);
   assert.strictEqual(ranks[0].req.headers['x-goog-user-project'], 'mein-projekt-123');
   const sent = JSON.parse(ranks[0].req.payload);
-  assert.strictEqual(sent.model, 'semantic-ranker-default@latest');
+  assert.strictEqual(sent.model, 'semantic-ranker-default-005');
   assert.ok(sent.records.length >= 3 && sent.records.every((r) => r.id && r.title && r.content));
   // Jira und Confluence wurden für die Suche nicht angefasst
   assert.ok(!w.log.some((l) => /jira\.firma\.de|wiki\.firma\.de/.test(l.url)));
@@ -675,9 +675,10 @@ test('Anforderungen: Gemini zerlegt in Teilanforderungen mit Merkmalen und urtei
   assert.ok(/Teilanforderung 3: Push-Nachricht an die Filiale/.test(match[0]), 'leere Teile fallen weg, Aufzählungszeichen auch');
   const p = res.points;
   assert.strictEqual(p.method, 'gemini');
-  assert.deepStrictEqual(p.items.map((it) => it.verdict), ['identisch', 'unklar', 'kein_treffer'], JSON.stringify(p.items));
-  assert.deepStrictEqual(p.items.map((it) => it.status), ['exists', 'new', 'new']);
-  assert.deepStrictEqual(p.counts, { exists: 1, partial: 0, new: 2 });
+  // Erfundenes Zitat ersetzt durch den Beleg aus dem Ticket: höchstens „teilweise“ (Leitplanke, fest seit Paket 4)
+  assert.deepStrictEqual(p.items.map((it) => it.verdict), ['teilweise', 'unklar', 'kein_treffer'], JSON.stringify(p.items));
+  assert.deepStrictEqual(p.items.map((it) => it.status), ['partial', 'new', 'new']);
+  assert.deepStrictEqual(p.counts, { exists: 0, partial: 1, new: 2 });
   assert.deepStrictEqual(p.items[0].same, ['object', 'process'], 'nur bekannte Merkmale');
   assert.strictEqual(p.items[0].fields.scope, 'alle Länder');
   const ref = p.items[0].ref;
@@ -705,18 +706,18 @@ test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf
   const p = res.points;
   assert.strictEqual(p.method, 'offline');
   assert.deepStrictEqual(p.items.map((it) => [it.verdict, it.status, it.ref && it.ref.id]),
-    [['identisch', 'exists', 'ADF-1021'], ['identisch', 'exists', 'ADF-1059'], ['verwandt', 'new', 'ADF-1021']], JSON.stringify(p.items));
+    [['teilweise', 'partial', 'ADF-1021'], ['teilweise', 'partial', 'ADF-1059'], ['verwandt', 'new', 'ADF-1021']], JSON.stringify(p.items)); // ohne KI nie „identisch“ (Leitplanke)
   assert.strictEqual(p.overall.state, 'teilweise', 'zwei von drei Teilen abgedeckt: kein pauschales Duplikat');
   assert.deepStrictEqual(p.items.map((it) => it.impl && it.impl.state), ['in_umsetzung', 'geplant', 'in_umsetzung'], 'Umsetzungsstatus getrennt vom Urteil');
   p.items.filter((it) => it.ref).forEach((it) => {
     assert.ok(it.ref.quote.length > 20 && it.ref.hit >= 0 && res.hits[it.ref.hit].id === it.ref.id, JSON.stringify(it.ref));
   });
-  assert.deepStrictEqual(res.draft.scope, { only_new: true, fresh: 1, known: 2 });
-  assert.ok(/Restmenge/.test(res.draft.title) && !/Palettenetikett/.test(res.draft.title), res.draft.title);
-  assert.ok(/h3\. Abgrenzung \(gibt es schon\)/.test(res.draft.markup) && /vorhanden in \[ADF-1021\|https:/.test(res.draft.markup), res.draft.markup);
-  // Gibt es alles schon: Grundlage bleibt der ganze Wunsch
-  const all = call(rt, 'POST', '/abgleich', { text: ['Bestellvorschlag an Feiertagen: im Wareneingang sollen Teillieferungen berücksichtigt werden'], modus: ['wunsch'] }).ctx.result;
-  assert.deepStrictEqual(all.draft.scope, { only_new: false, fresh: 0, known: 2 });
+  // Ohne KI gibt es kein „gibt es schon“ (Leitplanke): der Entwurf beschreibt den ganzen Wunsch
+  assert.deepStrictEqual(res.draft.scope, { only_new: false, fresh: 3, known: 0 });
+  // Mit vorhandenen Teilen (Urteil der KI) nennt der Entwurf sie als Abgrenzung
+  const known = { items: p.items.map((it, i) => Object.assign({}, it, i < 2 ? { status: 'exists', verdict: 'identisch' } : {})) };
+  const mk = rt.scopeMarkup_(known);
+  assert.ok(/h3\. Abgrenzung \(gibt es schon\)/.test(mk) && /vorhanden in \[ADF-1021\|https:/.test(mk), mk);
   // Nichts gefunden: alles neu, kein Entwurf mit Abgrenzung
   const none = call(rt, 'POST', '/abgleich', { text: ['Xylophon Quastenflosser Zeppelin Orgelpfeife'], modus: ['wunsch'] }).ctx.result;
   assert.ok(none.points.items.every((it) => it.status === 'new' && it.ref === null) && !/Abgrenzung/.test(none.draft.markup));
@@ -758,8 +759,9 @@ test('Reranker fällt aus: Gemini springt ein, sonst bleibt die Reihenfolge der 
   let gemini = 0;
   w.rt.UrlFetchApp.fetch = (url, req) => {
     if (/:generateContent$/.test(url) && !RQ_PROMPT.test(req.payload)) {
-      gemini += 1;
       const list = JSON.parse(req.payload).contents[0].parts[0].text;
+      if (!/^\[\d+\] /m.test(list)) { (w.otherPrompts = w.otherPrompts || []).push(list.slice(0, 80)); return inner(url, req); }
+      gemini += 1;
       const scores = {};
       list.split('\n').forEach((l) => { const m = /^\[(\d+)\] /.exec(l); if (m) scores[m[1]] = /Leergut/.test(l) ? 99 : 5; });
       return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scores }) }] } }] }), getHeaders: () => ({}) };
@@ -898,10 +900,11 @@ test('Abgleich im Speicher (Testdaten): Duplikat nur bei voller Abdeckung, Strea
   assert.strictEqual(ctx.result.verdict.state, 'teilweise');
   assert.strictEqual(ctx.result.verdict.top.id, 'ADF-1021');
   assert.strictEqual(ctx.result.hits[0].id, 'ADF-1021');
-  assert.strictEqual(ctx.result.hits[0].level, 'duplicate', 'als identische Teilanforderung belegt');
+  assert.notStrictEqual(ctx.result.hits[0].level, 'duplicate', 'ohne KI nie als Duplikat belegt (Leitplanke)');
   // Der ganze Wunsch besteht nur aus Vorhandenem: dann Duplikat
   const dup = call(rt, 'POST', '/abgleich', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.'], quelle: ['jira'] }).ctx.result;
-  assert.strictEqual(dup.verdict.level, 'duplicate', JSON.stringify(dup.points.items));
+  // Ohne KI (Testdaten) heißt auch ein ganz vorhandener Wunsch höchstens „teilweise“: „gibt es schon“ nur mit Urteil der KI
+  assert.strictEqual(dup.verdict.state, 'teilweise', JSON.stringify(dup.points.items));
   assert.ok(ctx.result.hits.every((h) => h.source === 'jira'), 'Quellenfilter');
   assert.strictEqual(ctx.result.streams[0].id, 'logistik');
   assert.ok(/h2\. /.test(ctx.result.draft.markup));
@@ -1236,16 +1239,16 @@ test('Versuchsschalter: ohne RAG_SCHALTER alles wie bisher; rerank_kurz kürzt n
   assert.deepStrictEqual(rt.rerankGrace_(same, same).map((r) => r.doc_id), ['D0', 'D1', 'D2'], 'nichts verdrängt: Reihenfolge unverändert');
 });
 
-test('Leitplanken „gibt es schon“ (Schalter leitplanken): Urteil ohne KI sagt nie „identisch“; ohne Schalter wie bisher', () => {
+test('Leitplanke „gibt es schon“ (fest seit Paket 4): Urteil ohne KI sagt nie „identisch“, auch ohne Schalter; RAG_SCHALTER kennt sie nicht mehr', () => {
   const rt = createRuntime({});
   const parts = [{ text: 'Feiertage je Land im Bestellvorschlag berücksichtigen' }];
   const cands = [[{ source: 'jira', doc_id: 'ADFCR-8', title: 'Bestellvorschlag an Feiertagen anpassen', text: 'Feiertage je Land im Bestellvorschlag berücksichtigen.' }]];
   const emb = { embed: () => { throw new rt.LlmUnavailable('aus'); }, name: 'hash' };
   const plain = rt.rqMatchOffline_({ embedder: emb, settings: { flags: {} } }, parts, cands);
-  const guarded = rt.rqMatchOffline_({ embedder: emb, settings: { flags: { leitplanken: true } } }, parts, cands);
-  assert.strictEqual(plain[0].verdict, 'identisch', 'Vorbedingung: ohne Schalter wie bisher');
-  assert.strictEqual(guarded[0].verdict, 'teilweise', 'mit Schalter höchstens teilweise');
-  assert.ok(guarded[0].quote.length > 0);
+  assert.strictEqual(plain[0].verdict, 'teilweise', 'ohne KI höchstens teilweise, ohne jeden Schalter');
+  assert.ok(plain[0].quote.length > 0);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('leitplanken,gnade', rt.RAG_FLAG_NAMES_))), { gnade: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rt.ragFlagsParse_('stand_alt'))), {}, 'Vergleichsarm nie über RAG_SCHALTER');
 });
 
 test('Messung mit Schaltern: Vorzeichentest, Annahmeregel mit Schutzkennzahlen, Fehlfall-Diagnose', () => {
@@ -3338,4 +3341,120 @@ test('Annahmeregel: „offen“ zählt nicht als besser; falsch zugeordnete Stre
   assert.ok(!r2.accept && r2.rows.find((x) => x.key === 'wish1').p < 0.05, JSON.stringify(r2.rows));
   const b3 = mk(40, () => ({ wish1: 1, wish_mut_all: 0 }));
   assert.ok(rt.qualPaired_(a2, b3).accept, 'ohne die Verschlechterung angenommen');
+});
+
+test('Paket 4: Fallmenge 3 ungesehen und gruppenrein, Neu-Fälle verdecken Verlinkte, Paare zeitrichtig ohne Partnertitel; Lauf A Stand 11:07 gegen B heute mit Trichter', () => {
+  const w = cardsWorld();
+  let n = 0;
+  const generic = ['Wir brauchen im Alltag eine einfachere Lösung dafür, das kostet uns sonst viel Zeit im Markt.',
+    'Gibt es schon etwas, damit wir das nicht mehr von Hand machen müssen? Das wäre für uns sehr hilfreich.'];
+  w.llm = (prompt) => {
+    if (/### ADF-\d+/.test(prompt)) return w.writer(prompt);
+    n += 1;
+    if (/^Du bist /.test(prompt)) {
+      if (n === 3) return JSON.stringify({ wunsch: 'Bitte wie in ADF-1 umsetzen, das brauchen wir dringend im Land.' });
+      return JSON.stringify({ wunsch: generic[n % 2] + ' Fall ' + n });
+    }
+    return JSON.stringify({ wunsch: 'Wir im Land wünschen uns dazu eine Lösung, die den Alltag im Markt spürbar leichter macht. Fall ' + n });
+  };
+  const inner = w.rt.buildContainer;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    if (c.llm && c.llm.available && !c.llm.generateAll) c.llm.generateAll = (ps, json, opts) => ps.map((p) => { try { return c.llm.generate(p, json, opts); } catch (e) { return e; } });
+    return c;
+  };
+  w.rt.QUAL_WISHES_ = 25;
+  const weiter = () => w.rt.__triggers.filter((t) => t.fn === 'qualitaetWeiter');
+  let st = w.rt.qualitaetPruefen(), runs = 1;
+  while (weiter().length && runs < 60) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  // Gemini sieht für die neuen Wünsche nur Titel und Anfang, nie die Karte; die alten Vorlagen kommen nie wieder
+  const old = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold.json').text).cases.map((g) => g.from);
+  w.rt.GOLD_MIN_CHARS_ = 40; // die Testtickets sind kurz
+  const evalRun = w.rt.evalRun_;
+  w.rt.evalRun_ = (c, opts) => { let k = 0; return evalRun(c, Object.assign({}, opts, { deadline: { valueOf: () => (k++ < 6 ? Infinity : 0) } })); };
+  st = w.rt.qualitaetPaket4(); runs = 1;
+  while (weiter().length && runs < 120) { st = w.rt.qualitaetWeiter(); runs += 1; }
+  assert.strictEqual(st.step, 'fertig', JSON.stringify(st.log));
+  assert.ok(!st.error, st.error);
+  const g3 = JSON.parse(w.drive['eval-ordner-0001'].find((f) => f.name === 'reqalign-gold3.json').text);
+  assert.ok(g3.cases.length > 5, 'neue Wünsche: ' + g3.cases.length);
+  assert.ok(g3.cases.every((g) => old.indexOf(g.from) < 0), 'nie aus schon gesehenen Vorlagen');
+  assert.ok(g3.cases.every((g) => !/\bADF-\d+\b/.test(g.query) && typeof g.ov === 'number'), 'keine Nummer, Überlappung je Fall');
+  const p3 = w.prompts.filter((p) => /^Du bist /.test(p.prompt));
+  assert.ok(p3.length && p3.every((p) => p.prompt.length < 1600 && !/Need:/.test(p.prompt)), 'nur Titel und Anfang, nie die Karte');
+  const r = st.result;
+  assert.ok(r.paket4 && r.ab && r.split === 'dev' && r.cmp && typeof r.cmp.verdict === 'string', JSON.stringify(r && r.cmp && r.cmp.verdict));
+  assert.ok(/^v3d/.test(r.a.case_fp) && r.a.case_fp === r.b.case_fp);
+  assert.strictEqual(r.a.config.pool, 60, 'Arm A: Stand 11:07');
+  assert.strictEqual(r.b.config.pool, 100, 'Arm B: heute');
+  assert.strictEqual(w.rt.RAG_POOL_, 100, 'nach der Messung wieder der Betriebswert');
+  assert.strictEqual(w.rt.RAG_FLAGS_OVERRIDE_, null);
+  const withFunnel = Object.keys(r.b.per_case).filter((id) => r.b.per_case[id]._f);
+  assert.ok(withFunnel.length > 0 && withFunnel.every((id) => ['W', 'K', 'R', 'S', 'ok'].indexOf(r.b.per_case[id]._f.st) >= 0));
+  // Fallmenge 3 direkt: Hälften getrennt, Neu-Fälle verdecken sich und alle Verlinkten, Paare fragen mit dem neueren Ticket
+  const c = w.rt.buildContainer(), built = c.corpus.build_(), meta = c.store.meta().docs.jira;
+  const dev = w.rt.evalCaseSetV3_(c, built, 'dev'), lock = w.rt.evalCaseSetV3_(c, built, 'lockbox');
+  const tick = (s) => s.cases.filter((x) => !x.wish).map((x) => x.query);
+  assert.ok(tick(dev).every((k) => tick(lock).indexOf(k) < 0), 'keine Überschneidung der Hälften');
+  assert.ok(dev.cases.concat(lock.cases).every((x) => !/\bADF-\d+\b/.test(x.text)), 'keine Ticketnummer in der Anfrage');
+  dev.cases.concat(lock.cases).filter((x) => x.kind === 'n').forEach((x) => {
+    const m = meta[x.query] || {};
+    (m.rl || []).forEach((k) => assert.ok(x.hide.indexOf('jira:' + k) >= 0, 'verlinktes Ticket verdeckt'));
+    assert.ok(x.hide.indexOf('jira:' + x.query) >= 0 && !(m.dl || []).length);
+  });
+  dev.cases.concat(lock.cases).filter((x) => x.kind === 'd').forEach((x) => {
+    const older = Object.keys(x.gold)[0].slice(5);
+    assert.ok(w.rt.evalKeyNo_(x.query) >= w.rt.evalKeyNo_(older), 'zeitrichtig: ' + x.id);
+    const pt = built.docs.find((d) => d.id === older).title;
+    if (pt.length >= 12) assert.ok(x.text.indexOf(pt) < 0, 'Partnertitel geschwärzt');
+  });
+  // Teilbarer Bericht: keine Titel, Nummern, Stream-Namen; Pseudonyme nur mit dem Salz auflösbar
+  w.rt.__logs.length = 0;
+  const rep = w.rt.diagnoseBericht();
+  assert.ok(/Trichter/.test(rep) && /Selbstprüfung/.test(rep), rep);
+  assert.ok(!/\bADF-\d+\b/.test(rep), 'keine Ticketnummer');
+  built.docs.forEach((d) => { if (d.title.length > 15) assert.ok(rep.indexOf(d.title) < 0, 'kein Titel'); });
+  Object.keys(meta).forEach((k) => { const sr = meta[k].sr; if (sr && sr.length > 3) assert.ok(rep.indexOf(sr) < 0, 'kein Stream-Name: ' + sr); });
+  const ps = rep.match(/P-[a-z0-9]{6}/g) || [];
+  if (ps.length) {
+    w.rt.PropertiesService.getScriptProperties().setProperty('PSEUDONYM', ps[0]);
+    assert.strictEqual(w.rt.pseudonymAufloesen().length, 1);
+  }
+  w.rt.__logs.length = 0;
+  w.rt.qualitaetZeigen();
+  assert.ok(/Paket-4-Messung/.test(w.rt.__logs.join('\n')) && /Hauptkennzahl/.test(w.rt.__logs.join('\n')));
+});
+
+test('Diagnose: Selbstprüfung ersetzt jedes fremde Wort und jede Ticketnummer, Pseudonyme bleiben', () => {
+  const rt = createRuntime({});
+  const r = rt.diagSelfCheck_('Trichter W 3, Geheimprojekt ABC-12 bei P-ab12cd ok');
+  assert.ok(r.replaced === 2 && r.text.indexOf('Geheimprojekt') < 0 && r.text.indexOf('ABC-12') < 0 && r.text.indexOf('P-ab12cd') >= 0, JSON.stringify(r));
+  assert.strictEqual(rt.diagSelfCheck_(rt.DIAG_T_.stages).replaced, 0, 'die Bausteine selbst bestehen');
+});
+
+test('Annahmeregel Paket 4: nur Wunsch@10 zählt als Gewinn, Kandidaten nie; Schutz als Rate statt „nie ein Fall“; Echo-Gegenprobe; verschiedene Reranker zählen nicht', () => {
+  const rt = createRuntime({});
+  const mk = (n, f) => { const o = {}; for (let i = 0; i < n; i++) o['c' + i] = f(i); return o; };
+  const run = (pc) => ({ per_case: pc, metrics: { ms_p95: 4000 } });
+  // nur Kandidaten besser: kein Gewinn
+  const a0 = mk(60, () => ({ _k: 'w', _u: 'ranking', wish10: 0, wish_cand: 0 })), b0 = mk(60, () => ({ _k: 'w', _u: 'ranking', wish10: 0, wish_cand: 1 }));
+  assert.ok(!rt.qualPaired3_(run(a0), run(b0)).accept);
+  // klarer Gewinn, ein einzelner rauschender Fall falsches „gibt es schon“ unter 5 %: angenommen
+  const a = mk(60, (i) => ({ _k: 'w', _u: 'ranking', _o: i / 60, wish10: 0, wish1: 0, wish_mut_all: 0 }));
+  const b = mk(60, (i) => ({ _k: 'w', _u: 'ranking', _o: i / 60, wish10: i % 3 ? 1 : 0, wish1: 0, wish_mut_all: i === 5 ? 1 : 0 }));
+  const ok = rt.qualPaired3_(run(a), run(b));
+  assert.ok(ok.accept, ok.verdict);
+  // derselbe Gewinn, aber nur bei hoher Überlappung: Echo, abgelehnt
+  const bEcho = mk(60, (i) => ({ _k: 'w', _u: 'ranking', _o: i / 60, wish10: i >= 30 ? 1 : (i < 10 ? 0 : 0), wish1: 0 }));
+  const aEcho = mk(60, (i) => ({ _k: 'w', _u: 'ranking', _o: i / 60, wish10: i < 10 ? 1 : 0, wish1: 0 }));
+  assert.ok(/Gegenprobe/.test(rt.qualPaired3_(run(aEcho), run(bEcho)).verdict));
+  // Gewinn mit 10 % falschem „gibt es schon“ auf Neu-Fällen: abgelehnt
+  const n2 = Object.assign({}, b, mk(20, (i) => ({ _k: 'n', _u: 'ranking', new_false_all: i < 2 ? 1 : 0 })));
+  const n1 = Object.assign({}, a, mk(20, () => ({ _k: 'n', _u: 'ranking', new_false_all: 0 })));
+  assert.ok(rt.qualPaired3_(run(n1), run(n2)).guardBad);
+  // Arme mit verschiedenem Reranker: Fall zählt nicht
+  const bU = mk(60, (i) => ({ _k: 'w', _u: 'gemini', _o: i / 60, wish10: 1 }));
+  const r = rt.qualPaired3_(run(a), run(bU));
+  assert.ok(r.skipped === 60 && r.main.n === 0 && !r.accept);
 });

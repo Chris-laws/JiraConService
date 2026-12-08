@@ -130,11 +130,18 @@ var PROPERTY_DEFAULTS = {
   CHUNK_CHARS: '1200',                 // Größe eines Abschnitts (Chunk) in Zeichen; Empfehlung liefert die Seite „Daten“
   CHUNK_OVERLAP: '150',                // Überlappung, wenn ein langer Abschnitt geteilt wird
   RERANKER: 'auto',                    // auto = Vertex Ranking API, sonst Gemini, sonst ohne; ranking | gemini | none
-  RANKING_MODEL: 'semantic-ranker-default@latest'
+  RANKING_MODEL: 'semantic-ranker-default-005' // feste Version: @latest wechselt ohne Ankündigung (01.09.2026: 004 → 005), Messungen wären nicht vergleichbar
 };
 
 function ConfigError(message) { this.name = 'ConfigError'; this.message = message; }
 ConfigError.prototype = Object.create(Error.prototype);
+
+var RANKING_MODEL_FEST_ = 'semantic-ranker-default-005';
+/** Reranker-Modell: eine feste Version. Ein Alias wie „@latest“ (auch aus einer älteren Skripteigenschaft) wird auf die feste Version gesetzt. */
+function rankingModel_(raw) {
+  var v = String(raw || '').trim();
+  return /^[\w.-]{3,80}$/.test(v) ? v : RANKING_MODEL_FEST_;
+}
 
 /**
  * Grundadresse aus dem, was man im Browser kopiert: „https://jira.firma/secure/RapidBoard.jspa?rapidView=1“ wird
@@ -236,7 +243,7 @@ function loadSettings(props) {
     chunkOverlap: prop_(props, 'CHUNK_OVERLAP') || '150',
     reranker: ['auto', 'ranking', 'gemini', 'none'].indexOf(String(prop_(props, 'RERANKER') || 'auto').toLowerCase()) >= 0
       ? String(prop_(props, 'RERANKER') || 'auto').toLowerCase() : 'auto',
-    rankingModel: /^[\w@.-]{3,80}$/.test(prop_(props, 'RANKING_MODEL') || '') ? prop_(props, 'RANKING_MODEL') : 'semantic-ranker-default@latest',
+    rankingModel: rankingModel_(prop_(props, 'RANKING_MODEL')),
     streamDescriptions: prop_(props, 'STREAM_BESCHREIBUNG') || '',
     flags: ragFlagsParse_(prop_(props, 'RAG_SCHALTER')), // Versuchsschalter der Suche (Search.gs), Standard: alle aus
     userRoles: userRoles
@@ -284,13 +291,14 @@ function thresholdsFor(embedderName) {
 
 /**
  * Versuchsschalter der Suche (Skripteigenschaft RAG_SCHALTER, Namen durch Komma getrennt, z. B. „rerank_kurz,gnade“).
- * rerank_kurz: lange Anfragen verdichtet an den Reranker; gnade: RRF-Spitzen auf Platz 8 bis 10; leitplanken: „gibt es
- * schon“ nur nach vollständigem Urteil mit KI; schwaerzen: Personendaten auch vor dem Einbetten der Anfrage schwärzen.
+ * rerank_kurz: lange Anfragen verdichtet an den Reranker; gnade: RRF-Spitzen auf Platz 8 bis 10; schwaerzen: Personendaten auch vor dem Einbetten der Anfrage schwärzen.
  * Jeder Schalter ist eine einzelne, umkehrbare Änderung der Rangfolge; ohne Eigenschaft läuft alles wie bisher.
  * Eingeschaltet wird erst nach einer gepaarten Messung (qualitaetAB in Measure.gs). Unbekannte Namen zählen nicht.
  */
-var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'leitplanken', 'schwaerzen'];
-var RAG_EVAL_FLAGS_ = ['ohne_karten']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
+// leitplanken ist seit Paket 4 (Rat 08.12.) fest eingebaut: „gibt es schon“ nur nach vollständigem Urteil mit KI.
+var RAG_FLAG_NAMES_ = ['rerank_kurz', 'gnade', 'schwaerzen'];
+// stand_alt: Vergleichsarm der Paket-4-Messung (Stand 11:07: Pool und Reranker 60). Nur evalRun_ setzt ihn, nie RAG_SCHALTER.
+var RAG_EVAL_FLAGS_ = ['ohne_karten', 'stand_alt']; // nur in der Messung (AB_SCHALTER), nie im Betrieb: Vergleichsarm ohne Kartenweg
 var RAG_FLAGS_OVERRIDE_ = null; // nur die Messung (Arm A/B) setzt das, nie die App
 function ragFlagsParse_(raw, names) {
   var out = {};
@@ -3579,7 +3587,7 @@ function geminiRerank_(c, query, leads) {
 function vertexRankUrl(project) {
   return 'https://discoveryengine.googleapis.com/v1/projects/' + project + '/locations/global/rankingConfigs/default_ranking_config:rank';
 }
-function VertexRanker(project, model) { this.project = project; this.model = model || 'semantic-ranker-default@latest'; }
+function VertexRanker(project, model) { this.project = project; this.model = model || RANKING_MODEL_FEST_; }
 /** records: [{id, title, content}] → {id: score}. */
 VertexRanker.prototype.rank = function (query, records) {
   var data = requestJson('POST', vertexRankUrl(this.project), { headers: vertexHeaders(this.project), error: LlmUnavailable, quickRetry: true,
@@ -4260,8 +4268,8 @@ function rqMatchLlm_(c, parts, cands) {
       // Zitat muss wörtlich im Kandidaten stehen; sonst der passendste Satz, und ohne den bleibt das Urteil offen
       var verbatim = !!quote && body.indexOf(quote.replace(/…$/, '')) >= 0;
       if (!verbatim) quote = quoteFor_(parts[i].text, ref.row);
-      // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Schalter leitplanken)
-      if (!verbatim && v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise';
+      // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
+      if (!verbatim && v === 'identisch') v = 'teilweise';
       if (!quote) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' }; return; }
       out[i] = { verdict: v, row: ref.row, quote: quote, same: (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }) };
     } else {
@@ -4294,7 +4302,7 @@ function rqMatchOffline_(c, parts, cands) {
     if ((sim >= th.duplicate && cov >= 0.4) || (sim >= mid && cov >= 0.5) || (want.length >= 3 && cov >= 0.75)) v = 'identisch';
     else if ((sim >= mid && cov >= 0.3) || (sim >= th.similar && cov >= 0.5) || cov >= 0.5) v = 'teilweise';
     else if (sim >= th.similar * 0.9 || cov >= 0.3) v = 'verwandt';
-    if (v === 'identisch' && ragFlag_(c, 'leitplanken')) v = 'teilweise'; // ohne KI nie „gibt es schon“ (Schalter leitplanken)
+    if (v === 'identisch') v = 'teilweise'; // ohne KI nie „gibt es schon“ (Leitplanke, fest)
     if (v === 'kein_treffer') return { verdict: v, row: null, quote: '', same: [] };
     var quote = quoteFor_(p.text, best.row);
     return quote ? { verdict: v, row: best.row, quote: quote, same: [] } : { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' };
@@ -4370,9 +4378,9 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   var counts = { exists: 0, partial: 0, 'new': 0 };
   items.forEach(function (it) { counts[it.status] += 1; });
   var overall = rqOverall_(items);
-  // Leitplanke (Schalter leitplanken): „Alle Teilanforderungen gibt es schon“ nur nach vollständigem Urteil mit KI über den
+  // Leitplanke (Leitplanke, fest): „Alle Teilanforderungen gibt es schon“ nur nach vollständigem Urteil mit KI über den
   // ganzen Text. Ohne KI, mit gekürztem Text oder an der Grenze der Teile heißt es höchstens „teilweise“.
-  if (overall.state === 'abgedeckt' && ragFlag_(c, 'leitplanken') && (method !== 'gemini' || String(text).length > 3000 || parts.length >= POINTS_MAX_)) {
+  if (overall.state === 'abgedeckt' && (method !== 'gemini' || String(text).length > 3000 || parts.length >= POINTS_MAX_)) {
     overall.state = 'teilweise';
     overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (' + (method !== 'gemini' ? 'Urteil ohne KI' : 'langer Text, nur ein Teil geprüft') + ')';
     overall.capped = true;
@@ -5526,7 +5534,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|gold3|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active))\.json$/;
 var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
@@ -6622,7 +6630,9 @@ var EVAL_QUERY_CHARS_ = 1500;  // so viel Text des Tickets geht in die Anfrage
 var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_mrr', 'wish_found10', 'wish_false_dup', 'wish_false_dup_app', 'wish_holdout_new', 'wish_stream1', 'wish_stream_top', 'wish_stream_open', 'wish_stream_prec', 'wish_stream3', 'wish_stream_major', 'dup_cand', 'dup_found10', 'dup_recall5', 'dup_recall10', 'dup_mrr10', 'recall5', 'recall10', 'mrr10', 'ndcg10', 'stream1', 'stream3', 'stream_major', 'none_new',
   // seit 08.12. (Ursachenanalyse und Rat): Gegenprobe des Urteils, Verteilung des Urteils, Stream-Fehlzuordnungen
   'wish_stream_wrong', 'stream_top', 'stream_wrong', 'stream_major_t', 'wish_own_cited', 'wish_own_all', 'wish_mut_all', 'dup_app_link', 'dup_app_all',
-  'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped'];
+  'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped',
+  // seit Paket 4 (Fallmenge 3): Neu-Fälle mit echten Tickets
+  'new_false_all', 'new_vec_dup', 'new_app_neu'];
 var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
   wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
@@ -6634,7 +6644,9 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   dup_app_all: 'Duplikat-Paar: Urteil „Alle Teilanforderungen gibt es schon“ (Angabe)',
   wish_app_teilweise: 'Urteil ohne eigenes Ticket: teilweise', wish_app_neu: 'Urteil ohne eigenes Ticket: neu', wish_app_unklar: 'Urteil ohne eigenes Ticket: unklar',
   wish_app_widerspruch: 'Urteil ohne eigenes Ticket: Widerspruch', wish_app_ki: 'Urteil ohne eigenes Ticket ganz mit KI (Zerlegen und Abgleich)',
-  wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt' };
+  wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt',
+  new_false_all: 'Neu-Fall (echtes Ticket, Verlinkte ausgeblendet): fälschlich „Alle Teilanforderungen gibt es schon“',
+  new_vec_dup: 'Neu-Fall: erster Treffer in der Vektor-Stufe „Duplikat“ (Angabe)', new_app_neu: 'Neu-Fall: Urteil „neu“ (Angabe)' };
 
 // Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 2, beide Arme dieselben Fälle.
 var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
@@ -7010,7 +7022,14 @@ function goldErzeugen() {
 function evalConfig_(c, found, rerankUsed) {
   var cfg = chunkConfig_(c.settings);
   return { chunk_chars: cfg.chars, chunk_overlap: cfg.overlap, chunk_version: CHUNK_VERSION_, embedder: found ? found.embedder : c.embedder.name,
-    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_ };
+    dims: c.settings.embeddingDims, index: found && found.timing ? found.timing.docs : null, reranker: rerankUsed || 'none', pool: RAG_POOL_, rerank_k: RAG_RERANK_, rrf_k: RAG_RRF_K_,
+    ranking_model: c.settings.rankingModel, gemini_model: c.settings.geminiModel, prompts: evalPromptHash_() };
+}
+
+/** Fingerabdruck der Prompts, die Prüffälle, Karten und Urteil schreiben: Läufe mit anderem Fingerabdruck nicht gepaart vergleichen. */
+function evalPromptHash_() {
+  var parts = [GOLD_PROMPT_, GOLD3_PROMPT_, CARDS_PROMPT_, RQ_SPLIT_PROMPT_, RQ_MATCH_PROMPT_, RERANK_PROMPT_];
+  return storeHash_(parts.join('\n§\n')).toString(36);
 }
 
 /**
@@ -7091,8 +7110,11 @@ function evalCaseSetV2_(c, built, split) {
  */
 function evalRun_(c, opts) {
   var before = RAG_FLAGS_OVERRIDE_;
+  var pool = RAG_POOL_, rk = RAG_RERANK_;
   if (opts && opts.flags) RAG_FLAGS_OVERRIDE_ = opts.flags;
-  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; }
+  // Vergleichsarm „Stand 11:07“ (nur die Messung): Pool und Reranker wie vor dem 08.12. mittags
+  if (opts && opts.flags && opts.flags.stand_alt) { RAG_POOL_ = 60; RAG_RERANK_ = 60; }
+  try { return evalRunInner_(c, opts); } finally { RAG_FLAGS_OVERRIDE_ = before; RAG_POOL_ = pool; RAG_RERANK_ = rk; }
 }
 
 function evalRunInner_(c, opts) {
@@ -7100,7 +7122,7 @@ function evalRunInner_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split ? evalCaseSetV2_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split ? (opts.set === 3 ? evalCaseSetV3_(c, built, opts.split) : evalCaseSetV2_(c, built, opts.split)) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (!cases.length) throw new ConfigError('Noch keine Tickets mit Stream oder Duplikat-Link im Speicher. Erst abgleichen.');
   var sums = {}, counts = {}, times = [], rerankUsed = null, lastFound = null, done = 0, misses = [], wishMisses = [], plain = 0, stopped = '';
   var streamsWish = {}, rerankKinds = {}, fullTimes = [], streamsTicket = {}, stageTimes = {}, verdictMethods = {}, partialCases = [], stamps = [];
@@ -7142,7 +7164,7 @@ function evalRunInner_(c, opts) {
     curRow = {};
     var found, rr;
     try {
-      var so = { sources: RAG_SOURCES_, exclude: cs.wish ? [] : ['jira:' + cs.id], exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' };
+      var so = { sources: RAG_SOURCES_, exclude: cs.hide || (cs.wish ? [] : ['jira:' + cs.id]), exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' || !!opts.funnel };
       found = c.retriever.search(cs.text, so);
       if (loadMs === null) loadMs = (found.timing || {}).build || 0;
       if (mode === 'exakt') {
@@ -7175,7 +7197,17 @@ function evalRunInner_(c, opts) {
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; }), cand = found.candidates || [];
     if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
-    if (cs.wish && !cs.from) {
+    if (cs.kind === 'n') {
+      // Neu-Fall (Fallmenge 3): echtes Ticket, es selbst und alle verlinkten Tickets ausgeblendet. Richtig ist nicht „gibt es schon“.
+      add({ new_vec_dup: hits.length && hits[0].level === 'duplicate' ? 1 : 0 });
+      if (withVerdict) {
+        try {
+          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide });
+          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0 });
+          stage('verdict', Date.now() - tn);
+        } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
+      }
+    } else if (cs.wish && !cs.from) {
       // Wunsch ohne passendes Ticket: richtig ist „neu“ (kein Duplikat, nichts Ähnliches)
       add({ none_new: hits.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
     } else if (cs.wish) {
@@ -7193,7 +7225,7 @@ function evalRunInner_(c, opts) {
         add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
           wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
         // Das Urteil, das die App zeigt: Teilanforderungen gegen die Treffer ohne das eigene Ticket (auch in den Suchen je Teil).
-        if (opts.verdict !== false && mode === 'neu') {
+        if (opts.verdict !== false && mode === 'neu' && opts.set !== 3) { // Fallmenge 3: Schutz über die Neu-Fälle und die Gegenprobe
           var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
           try {
             var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] }), st = pts.overall.state;
@@ -7246,7 +7278,7 @@ function evalRunInner_(c, opts) {
           // Nur auf Fallmenge 2 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
           if (probe[cs.id] === 'd') {
             try {
-              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: ['jira:' + cs.id] }), dSt = dp.overall.state;
+              var dp = requirementsAnalyse_(c, cs.text, rr.rows, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
               var linked = dp.overall.covering.some(function (x) { return x.source === 'jira' && cs.gold['jira:' + x.id] === 2; });
               add({ dup_app_link: (dSt === 'abgedeckt' || dSt === 'teilweise') && linked ? 1 : 0, dup_app_all: dSt === 'abgedeckt' ? 1 : 0 });
             } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }
@@ -7255,7 +7287,7 @@ function evalRunInner_(c, opts) {
         add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) {
-        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: [cs.id], own: ownOf(cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        var scT = streamClassify_(c, found.qvec || null, rr.rows, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
         add(svT);
         add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
         streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;
@@ -7264,7 +7296,11 @@ function evalRunInner_(c, opts) {
     // Rang des erwarteten Tickets vor dem Reranker (Reihenfolge der Suche, RRF) und danach (0 = nicht dabei)
     var target = cs.wish ? (cs.from ? 'jira:' + cs.from : null) : (cs.gold ? Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; })[0] || null : null);
     if (target) curRow._r = [evalDocRank_(found.rows, target), evalDocRank_(rr.rows, target), (found.candidates || []).indexOf(target) >= 0 ? 1 : 0];
-    curRow._k = cs.wish ? 'w' : cs.gold ? 'd' : 's';
+    if (target && opts.funnel) curRow._f = evalFunnel_(found, rr.rows, hits, target, cs, built);
+    curRow._k = cs.kind || (cs.wish ? 'w' : cs.gold ? 'd' : 's');
+    if (cs.human) curRow._h = 1;
+    if (typeof cs.ov === 'number') curRow._o = cs.ov;
+    curRow._u = rr.used;
     curRow._n = String(cs.text).length;
     perCase[cs.id] = curRow;
     curRow = null;
@@ -7412,6 +7448,405 @@ function evalText_(run, hist) {
   if (run.wish_misses && run.wish_misses.length) lines.push('Wunsch nicht gefunden (Ticket fehlte unter den ersten 10): ' + run.wish_misses.join(', '));
   if (run.misses.length) lines.push('Duplikat nicht unter den ersten 10: ' + run.misses.join(', '));
   return lines.join('\n');
+}
+
+// ======================================================= Faelle.gs
+
+/**
+ * Fallmenge 3 (Paket 4, 08.12.2026): saubere Prüffälle nach dem Leck-Audit und dem Ratsurteil.
+ *
+ * Was gegenüber Fallmenge 1 und 2 anders ist:
+ *   - Wünsche: neu und ungesehen (reqalign-gold3.json), nie aus Tickets, die schon in reqalign-gold.json stehen.
+ *     Gemini sieht nur Titel und Anfang der Beschreibung (nie die Karte), schreibt mit wechselnder Rolle und Form, die
+ *     prägenden Wörter des Titels sind verboten. Hart verworfen wird nur ein Wunsch mit Ticketnummer oder mit einem
+ *     seltenen Wort seines Tickets (in höchstens GOLD3_RARE_DF_ Tickets). Die Überlappung mit dem Ticket wird je Fall
+ *     gespeichert und in der Annahmeregel geschichtet (Rat 08.12.: eine harte Schwelle würde die Fälle verzerren).
+ *     Echte Wünsche von Menschen kommen im Firmen-Drive dazu (made: 'mensch') und werden getrennt ausgewiesen.
+ *   - Duplikat-Paare zeitrichtig: gefragt wird mit dem neueren Ticket, gesucht wird das ältere. Ticketnummern maskiert.
+ *   - Neu-Fälle: echte Tickets ohne Duplikat, das Ticket selbst und alle verlinkten Tickets (beide Richtungen) sind
+ *     ausgeblendet. Richtig ist dann nicht „gibt es schon“. Misst das falsche „gibt es schon“ mit echten Texten.
+ *   - Stream-Fälle: das Ticket und alle verlinkten Tickets ausgeblendet, Stream-Profil ohne das eigene Ticket.
+ *   - Zwei Hälften (evalHalf_): Entwicklungshälfte „dev“ und verschlossene Hälfte „lockbox“.
+ * Die Fallmengen 1 und 2 bleiben unverändert (Vergleichbarkeit mit den Läufen vom 08.12.).
+ */
+
+var GOLD3_FILE_ = 'reqalign-gold3.json';
+var GOLD3_MAX_ = 600;            // Wünsche insgesamt (beide Hälften, je rund 300: Power für 5 Punkte)
+var GOLD3_BATCH_ = 10;           // so viele Gemini-Aufrufe gleichzeitig
+var GOLD3_RARE_DF_ = 3;          // ein Wort in höchstens so vielen Tickets verrät das Ziel
+var GOLD3_SOURCE_CHARS_ = 600;    // so viel der Beschreibung sieht Gemini (Problemkern), nie den ganzen Text
+var GOLD3_BANNED_ = 8;           // so viele prägende Wörter des Titels sind im Wunsch verboten
+var GOLD3_PERSONAS_ = ['eine Marktleitung', 'eine Person aus der Disposition', 'eine Person aus dem Filial-Controlling',
+  'eine Person aus der Lagerlogistik', 'eine Person aus dem Einkauf', 'eine Person aus dem Support eines Landes'];
+var GOLD3_FORMS_ = ['in einem einzigen Satz', 'in zwei bis drei Sätzen', 'als kurze Notiz in Stichworten, ohne ganze Sätze',
+  'als Frage an die Zentrale, ob es so etwas schon gibt'];
+var GOLD3_PROMPT_ = 'Du bist {persona} in einem Land. Das Ticket unten kennst du NICHT, du erlebst nur das Problem im Alltag. ' +
+  'Schreibe {form}, was du brauchst. Benutze Alltagssprache, nicht die Fachwörter des Tickets. Diese Wörter darfst du nicht ' +
+  'benutzen: {banned}. Keine Überschriften, keine Ticketnummern, keine Namen. Schreibe in der Sprache des Tickets. ' +
+  'Antworte als JSON: {"wunsch": "..."}\n\nTicket:\n{text}';
+
+var EVAL_V3_ = { wishes: 300, pairs: 30, neu: 40, streams: 100 }; // Fälle je Hälfte
+
+function gold3Read_(store) {
+  var g = store.read_(GOLD3_FILE_);
+  return g && Array.isArray(g.cases) ? g : { v: 1, cases: [] };
+}
+
+/** Prägende Wörter des Titels (lang, keine Füllwörter), in fester Reihenfolge. */
+function gold3Banned_(title) {
+  var seen = {}, out = [];
+  (String(title || '').match(/[\wÄÖÜäöüß-]{5,}/g) || []).forEach(function (w) {
+    var t = tokens(w)[0];
+    if (t && !seen[t]) { seen[t] = true; out.push(w); }
+  });
+  return out.slice(0, GOLD3_BANNED_);
+}
+
+/** Anteil der Wörter (Stämme) des Wunsches, die auch im Ticket stehen. */
+function gold3Overlap_(wish, docText) {
+  var w = distinct_(tokens(wish)), have = {};
+  if (!w.length) return 1;
+  tokens(docText).forEach(function (t) { have[t] = true; });
+  return w.filter(function (t) { return have[t]; }).length / w.length;
+}
+
+/** Dokumentfrequenz je Wortstamm über den Bestand (Titel und Text). */
+function gold3Df_(docs) {
+  var df = {};
+  docs.forEach(function (d) { distinct_(tokens(d.title + '\n' + d.body)).forEach(function (t) { df[t] = (df[t] || 0) + 1; }); });
+  return df;
+}
+
+/** Prüft einen Wunsch: Länge, keine Ticketnummer, kein seltenes Wort seines Tickets. Liefert den Grund oder ''. */
+function gold3Reject_(wish, d, df) {
+  if (wish.length < 30) return 'kurz';
+  if (wish.indexOf(d.id) >= 0 || RAG_KEY_.test(wish)) { RAG_KEY_.lastIndex = 0; return 'nummer'; }
+  RAG_KEY_.lastIndex = 0;
+  var own = {};
+  tokens(d.title + '\n' + d.body).forEach(function (t) { own[t] = true; });
+  if (tokens(wish).some(function (t) { return own[t] && (df[t] || 0) <= GOLD3_RARE_DF_; })) return 'seltenes_wort';
+  return '';
+}
+
+/**
+ * Im Editor (Faelle.gs → pruefwuenscheErzeugen): erzeugt die Wünsche der Fallmenge 3 (bis GOLD3_MAX_), zehn Gemini-Aufrufe
+ * gleichzeitig. Mehrmals ausführen ergänzt. Jira und Confluence werden nicht gefragt; die Wünsche bleiben im Firmen-Drive.
+ */
+function pruefwuenscheErzeugen() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Prüffälle brauchen den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
+  measureNoLimit_(c);
+  if (!c.llm.available) throw new ConfigError('Die Prüffälle schreibt Gemini (VERTEX_PROJECT_ID fehlt).');
+  var started = Date.now(), built = c.corpus.build_(), file = gold3Read_(c.store), used = {}, made = 0, rejected = {}, failed = 0;
+  var df = gold3Df_(built.docs);
+  goldRead_(c.store).cases.forEach(function (g) { if (g && g.from) used[g.from] = true; }); // schon gesehene Vorlagen nie wieder
+  file.cases.forEach(function (g) { if (g && g.from) used[g.from] = true; });
+  var tried = file.tried || {};
+  var docs = built.docs.filter(function (d) { return d.source === 'jira' && !used[d.id] && !tried[d.id] && (d.body || '').length >= GOLD_MIN_CHARS_; });
+  var mix = {};
+  docs.forEach(function (d) { mix[d.id] = textHash_('gold3:' + d.id); });
+  docs.sort(function (a, b) { return mix[a.id] < mix[b.id] ? -1 : mix[a.id] > mix[b.id] ? 1 : (a.id < b.id ? -1 : 1); });
+  var until = QUAL_DEADLINE_ ? QUAL_DEADLINE_ - 30000 : started + EVAL_SECONDS_ * 1000, at = 0, dead = 0;
+  try {
+    while (at < docs.length && file.cases.length < GOLD3_MAX_ && Date.now() < until) {
+      var batch = docs.slice(at, at + Math.min(GOLD3_BATCH_, GOLD3_MAX_ - file.cases.length));
+      at += batch.length;
+      var plan = batch.map(function (d) {
+        var h = textHash_('rolle:' + d.id), banned = gold3Banned_(d.title);
+        return { d: d, banned: banned, persona: GOLD3_PERSONAS_[h.charCodeAt(0) % GOLD3_PERSONAS_.length], form: GOLD3_FORMS_[h.charCodeAt(1) % GOLD3_FORMS_.length] };
+      });
+      var answers = c.llm.generateAll(plan.map(function (p) {
+        return fill_(GOLD3_PROMPT_, { persona: p.persona, form: p.form, banned: p.banned.join(', ') || '–', text: redact(p.d.title + '\n' + String(p.d.body || '').slice(0, GOLD3_SOURCE_CHARS_)) });
+      }), true, { fast: true });
+      var okBatch = 0;
+      answers.forEach(function (a, n) {
+        var p = plan[n];
+        if (a instanceof Error) { failed += 1; return; }
+        var wish = '';
+        try { wish = String((JSON.parse(a) || {}).wunsch || '').replace(/\s+/g, ' ').trim(); } catch (exc) { failed += 1; return; }
+        var why = gold3Reject_(wish, p.d, df);
+        tried[p.d.id] = why || 'ok'; // ein verworfenes Ticket wird nicht wieder versucht (sonst würde nachgebessert, bis es passt)
+        if (why) { rejected[why] = (rejected[why] || 0) + 1; return; }
+        okBatch += 1;
+        file.cases.push({ id: 'W3-' + textHash_('w3:' + p.d.id).slice(0, 10), from: p.d.id, query: wish.slice(0, 800), made: 'gemini',
+          persona: GOLD3_PERSONAS_.indexOf(p.persona), form: GOLD3_FORMS_.indexOf(p.form), ov: Math.round(gold3Overlap_(wish, p.d.title + '\n' + p.d.body) * 100) / 100, at: new Date().toISOString() });
+        made += 1;
+      });
+      dead = okBatch || answers.some(function (a) { return !(a instanceof Error); }) ? 0 : dead + 1;
+      if (dead >= 2) break; // Gemini nicht erreichbar oder Tageslimit
+    }
+  } finally {
+    file.tried = tried;
+    file.prompt = storeHash_(GOLD3_PROMPT_).toString(36);
+    c.store.write_(GOLD3_FILE_, file); c.store.save();
+  }
+  var rej = Object.keys(rejected).map(function (k) { return k + ' ' + rejected[k]; }).join(', ');
+  Logger.log('Prüfwünsche Fallmenge 3: ' + made + ' neu, ' + file.cases.length + ' von ' + GOLD3_MAX_ + ' in ' + GOLD3_FILE_ + (rej ? ' (verworfen: ' + rej + ')' : '') +
+    (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '.');
+  return { made: made, total: file.cases.length, rejected: rejected, failed: failed, unavailable: dead >= 2 && !made, done: file.cases.length >= GOLD3_MAX_ || at >= docs.length };
+}
+
+/** Verlinkte Tickets beider Richtungen (Duplikat und andere Links), die im Speicher liegen. */
+function evalLinks_(jira, have) {
+  var out = {};
+  var add = function (a, b) { if (!have[a] || !have[b] || a === b) return; (out[a] = out[a] || {})[b] = true; (out[b] = out[b] || {})[a] = true; };
+  Object.keys(jira).forEach(function (k) { var m = jira[k] || {}; (m.dl || []).concat(m.rl || []).forEach(function (x) { add(k, x); }); });
+  return out;
+}
+
+/** Nummer eines Ticketschlüssels (ABC-123 → 123), für die Zeitrichtung der Duplikat-Paare. */
+function evalKeyNo_(k) { var m = /-(\d+)$/.exec(String(k)); return m ? Number(m[1]) : 0; }
+
+/**
+ * Fallmenge 3, eine Hälfte. Jeder Fall: {id, kind w|d|n|s, wish, from, gold, stream, text, hide}. hide sind die Schlüssel,
+ * die Suche, Urteil und Stream-Einstufung nicht sehen dürfen.
+ */
+function evalCaseSetV3_(c, built, split) {
+  var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
+  built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = d; });
+  var links = evalLinks_(jira, have), mask = function (t) { return String(t).replace(RAG_KEY_, '[Ticket]').slice(0, EVAL_QUERY_CHARS_); };
+  var wishes = gold3Read_(c.store).cases.filter(function (g) { return g && g.query && g.from && have[g.from] && evalHalf_(g.from) === split; })
+    .slice(0, EVAL_V3_.wishes).map(function (g) {
+      var m = jira[g.from] || {}, gold = {};
+      gold['jira:' + g.from] = 2;
+      (m.dl || []).forEach(function (x) { if (have[x]) gold['jira:' + x] = 1; });
+      return { id: g.id, kind: 'w', wish: true, from: g.from, text: mask(g.query), gold: gold, stream: m.sr || null, dups: Object.keys(gold).length > 1, human: g.made === 'mensch', ov: typeof g.ov === 'number' ? g.ov : null, hide: [] };
+    });
+  var mix = {};
+  Object.keys(have).forEach(function (k) { mix[k] = textHash_('fall3:' + k); });
+  var order = Object.keys(have).sort(function (a, b) { return mix[a] < mix[b] ? -1 : mix[a] > mix[b] ? 1 : (a < b ? -1 : 1); });
+  var pairs = [], neu = [], streams = [], seen = {}, used = {};
+  order.forEach(function (k) {
+    var m = jira[k] || {};
+    (m.dl || []).forEach(function (x) {
+      if (!have[x] || seen[[k, x].sort().join('|')]) return;
+      seen[[k, x].sort().join('|')] = true;
+      used[k] = true; used[x] = true;
+      var newer = evalKeyNo_(k) >= evalKeyNo_(x) ? k : x, older = newer === k ? x : k;
+      if (evalHalf_([k, x].sort()[0]) !== split) return;
+      var gold = {};
+      gold['jira:' + older] = 2;
+      pairs.push({ id: newer + '>' + older, kind: 'd', wish: false, query: newer, partner: older, gold: gold, stream: (jira[newer] || {}).sr || null, hide: ['jira:' + newer] });
+    });
+  });
+  order.forEach(function (k) {
+    if (used[k] || evalHalf_(k) !== split) return;
+    var m = jira[k] || {}, hide = ['jira:' + k].concat(Object.keys(links[k] || {}).map(function (x) { return 'jira:' + x; }));
+    if (neu.length < EVAL_V3_.neu && (have[k].body || '').length >= GOLD_MIN_CHARS_ && evalHalf_('neu:' + k) === 'dev') {
+      neu.push({ id: k, kind: 'n', wish: false, query: k, gold: null, stream: null, hide: hide });
+    } else if (m.sr) streams.push({ id: k, kind: 's', wish: false, query: k, gold: null, stream: m.sr, hide: hide });
+  });
+  var rest = pairs.slice(0, EVAL_V3_.pairs).concat(neu, streams.slice(0, EVAL_V3_.streams)).map(function (x) {
+    var d = have[x.query], t = d.title + '\n' + d.body, pt = x.partner ? String(have[x.partner].title || '').trim() : '';
+    if (pt.length >= 12) t = t.split(pt).join('[Titel]'); // Link-Text mit dem Titel des Partners verrät ihn (Leck-Audit F4)
+    x.text = mask(t);
+    return x;
+  });
+  var cases = [];
+  for (var n = 0; n < Math.max(wishes.length, rest.length); n++) {
+    if (n < wishes.length) cases.push(wishes[n]);
+    if (n < rest.length) cases.push(rest[n]);
+  }
+  var fp = 'v3' + split.charAt(0) + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
+  return { cases: cases, fp: fp };
+}
+
+// ======================================================= Diagnose.gs
+
+/**
+ * Diagnose der Messung (Paket 4): wo geht das richtige Ticket verloren, und unter welchen Bedingungen?
+ *
+ * Der Bericht ist zum Weitergeben gedacht: er enthält keine Titel, keine Texte, keine Ticketnummern und keine
+ * Stream-Namen, nur Zahlen, feste Wörter und Pseudonyme. Eine Selbstprüfung ersetzt jedes Wort, das nicht aus den
+ * festen Textbausteinen stammt. Pseudonyme lassen sich nur im Editor auf dem Arbeitsrechner auflösen
+ * (Diagnose.gs → pseudonymAufloesen), mit einem geheimen Salz in den Skripteigenschaften (DIAG_SALZ, wird beim ersten
+ * Bericht selbst angelegt).
+ *
+ * Stufen des Trichters je Fall (erwartetes Ticket):
+ *   W  kein Suchweg (Stichwörter, Abschnitte, Karten) hat es überhaupt gesehen
+ *   K  ein Weg hat es gesehen, aber es kam nicht unter die Kandidaten für den Reranker
+ *   R  Kandidat, aber nach dem Reranker nicht unter den ersten 10
+ *   S  nach dem Reranker unter den ersten 10, aber die Anzeige-Schwelle blendet es aus
+ *   ok unter den ersten 10 angezeigten Treffern
+ */
+
+var DIAG_STAGES_ = ['W', 'K', 'R', 'S', 'ok'];
+var DIAG_MISSES_ = 25; // so viele verfehlte Fälle zeigt der Bericht einzeln (pseudonym)
+
+/** Sprache einer Anfrage, grob: de, en oder ?. */
+function diagLang_(text) {
+  var t = ' ' + String(text).toLowerCase().replace(/[^a-zäöüß]+/g, ' ') + ' ';
+  var de = (t.match(/ (der|die|das|und|ist|nicht|mit|für|wir|soll) /g) || []).length, en = (t.match(/ (the|and|is|not|with|for|we|should|of|to) /g) || []).length;
+  return de > en ? 'de' : en > de ? 'en' : '?';
+}
+
+/**
+ * Trichter eines Falls, nur Zahlen und Kürzel: Rang je Weg (über alles Durchsuchte, 0 = nicht gesehen), Platz unter den
+ * Kandidaten, Platz nach dem Reranker, angezeigter Platz, Stufe, Reranker-Werte (Ziel, Platz 10, bester Fremder),
+ * Anfrage (Zeichen, Suchwörter, Sprache), Länge des Ziels, ob der stärkste Konkurrent im selben Stream liegt.
+ */
+function evalFunnel_(found, rows, hits, target, cs, built) {
+  var tr = found.trace || {}, rk = function (r) { return tr[r] && tr[r][target] ? tr[r][target].rank : 0; };
+  var cand = (found.candidates || []).indexOf(target) + 1, raw = evalDocRank_(rows, target);
+  var shown = hits.map(function (h) { return h.source + ':' + h.id; }).indexOf(target) + 1;
+  var stage = !rk('lex') && !rk('vec') && !rk('card') ? 'W' : !cand ? 'K' : !(raw && raw <= 10) ? 'R' : !(shown && shown <= 10) ? 'S' : 'ok';
+  var docs = [], seen = {};
+  rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (!seen[k]) { seen[k] = true; docs.push({ k: k, s: typeof r.rerank === 'number' ? r.rerank : null, st: r.stream || null }); } });
+  var gold = cs.gold || {}, mine = null, other = null;
+  docs.forEach(function (d) {
+    if (d.k === target) mine = d;
+    else if (!gold[d.k] && !other) other = d;
+  });
+  var r3 = function (x) { return typeof x === 'number' ? Math.round(x * 1000) / 1000 : null; };
+  if (!built._byKey) { built._byKey = {}; built.docs.forEach(function (d) { built._byKey[d.source + ':' + d.id] = d; }); }
+  var td = built._byKey[target];
+  return { l: rk('lex'), v: rk('vec'), c: rk('card'), p: cand, r: raw, s: shown, st: stage,
+    sc: [r3(mine && mine.s), r3(docs[9] && docs[9].s), r3(other && other.s)],
+    q: [String(cs.text).length, found.terms || 0, diagLang_(cs.text)], t: td ? String(td.body || '').length : 0,
+    o: other && cs.stream ? (other.st === cs.stream ? 1 : 0) : null };
+}
+
+/** Pseudonym eines Falls: aus dem geheimen Salz, ohne das Salz nicht umkehrbar. */
+function diagPseudo_(salt, id) { return 'P-' + textHash_(salt + ':' + id).replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toLowerCase(); }
+
+function diagSalt_() {
+  var props = PropertiesService.getScriptProperties(), s = props.getProperty('DIAG_SALZ');
+  if (!s) { s = Utilities.getUuid(); props.setProperty('DIAG_SALZ', s); }
+  return s;
+}
+
+// Feste Textbausteine des Berichts. Nur Wörter aus diesen Bausteinen dürfen im Bericht stehen (Selbstprüfung).
+var DIAG_T_ = {
+  head: 'Diagnose der Messung (teilbar: keine Titel, Texte, Ticketnummern oder Stream-Namen)',
+  arm: 'Arm', armA: 'A Stand vorher', armB: 'B Stand neu', none: 'Noch keine Messung mit Trichter. Erst qualitaetPaket4 in Measure.gs ausführen.',
+  kinds: { w: 'Wünsche', d: 'Duplikat-Paare' },
+  stages: 'Trichter (wo das richtige Ticket verloren geht): W kein Suchweg sah es, K nicht unter den Kandidaten, R vom Reranker hinter Platz 10, S von der Anzeige-Schwelle ausgeblendet, ok gefunden',
+  routes: 'Ziel unter den ersten 100 je Suchweg: Stichwörter, Abschnitte, Karten, nur ein einziger Weg',
+  strata: 'Wunsch unter den ersten 10 je Bedingung', len: 'Anfrage kurz bis 120 Zeichen, mittel bis 400, lang darüber',
+  lang: 'Sprache der Anfrage de en unklar', human: 'Wünsche von Menschen gegen Wünsche von Gemini',
+  margin: 'Abstand im Reranker bei Verlust in Stufe R: Median bester Fremder minus Ziel', comp: 'Stärkster Konkurrent im selben Stream bei Verlust',
+  flow: 'Wechsel der Stufe von A nach B je Fall (gepaart)', misses: 'Verfehlte Fälle (Pseudonym, Art, Stufe, Rang je Weg Stichwörter Abschnitte Karten, Kandidat, nach Reranker, angezeigt, Werte Ziel Platz zehn Fremder, Anfrage Zeichen Sprache, Ziel Zeichen, Konkurrent gleicher Stream ja nein)',
+  check: 'Selbstprüfung: Wörter ersetzt, die nicht aus den festen Bausteinen stammen', ok: 'Selbstprüfung bestanden: nur feste Wörter, Zahlen und Pseudonyme',
+  resolve: 'Auflösen nur im Editor auf dem Arbeitsrechner: Skripteigenschaft PSEUDONYM setzen, dann pseudonymAufloesen in Diagnose.gs',
+  words: 'von Fälle Fall keine kein ja nein n p Median gleich besser schlechter unverändert Prozent Wunsch Duplikat'
+};
+
+function diagVocab_() {
+  var v = {};
+  var walk = function (x) { if (typeof x === 'string') (x.match(/[A-Za-zÄÖÜäöüß]+/g) || []).forEach(function (w) { v[w.toLowerCase()] = true; }); else if (x && typeof x === 'object') Object.keys(x).forEach(function (k) { walk(x[k]); }); };
+  walk(DIAG_T_);
+  DIAG_STAGES_.forEach(function (s) { v[s.toLowerCase()] = true; });
+  ['de', 'en', 'w', 'd', 'a', 'b', 'nan'].forEach(function (w) { v[w] = true; });
+  return v;
+}
+
+/** Ersetzt jedes Wort, das nicht aus den Bausteinen stammt, und jede Ticketnummer. Liefert {text, replaced}. */
+function diagSelfCheck_(text) {
+  var vocab = diagVocab_(), replaced = 0;
+  var out = String(text).replace(RAG_KEY_, function () { replaced += 1; return '▢'; });
+  out = out.split(/(P-[a-z0-9]{6})/).map(function (part) {
+    if (/^P-[a-z0-9]{6}$/.test(part)) return part;
+    return part.replace(/[A-Za-zÄÖÜäöüß]+/g, function (w) { if (vocab[w.toLowerCase()]) return w; replaced += 1; return '▢'; });
+  }).join('');
+  return { text: out, replaced: replaced };
+}
+
+function diagPct_(a, n) { return n ? Math.round(100 * a / n) + ' Prozent von ' + n : 'keine Fälle'; }
+
+/** Bericht aus dem Ergebnis je Fall eines oder zweier Arme (pa = A, pb = B oder null). */
+function diagReport_(pa, pb, salt) {
+  var L = [DIAG_T_.head];
+  var arms = pb ? [[DIAG_T_.armA, pa], [DIAG_T_.armB, pb]] : [['', pa]];
+  arms.forEach(function (arm) {
+    var pc = arm[1] || {}, ids = Object.keys(pc).sort();
+    ['w', 'd'].forEach(function (kind) {
+      var rows = ids.map(function (id) { return pc[id]; }).filter(function (r) { return r._k === kind && r._f; });
+      if (!rows.length) return;
+      var cnt = {};
+      rows.forEach(function (r) { cnt[r._f.st] = (cnt[r._f.st] || 0) + 1; });
+      L.push('', (arm[0] ? DIAG_T_.arm + ' ' + arm[0] + ', ' : '') + DIAG_T_.kinds[kind] + ' (' + rows.length + ' Fälle)');
+      L.push(DIAG_T_.stages + ': ' + DIAG_STAGES_.map(function (s) { return s + ' ' + (cnt[s] || 0); }).join(', '));
+      var r100 = function (k) { return rows.filter(function (r) { return r._f[k] && r._f[k] <= 100; }).length; };
+      var single = rows.filter(function (r) { return ['l', 'v', 'c'].filter(function (k) { return r._f[k] && r._f[k] <= 100; }).length === 1; }).length;
+      L.push(DIAG_T_.routes + ': ' + [r100('l'), r100('v'), r100('c'), single].map(function (x) { return diagPct_(x, rows.length); }).join(', '));
+      var hit = function (r) { return r._f.st === 'ok' ? 1 : 0; };
+      var strat = function (name, f) {
+        var g = {};
+        rows.forEach(function (r) { var k = f(r); (g[k] = g[k] || [0, 0]); g[k][0] += hit(r); g[k][1] += 1; });
+        L.push(name + ': ' + Object.keys(g).sort().map(function (k) { return k + ' ' + diagPct_(g[k][0], g[k][1]); }).join(', '));
+      };
+      if (kind === 'w') {
+        L.push(DIAG_T_.strata + ':');
+        strat(DIAG_T_.len, function (r) { return r._f.q[0] <= 120 ? 'kurz' : r._f.q[0] <= 400 ? 'mittel' : 'lang'; });
+        strat(DIAG_T_.lang, function (r) { return r._f.q[2] === '?' ? 'unklar' : r._f.q[2]; });
+        if (rows.some(function (r) { return r._h; })) strat(DIAG_T_.human, function (r) { return r._h ? 'Menschen' : 'Gemini'; });
+      }
+      var lostR = rows.filter(function (r) { return r._f.st === 'R' && typeof r._f.sc[0] === 'number' && typeof r._f.sc[2] === 'number'; }).map(function (r) { return r._f.sc[2] - r._f.sc[0]; });
+      if (lostR.length) L.push(DIAG_T_.margin + ': ' + (Math.round(1000 * evalQuantile_(lostR, 0.5)) / 1000).toFixed(3).replace('.', ',') + ' (' + lostR.length + ' Fälle)');
+      var lost = rows.filter(function (r) { return r._f.st !== 'ok' && r._f.o !== null; });
+      if (lost.length) L.push(DIAG_T_.comp + ': ' + diagPct_(lost.filter(function (r) { return r._f.o === 1; }).length, lost.length));
+    });
+  });
+  if (pb) {
+    var flow = {};
+    Object.keys(pa || {}).forEach(function (id) {
+      var x = pa[id], y = pb[id];
+      if (!x || !y || !x._f || !y._f || x._f.st === y._f.st) return;
+      var k = x._f.st + ' nach ' + y._f.st;
+      flow[k] = (flow[k] || 0) + 1;
+    });
+    var fk = Object.keys(flow).sort();
+    L.push('', DIAG_T_.flow + ': ' + (fk.length ? fk.map(function (k) { return k + ' ' + flow[k]; }).join(', ') : 'keine'));
+  }
+  var last = pb || pa || {}, misses = Object.keys(last).sort().filter(function (id) { return last[id]._f && last[id]._f.st !== 'ok'; });
+  if (misses.length) {
+    L.push('', DIAG_T_.misses + ':');
+    misses.slice(0, DIAG_MISSES_).forEach(function (id) {
+      var r = last[id], f = r._f, n = function (x) { return typeof x === 'number' ? x.toFixed(3).replace('.', ',') : 'nan'; };
+      L.push(diagPseudo_(salt, id) + ' ' + (r._k === 'w' ? 'Wunsch' : 'Duplikat') + ' ' + f.st + ' ' + [f.l, f.v, f.c].join('/') + ' ' + f.p + ' ' + f.r + ' ' + f.s + ' ' +
+        n(f.sc[0]) + '/' + n(f.sc[1]) + '/' + n(f.sc[2]) + ' ' + f.q[0] + ' ' + (f.q[2] === '?' ? 'unklar' : f.q[2]) + ' ' + f.t + ' ' + (f.o === null ? 'nan' : f.o ? 'ja' : 'nein'));
+    });
+  }
+  L.push('', DIAG_T_.resolve);
+  var chk = diagSelfCheck_(L.join('\n'));
+  return chk.text + '\n' + (chk.replaced ? DIAG_T_.check + ': ' + chk.replaced : DIAG_T_.ok);
+}
+
+/** Letztes Ergebnis mit Trichter: Paket-4-Messung (zwei Arme) oder Qualitätsprüfung (ein Arm). */
+function diagResult_(store) {
+  var st = qualState_(store), r = st && st.result;
+  if (!r) return null;
+  if (r.ab) return { a: r.a && r.a.per_case, b: r.b && r.b.per_case };
+  return { a: r.per_case, b: null };
+}
+
+/**
+ * Im Editor (Diagnose.gs → diagnoseBericht): schreibt den teilbaren Bericht ins Protokoll. Er darf aus dem Firmennetz
+ * kopiert werden: keine Titel, Texte, Ticketnummern oder Stream-Namen.
+ */
+function diagnoseBericht() {
+  var c = buildContainer();
+  if (!c.store) throw new ConfigError('Die Diagnose braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  var res = diagResult_(c.store);
+  var has = res && [res.a, res.b].some(function (pc) { return pc && Object.keys(pc).some(function (id) { return pc[id]._f; }); });
+  var text = has ? diagReport_(res.a, res.b, diagSalt_()) : DIAG_T_.none;
+  Logger.log(text);
+  return text;
+}
+
+/**
+ * Im Editor auf dem Arbeitsrechner (Diagnose.gs → pseudonymAufloesen): zeigt zum Pseudonym aus der Skripteigenschaft
+ * PSEUDONYM (z. B. P-3f9a2c) den Fall mit Ticketnummer. Diese Ausgabe enthält Firmendaten und bleibt im Firmennetz.
+ */
+function pseudonymAufloesen() {
+  var c = buildContainer(), want = String(PropertiesService.getScriptProperties().getProperty('PSEUDONYM') || '').trim().toLowerCase();
+  if (!want) throw new ConfigError('Skripteigenschaft PSEUDONYM fehlt (z. B. P-3f9a2c aus dem Diagnosebericht).');
+  var res = c.store ? diagResult_(c.store) : null, salt = diagSalt_(), found = [];
+  [res && res.a, res && res.b].forEach(function (pc) { Object.keys(pc || {}).forEach(function (id) { if (diagPseudo_(salt, id).toLowerCase() === want && found.indexOf(id) < 0) found.push(id); }); });
+  var text = found.length ? want + ' ist Fall ' + found.join(', ') + ' (Wunsch: Kennung in ' + GOLD3_FILE_ + '; Duplikat-Paar: neueres>älteres Ticket). Nur im Firmennetz verwenden.' :
+    want + ': kein Fall in der letzten Messung.';
+  Logger.log(text);
+  return found;
 }
 
 // ======================================================= Measure.gs
@@ -7710,6 +8145,17 @@ function qualitaetAB() { return qualRun_('ab'); }
  */
 function qualitaetLockbox() { return qualRun_('lockbox'); }
 
+/**
+ * Im Editor (Measure.gs → qualitaetPaket4): die Messung nach dem Rat vom 08.12. in einem Lauf, der in Etappen von selbst
+ * weiterläuft. Erst die neuen Prüfwünsche der Fallmenge 3 (Faelle.gs, einmalig, danach eingefroren), dann je Fall der
+ * Entwicklungshälfte zwei Arme auf demselben Index: A = Stand 11:07 (Pool und Reranker 60), B = heutiger Stand. Mit
+ * Trichter je Fall. Ergebnis: qualitaetZeigen (Measure.gs) und der teilbare Bericht diagnoseBericht (Diagnose.gs).
+ */
+function qualitaetPaket4() { return qualRun_('paket4'); }
+
+/** Im Editor (Measure.gs → qualitaetPaket4Lockbox): dieselbe Messung auf der verschlossenen Hälfte. Nur einmal je Fallmenge. */
+function qualitaetPaket4Lockbox() { return qualRun_('paket4lockbox'); }
+
 /** Schalter für Arm B: Skripteigenschaft AB_SCHALTER, sonst alle bekannten. */
 function qualAbFlags_() {
   var raw = PropertiesService.getScriptProperties().getProperty('AB_SCHALTER');
@@ -7753,7 +8199,7 @@ function qualRun_(fresh) {
   }
   var state, note = '', moveOn = false;
   try {
-    state = fresh === true || fresh === 'messen' || fresh === 'ab' || fresh === 'lockbox' ? null : qualState_(c.store);
+    state = fresh === true || fresh === 'messen' || fresh === 'ab' || fresh === 'lockbox' || fresh === 'paket4' || fresh === 'paket4lockbox' ? null : qualState_(c.store);
     if (fresh === 'weiter') {
       // Von Hand gestartet: eine angehaltene oder unfertige Prüfung fortsetzen, eine fertige neu beginnen.
       if (state && state.step === 'fertig' && state.result && !state.error) state = null;
@@ -7765,6 +8211,13 @@ function qualRun_(fresh) {
     } else if (fresh === false && (!state || state.step === 'fertig')) { qualNext_(false); Logger.log('Keine Qualitätsprüfung offen.'); return state; }
     state = state || { started: new Date().toISOString(), step: fresh === 'messen' || fresh === 'ab' ? 'messen' : fresh === 'lockbox' ? 'faelle' : 'karten', runs: 0, log: [] };
     if (fresh === 'ab' || fresh === 'lockbox') { state.ab = qualAbFlags_(); state.split = fresh === 'ab' ? 'dev' : 'lockbox'; if (fresh === 'lockbox') state.wishTarget = GOLD_MAX_; }
+    if (fresh === 'paket4' || fresh === 'paket4lockbox') {
+      state.step = 'faelle3'; state.paket4 = true; state.set = 3; state.ab = {}; state.armAFlags = { stand_alt: true };
+      state.split = fresh === 'paket4' ? 'dev' : 'lockbox';
+      if (state.split === 'lockbox' && (evalHistory_(c.store).lockbox || []).some(function (x) { return x.paket4; })) {
+        throw new ConfigError('Die verschlossene Hälfte der Fallmenge 3 wurde schon einmal geprüft. Ein zweiter Blick würde sie zur Entwicklungshälfte machen.');
+      }
+    }
     state.runs += 1;
     if (state.runs > QUAL_RUNS_MAX_ || (state.stall || 0) >= QUAL_STALL_MAX_) {
       state.stoppedAt = state.step;
@@ -7785,6 +8238,10 @@ function qualRun_(fresh) {
         note = indexSummary_(r);
         // „wartet“ (es wird noch eingebettet) oder „leer“: nicht gegen einen alten oder fehlenden Index messen
         moveOn = r.state === 'neu' || r.state === 'delta' || r.state === 'aktuell';
+      } else if (state.step === 'faelle3') {
+        var g3 = pruefwuenscheErzeugen();
+        note = 'Prüfwünsche Fallmenge 3: ' + g3.total + ' von ' + GOLD3_MAX_ + (g3.unavailable ? ' (Gemini nicht erreichbar, nächste Etappe versucht es wieder)' : '');
+        moveOn = g3.done || (!g3.made && !g3.unavailable);
       } else if (state.step === 'faelle') {
         var g = goldErzeugen();
         var wishes = goldRead_(c.store).cases.length;
@@ -7798,8 +8255,13 @@ function qualRun_(fresh) {
         else if (ab.done) {
           var hist2 = evalHistory_(c.store);
           hist2.runs.push(qualLean_(state.armA.run, ['per_case'])); hist2.runs.push(qualLean_(state.armB.run, ['per_case']));
-          state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run, cmp: qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
-          if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags }]).slice(-20);
+          state.result = { ab: true, split: state.split, flags: ragFlagsText_(state.ab), a: state.armA.run, b: state.armB.run,
+            cmp: state.paket4 ? qualPaired3_(state.armA.run, state.armB.run) : qualPaired_(state.armA.run.per_case, state.armB.run.per_case) };
+          if (state.paket4) { state.result.paket4 = true; state.result.flags = 'A Stand 11:07, B heute'; }
+          if (state.split === 'lockbox') hist2.lockbox = (hist2.lockbox || []).concat([{ at: new Date().toISOString(), flags: state.result.flags, paket4: !!state.paket4, fp: state.fp }]).slice(-20);
+          if (state.paket4 && state.split === 'lockbox') { // Einzelfälle der verschlossenen Hälfte nicht aufheben
+            delete state.result.a.per_case; delete state.result.b.per_case;
+          }
           state.armA = { from: 0, carry: null, run: null }; state.armB = { from: 0, carry: null, run: null };
           hist2.qual = state;
           c.store.write_(EVAL_FILE_, hist2);
@@ -7851,7 +8313,7 @@ function qualRun_(fresh) {
     // Fortschritt: nächster Schritt oder andere Zahlen als in der vorigen Etappe. Sonst zählt die Etappe als Stillstand.
     if ((state.stall || 0) < QUAL_STALL_MAX_) state.stall = moveOn || note !== state.lastNote ? 0 : (state.stall || 0) + 1;
     state.lastNote = note;
-    if (moveOn) state.step = QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
+    if (moveOn) state.step = state.step === 'faelle3' ? 'messen' : QUAL_STEPS_[QUAL_STEPS_.indexOf(state.step) + 1] || 'fertig';
     state.log = (state.log || []).concat([new Date().toISOString().slice(11, 16) + ' ' + note]).slice(-30);
     state.at = new Date().toISOString();
     qualSave_(c.store, state); // noch unter der Sperre
@@ -7872,14 +8334,15 @@ function qualAbStage_(c, state) {
   var stopped = '', planned = null;
   var step = function (arm, other, flags, to, deadline) {
     var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, split: state.split, flags: flags, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: true,
-      to: to, save: false, deadline: deadline, label: 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
+      set: state.set || 2, funnel: !!state.paket4, to: to, save: false, deadline: deadline,
+      label: state.paket4 ? 'Paket 4 ' + (flags === state.ab ? 'B heute' : 'A Stand 11:07') : 'A/B ' + (flags === state.ab ? 'B ' + ragFlagsText_(flags) : 'A aus') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
     arm.from = run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
-  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, {}, null, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2);
+  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, state.armAFlags || {}, null, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2);
   if (!stopped && B.from < A.from) step(B, A, state.ab, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
@@ -8001,6 +8464,7 @@ function qualPrev_(hist, run) {
 }
 
 function qualText_(run, hist) {
+  if (run && run.paket4) return qualP4Text_(run);
   if (run && run.ab) return qualAbText_(run);
   var prev = qualPrev_(hist, run);
   var f = function (x) { return x.toFixed(2).replace('.', ','); }, m = run.metrics, lines = [evalText_(run, { runs: prev ? [prev] : [] })];
@@ -8036,6 +8500,77 @@ function qualitaetZeigen() {
   if (state.result) lines.push('', qualText_(state.result, evalHistory_(c.store)));
   Logger.log(lines.join('\n'));
   return state;
+}
+
+// ---------- Annahmeregel Paket 4 (Rat 08.12., vor dem Lauf festgelegt) ----------
+// Hauptkennzahl: Wunsch unter den ersten 10 angezeigten Treffern (wish10) auf den neuen Wünschen der Fallmenge 3, gepaart,
+// exakter Vorzeichentest (McNemar) zweiseitig p < 0,05. Kandidaten-Kennzahlen zählen nie als Gewinn.
+// Schutz: Wunsch@1 und Ticket-Stream „zugeordnet und falsch“ nicht schlechter (p < 0,1); falsches „gibt es schon“ auf
+// Neu-Fällen und mit erfundener Teilanforderung höchstens 5 % und nicht schlechter (p < 0,1) statt „nie in einem Fall“
+// (Messmethodik: die alte Regel verwirft bei Urteilsrauschen fast jeden echten Gewinn); Duplikat-Paare netto höchstens 2
+// schlechter; Laufzeit p95 höchstens 20 % länger. Gegenprobe: der Gewinn hält im untersten Drittel der Überlappung
+// Wunsch/Ticket und, wenn mindestens 10 vorhanden, bei Wünschen von Menschen. Fälle, in denen die Arme verschiedene
+// Reranker hatten (stiller Rückfall), zählen nicht.
+var QUAL_P4_RATE_MAX_ = 0.05;
+
+function qualP4Count_(pa, pb, kind, key, lower, keep) {
+  var b = 0, w = 0, n = 0, sa = 0, sb = 0;
+  Object.keys(pa || {}).forEach(function (id) {
+    var x = pa[id], y = (pb || {})[id];
+    if (!y || x._k !== kind || typeof x[key] !== 'number' || typeof y[key] !== 'number' || x._u !== y._u) return;
+    if (keep && !keep(id, x)) return;
+    n += 1; sa += x[key]; sb += y[key];
+    var d = lower ? x[key] - y[key] : y[key] - x[key];
+    if (d > 1e-9) b += 1; else if (d < -1e-9) w += 1;
+  });
+  return { key: key, kind: kind, n: n, a: n ? sa / n : null, b: n ? sb / n : null, better: b, worse: w, p: qualSignP_(b, w) };
+}
+
+function qualPaired3_(ra, rb) {
+  var pa = (ra && ra.per_case) || {}, pb = (rb && rb.per_case) || {}, skipped = 0;
+  Object.keys(pa).forEach(function (id) { if (pb[id] && pa[id]._u !== pb[id]._u) skipped += 1; });
+  var main = qualP4Count_(pa, pb, 'w', 'wish10', false);
+  var worse = function (r) { return r.n > 0 && r.worse > r.better && r.p < 0.1; };
+  var guards = [];
+  var g = function (name, r, bad) { guards.push({ name: name, row: r, bad: !!bad }); };
+  var w1 = qualP4Count_(pa, pb, 'w', 'wish1', false); g('wish1', w1, worse(w1));
+  var sw = qualP4Count_(pa, pb, 's', 'stream_wrong', true); g('stream_wrong', sw, worse(sw));
+  var nf = qualP4Count_(pa, pb, 'n', 'new_false_all', true); g('new_false_all', nf, worse(nf) || (nf.n && nf.b > QUAL_P4_RATE_MAX_));
+  var mu = qualP4Count_(pa, pb, 'w', 'wish_mut_all', true); g('wish_mut_all', mu, worse(mu) || (mu.n && mu.b > QUAL_P4_RATE_MAX_));
+  var dr = qualP4Count_(pa, pb, 'd', 'dup_recall10', false); g('dup_recall10', dr, dr.worse - dr.better > 2);
+  var pA = ra && ra.metrics ? ra.metrics.ms_p95 : null, pB = rb && rb.metrics ? rb.metrics.ms_p95 : null;
+  guards.push({ name: 'ms_p95', a: pA, b: pB, bad: typeof pA === 'number' && typeof pB === 'number' && pB > pA * 1.2 + 500 });
+  // Gegenprobe: unterstes Drittel der Überlappung und Wünsche von Menschen
+  var ovs = Object.keys(pa).filter(function (id) { return pa[id]._k === 'w' && typeof pa[id]._o === 'number'; }).map(function (id) { return pa[id]._o; }).sort(function (x, y) { return x - y; });
+  var cut = ovs.length >= 9 ? ovs[Math.floor(ovs.length / 3) - 1] : null;
+  var low = cut === null ? null : qualP4Count_(pa, pb, 'w', 'wish10', false, function (id, x) { return typeof x._o === 'number' && x._o <= cut; });
+  var hum = qualP4Count_(pa, pb, 'w', 'wish10', false, function (id, x) { return !!x._h; });
+  var consistent = (!low || low.better >= low.worse) && (hum.n < 10 || hum.better >= hum.worse);
+  var gain = main.better > main.worse && main.p < 0.05, guardBad = guards.some(function (x) { return x.bad; });
+  var verdict = gain && !guardBad && consistent ? 'angenommen' : guardBad ? 'abgelehnt: Schutzkennzahl schlechter' :
+    gain ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)' :
+    main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
+  var rows = [main, w1, sw, nf, mu, dr].concat(low ? [low] : []);
+  return { rows: rows, main: main, guards: guards, low: low, human: hum, cut: cut, skipped: skipped, accept: verdict === 'angenommen', guardBad: guardBad, verdict: verdict };
+}
+
+function qualP4Text_(res) {
+  var f = function (x) { return typeof x === 'number' ? (Math.round(x * 1000) / 1000).toFixed(3).replace('.', ',') : '–'; };
+  var cmp = res.cmp, m = cmp.main, row = function (r, name) {
+    return name + ': A ' + f(r.a) + ' → B ' + f(r.b) + ' (' + r.better + ' besser, ' + r.worse + ' schlechter, n ' + r.n + ', p ' + f(r.p) + ')';
+  };
+  var L = ['Paket-4-Messung, ' + (res.split === 'lockbox' ? 'verschlossene Hälfte' : 'Entwicklungshälfte') + ' der Fallmenge 3. A = Stand 11:07 (Pool und Reranker 60), B = heute.',
+    'Fälle: ' + res.a.cases + ', Fingerabdruck ' + res.a.case_fp + (cmp.skipped ? ', ' + cmp.skipped + ' Fälle ohne Wertung (Arme mit verschiedenem Reranker)' : ''),
+    'Hauptkennzahl ' + row(m, 'Wunsch@10'), 'Schutzkennzahlen:'];
+  cmp.guards.forEach(function (g) {
+    if (g.name === 'ms_p95') L.push('- Laufzeit p95: A ' + g.a + ' ms, B ' + g.b + ' ms' + (g.bad ? '  ← schlechter' : ''));
+    else if (g.row.n) L.push('- ' + row(g.row, EVAL_NAMES_[g.name] || g.name) + (g.bad ? '  ← schlechter' : ''));
+  });
+  if (cmp.low) L.push('Gegenprobe unterstes Drittel Überlappung (bis ' + f(cmp.cut) + '): ' + row(cmp.low, 'Wunsch@10'));
+  if (cmp.human.n) L.push('Gegenprobe Wünsche von Menschen: ' + row(cmp.human, 'Wunsch@10'));
+  L.push('Ergebnis nach der vorab festgelegten Regel: ' + cmp.verdict + '.');
+  L.push('Wo das richtige Ticket verloren geht: diagnoseBericht (Diagnose.gs), teilbar ohne Firmendaten.');
+  return L.join('\n');
 }
 
 // ======================================================= Services.gs
