@@ -524,7 +524,7 @@ function qualP4Count_(pa, pb, kind, key, lower, keep) {
   var b = 0, w = 0, n = 0, sa = 0, sb = 0;
   Object.keys(pa || {}).forEach(function (id) {
     var x = pa[id], y = (pb || {})[id];
-    if (!y || x._k !== kind || typeof x[key] !== 'number' || typeof y[key] !== 'number' || x._u !== y._u) return;
+    if (!y || (Array.isArray(kind) ? kind.indexOf(x._k) < 0 : x._k !== kind) || typeof x[key] !== 'number' || typeof y[key] !== 'number' || x._u !== y._u) return;
     if (keep && !keep(id, x)) return;
     n += 1; sa += x[key]; sb += y[key];
     var d = lower ? x[key] - y[key] : y[key] - x[key];
@@ -536,14 +536,16 @@ function qualP4Count_(pa, pb, kind, key, lower, keep) {
 function qualPaired3_(ra, rb, mainKey) { // mainKey: Haupt-Kennzahl der Wünsche (ohne: wish10; Urteilstest: wish_own_all)
   var pa = (ra && ra.per_case) || {}, pb = (rb && rb.per_case) || {}, skipped = 0;
   Object.keys(pa).forEach(function (id) { if (pb[id] && pa[id]._u !== pb[id]._u) skipped += 1; });
-  var main = qualP4Count_(pa, pb, 'w', mainKey || 'wish10', false);
+  // Urteilstest: Wünsche und ganze Tickets als Wunsch (l) zusammen; gibt es keine l-Fälle, ist es dasselbe wie nur 'w'
+  var main = qualP4Count_(pa, pb, mainKey === 'wish_own_all' ? ['w', 'l'] : 'w', mainKey || 'wish10', false);
   var worse = function (r) { return r.n > 0 && r.worse > r.better && r.p < 0.1; };
   var guards = [];
   var g = function (name, r, bad) { guards.push({ name: name, row: r, bad: !!bad }); };
   var w1 = qualP4Count_(pa, pb, 'w', 'wish1', false); g('wish1', w1, worse(w1));
   var sw = qualP4Count_(pa, pb, 's', 'stream_wrong', true); g('stream_wrong', sw, worse(sw));
   var nf = qualP4Count_(pa, pb, 'n', 'new_false_all', true); g('new_false_all', nf, worse(nf) || (nf.n && nf.b > QUAL_P4_RATE_MAX_));
-  var mu = qualP4Count_(pa, pb, 'w', 'wish_mut_all', true); g('wish_mut_all', mu, worse(mu) || (mu.n && mu.b > QUAL_P4_RATE_MAX_));
+  var lf = qualP4Count_(pa, pb, 'l', 'live_false_all', true); if (lf.n) g('live_false_all', lf, worse(lf) || lf.b > QUAL_P4_RATE_MAX_); // Ticket als Wunsch ohne eigenes Ticket
+  var mu = qualP4Count_(pa, pb, ['w', 'l'], 'wish_mut_all', true); g('wish_mut_all', mu, worse(mu) || (mu.n && mu.b > QUAL_P4_RATE_MAX_));
   var dr = qualP4Count_(pa, pb, 'd', 'dup_recall10', false); g('dup_recall10', dr, dr.worse - dr.better > 2);
   var nv = qualP4Count_(pa, pb, 'n', 'new_vec_dup', true); g('new_vec_dup', nv, worse(nv)); // Neu-Fall: erster Treffer als Duplikat eingestuft
   // Ranking-Lauf (OvRank.gs): Stream der Wünsche, Erkennung vorhandener Teilanforderungen (Urteil zitiert das eigene Ticket)
@@ -566,5 +568,8 @@ function qualPaired3_(ra, rb, mainKey) { // mainKey: Haupt-Kennzahl der Wünsche
     gain ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)' :
     main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
   var rows = [main, w1, sw, nf, mu, dr, nv, ws, oc].concat(low ? [low] : []);
+  // Ticket als Wunsch (Urteilstest): nur Anzeige, die Schutzwirkung steckt in main und wish_mut_all
+  var lo = qualP4Count_(pa, pb, 'l', 'live_own_all', false), lm = qualP4Count_(pa, pb, 'l', 'live_mut_all', true);
+  if (lo.n) rows.push(lo, lm);
   return { rows: rows, main: main, guards: guards, low: low, human: hum, cut: cut, skipped: skipped, accept: verdict === 'angenommen', guardBad: guardBad, verdict: verdict };
 }

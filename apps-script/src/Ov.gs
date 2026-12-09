@@ -701,10 +701,11 @@ function ovAbPhase_(c, st, deadline, split) {
     v = st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
       limit: split === 'lockbox' ? st.lockLimit || 0 : 0 };
     if (urt) {
-      // Urteilstest: beide Arme ohne Listenstufe (Urteil nutzt die ursprünglichen Kandidaten), nur Wünsche und Neu-Fälle,
-      // Gegenprobe des Urteils auf jedem Wunsch
-      var noList = function (cfg) { var x = JSON.parse(JSON.stringify(cfg)); delete x.lm; delete x.ln; delete x.lb; return x; };
-      v.ov = noList(st.winner.cfg); v.ovA = noList(st.base); v.pick = { w: OVR_URTEIL_.w, n: OVR_URTEIL_.n }; v.probeAll = true;
+      // Urteilstest: beide Arme ohne Listenstufe (Urteil nutzt die ursprünglichen Kandidaten), Wünsche, Neu-Fälle und ganze
+      // Tickets als Wunsch (l, wie ein Test in der App), Gegenprobe des Urteils auf jedem Wunsch
+      // mit one hängen die Kandidaten des Urteils an der Listenstufe: dann den vollen Weg messen
+      var noList = function (cfg) { var x = JSON.parse(JSON.stringify(cfg)); if (!x.one) { delete x.lm; delete x.ln; delete x.lb; } return x; };
+      v.ov = noList(st.winner.cfg); v.ovA = noList(st.base); v.pick = { w: OVR_URTEIL_.w, n: OVR_URTEIL_.n, l: OVR_URTEIL_.l }; v.probeAll = true;
     }
   }
   var r = qualAbStage_(c, v);
@@ -747,7 +748,7 @@ function ovAbPhase_(c, st, deadline, split) {
  */
 // falsches „gibt es schon“ ohne jede Toleranz (Urteilstest). wish_false_dup_app (Nachbarticket statt eigenem) nicht: ein
 // nicht verlinktes echtes Duplikat im Bestand macht „gibt es schon“ dort teils richtig; es gilt die übliche Regel (Measure.gs).
-var OV_FALSE_KEYS_ = ['new_false_all', 'wish_mut_all'];
+var OV_FALSE_KEYS_ = ['new_false_all', 'wish_mut_all', 'live_false_all'];
 function ovAccept_(cmp, split, required, minN, opts) {
   opts = opts || {};
   minN = minN || 0;

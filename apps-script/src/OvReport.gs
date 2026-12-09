@@ -33,6 +33,7 @@ var OV_T_ = {
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
     'Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
+    'Schritte ganze Teile je Fall länger dreitausend Zeichen eigenes Kandidaten Teil belegt Leitplanke gekappt Anforderung außerhalb Platz eins alle gibt es mit neuer fälschlich als ' +
     'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
     'fehlt Mischung Anteil Einstellung mit Erster zweiter gemeinsamem gemeinsamen Danach erst echt v Fällen jederzeit aktiven mindestens aktivierte über',
@@ -168,6 +169,18 @@ function ovAbText_(L, name, r) {
     '; stream wrong A ' + ovP_(a.stream_wrong) + ', B ' + ovP_(b.stream_wrong) + '; new false all A ' + ovP_(a.new_false_all) + ', B ' + ovP_(b.new_false_all));
   if (typeof a.wish_own_cited === 'number' || typeof b.wish_own_cited === 'number') L.push('  wish own cited A ' + ovP_(a.wish_own_cited) + ', B ' + ovP_(b.wish_own_cited) +
     '; wish mut all A ' + ovP_(a.wish_mut_all) + ', B ' + ovP_(b.wish_mut_all) + '; wish stream wrong A ' + ovP_(a.wish_stream_wrong) + ', B ' + ovP_(b.wish_stream_wrong));
+  // Urteilstest: die Schritte des Urteils, getrennt für ganze Tickets als Wunsch (wie ein Test in der App) und für Wünsche
+  var dec = function (x) { return typeof x === 'number' ? (Math.round(x * 10) / 10).toFixed(1).replace('.', ',') : 'kein Wert'; };
+  [['l', 'Ticket als Wunsch'], ['w', 'Wunsch']].forEach(function (s) {
+    var k = function (x) { return s[0] + '_' + x; };
+    if (typeof a[k('parts')] !== 'number' && typeof b[k('parts')] !== 'number') return;
+    L.push('  ' + s[1] + ' Schritte: Teile je Fall A ' + dec(a[k('parts')]) + ', B ' + dec(b[k('parts')]) + '; eigenes Ticket unter den Kandidaten je Teil A ' +
+      ovP_(a[k('cand')]) + ', B ' + ovP_(b[k('cand')]) + '; Teil mit eigenem Ticket belegt A ' + ovP_(a[k('part_own')]) + ', B ' + ovP_(b[k('part_own')]) +
+      '; von der Leitplanke gekappt A ' + ovP_(a[k('capped')]) + ', B ' + ovP_(b[k('capped')]) + '; Anforderung außerhalb der Teile A ' + ovP_(a[k('rest')]) + ', B ' + ovP_(b[k('rest')]));
+  });
+  if (typeof a.live_own_all === 'number' || typeof b.live_own_all === 'number') L.push('  Ticket als Wunsch: Platz eins A ' + ovP_(a.live1) + ', B ' + ovP_(b.live1) +
+    '; alle gibt es schon A ' + ovP_(a.live_own_all) + ', B ' + ovP_(b.live_own_all) + '; mit neuer Anforderung fälschlich alle gibt es schon A ' + ovP_(a.live_mut_all) + ', B ' + ovP_(b.live_mut_all) +
+    '; ohne eigenes Ticket fälschlich alle gibt es schon A ' + ovP_(a.live_false_all) + ', B ' + ovP_(b.live_false_all) + '; länger als dreitausend Zeichen ' + ovP_(b.l_long));
   L.push('  Laufzeit p95 ms A ' + (a.ms_p95 || 0) + ', B ' + (b.ms_p95 || 0) + (a.ms_full_p95 || b.ms_full_p95 ? '; Ende zu Ende mit Urteil A ' + (a.ms_full_p95 || 0) + ', B ' + (b.ms_full_p95 || 0) : ''));
   var bad = (r.guards || []).filter(function (g) { return g.bad; }).map(function (g) { return g.name.replace(/_/g, ' '); });
   if (bad.length) L.push('  Schutzkennzahl schlechter: ' + bad.join(', '));
@@ -205,7 +218,7 @@ function ovRankReportText_(st, interim) {
       (qw !== null ? ', Gewinner ' + cent(qw) + ' Cent' : '') + '. Bei ' + OVR_LOAD_DAY_ + ' Anfragen am Tag etwa ' + mon(qb) + ' Dollar im Monat' +
       (qw !== null ? ' heute, ' + mon(qw) + ' Dollar mit dem Gewinner' : '') + ' (ohne Einbettung und übrige Gemini-Aufrufe der Suche)');
   }
-  if (st.quick === 'urteil') L.push('Urteilstest: feste Variante, ohne Auswahl, gepaart auf der Entwicklungshälfte, Haupt Kennzahl Gegenprobe abgedeckt mit eigenem Ticket');
+  if (st.quick === 'urteil') L.push('Urteilstest: feste Variante, ohne Auswahl, gepaart auf der Entwicklungshälfte, Haupt Kennzahl Gegenprobe abgedeckt mit eigenem Ticket, für Wünsche und ganze Tickets als Wunsch');
   else if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
   if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
   if (st.lock4) {

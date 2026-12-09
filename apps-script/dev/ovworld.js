@@ -200,7 +200,9 @@ function gemini(prompt, model, opts) {
       items.push(best ? { part: +m[1], verdict: 'identisch', source: +best, quote: cands[best].replace(/\s+/g, ' ').trim().slice(0, 40), same: ['object'] }
         : { part: +m[1], verdict: 'kein_treffer' });
     });
-    return { items };
+    // wie Gemini: eine angehängte Anforderung des Wunsches, die keine Teilanforderung ist, steht in missing
+    const partsText = parts[1] || '', missing = wish.split(/(?<=\.)\s+/).filter((x) => /^(Zusätzlich|Außerdem) /.test(x) && partsText.indexOf(x.slice(0, 30)) < 0);
+    return { items, missing };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
   return {};

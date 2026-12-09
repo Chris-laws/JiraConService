@@ -65,6 +65,59 @@ module.exports = function (test) {
     assert.ok(rt.RQ_REF_RX_.test('Das soll auch für Österreich gelten') && !rt.RQ_REF_RX_.test('Das Bestellsystem soll Feiertage kennen'));
   });
 
+  test('Urteil v2: ganzes Ticket als Wunsch (lang, viele Teile) darf „gibt es schon“ heißen, wenn die KI nichts außerhalb der Teile sieht', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    let missing = [];
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
+    rt.rqMatchLlm_ = (cc, parts) => { const out = parts.map(() => ({ verdict: 'identisch', row, quote: 'x', same: [] })); out.missing = missing; return out; };
+    const parts = [1, 2, 3, 4, 5, 6].map((i) => ({ text: 'Teil ' + i, fields: {} }));
+    const long = 'Ticket als Wunsch. '.repeat(200); // 3800 Zeichen: über der alten Grenze von 3000
+    const run = (opts) => rt.requirementsAnalyse_(c, long, [], [], rt.RAG_SOURCES_, Object.assign({ parts }, opts));
+    const ok = run({ rq: 2 });
+    assert.strictEqual(ok.overall.state, 'abgedeckt', JSON.stringify(ok.overall));
+    assert.deepStrictEqual(ok.cands.length, 6, 'Kandidaten je Teil für die Messung');
+    missing = ['Freigabe durch die Bereichsleitung'];
+    const rest = run({ rq: 2 });
+    assert.strictEqual(rest.overall.state, 'teilweise');
+    assert.strictEqual(rest.overall.capped, 'rest');
+    assert.ok(/Bereichsleitung/.test(rest.overall.label), rest.overall.label);
+    missing = null; // KI nannte nichts: wie bisher gekappt
+    assert.strictEqual(run({ rq: 2 }).overall.capped, 'lang');
+    missing = [];
+    const v1 = run({}); // Urteil v1 unverändert: langer Text bleibt gekappt
+    assert.strictEqual(v1.overall.state, 'teilweise');
+    assert.strictEqual(v1.overall.capped, 'lang');
+    const short = rt.requirementsAnalyse_(c, 'Kurzer Wunsch.', [], [], rt.RAG_SOURCES_, { parts: parts.slice(0, 2), rq: 2 });
+    assert.strictEqual(short.overall.state, 'abgedeckt');
+    missing = ['etwas anderes'];
+    assert.strictEqual(rt.requirementsAnalyse_(c, 'Kurzer Wunsch.', [], [], rt.RAG_SOURCES_, { parts: parts.slice(0, 2), rq: 2 }).overall.state, 'teilweise',
+      'auch kurz: sieht die KI eine weitere Anforderung, nie „gibt es schon“');
+  });
+
+  test('Ticket als Wunsch: Text wie eingefügt (ohne HTML), mit Platz für die Zusatzanforderung unter der Grenze, Ticket und Verlinkte ausgeblendet', () => {
+    const rt = rankWorld().rt;
+    const body = '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag, siehe ADFCR-77.&lt;/p&gt; ' + 'Mehr Text. '.repeat(700);
+    const x = rt.evalLiveCase_({ 'ADFCR-5': { title: 'Feiertage', body } }, { id: 'ADFCR-5', hide: ['jira:ADFCR-5', 'jira:ADFCR-77'] });
+    assert.ok(!/&lt;|<p/.test(x.text) && /Feiertage je Land/.test(x.text) && /\[Ticket\]/.test(x.text), x.text.slice(0, 120));
+    const longest = Math.max(...rt.EVAL_MUTATIONS_.concat(rt.EVAL_MUTATIONS_REAL_).map((m) => m.length));
+    assert.ok(x.text.length + longest + 2 < rt.RQ_WISH_CHARS_, 'Ticket plus Zusatz unter der Grenze: ' + x.text.length);
+    assert.strictEqual(rt.evalMutate_(x, true).length < rt.RQ_WISH_CHARS_, true);
+    assert.strictEqual(x.kind, 'l');
+    assert.strictEqual(x.dups, false);
+    assert.strictEqual(JSON.stringify(x.without), '["jira:ADFCR-5","jira:ADFCR-77"]');
+    assert.strictEqual(x.hide.length, 0, 'die Suche sieht das Ticket wie in der App');
+  });
+
+  test('Urteil v2: Prompt fragt nach Anforderungen außerhalb der Teile, Antwort wird gelesen', () => {
+    const rt = rankWorld().rt, seen = [];
+    const ans = (p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }], missing: ['  - Export als Excel; '] });
+    const out = rt.rqMatchLlm_(fakeC(ans, seen), PARTS.slice(0, 1), [[ROW1]], { rq: 2, wish: 'w' });
+    assert.ok(/"missing"/.test(seen[0]) && /in keiner Teilanforderung/.test(seen[0]));
+    assert.strictEqual(JSON.stringify(out.missing), '["Export als Excel"]');
+    const v1 = rt.rqMatchLlm_(fakeC(ans, []), PARTS.slice(0, 1), [[ROW1]], {});
+    assert.strictEqual(v1.missing, undefined, 'v1 unverändert');
+  });
+
   test('Belege ohne HTML: als Text kodierte Tags (Jira) verschwinden aus Beleg und Prompt', () => {
     const rt = rankWorld().rt, seen = [];
     const row = { source: 'jira', doc_id: 'ADFCR-3', title: 'T', heading: '', text: '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag.&lt;/p&gt;' };
@@ -132,7 +185,15 @@ module.exports = function (test) {
     assert.ok((w.log.models['gemini-3.8-flash'] || 0) <= 4, 'Messung ohne Listenstufe: ' + JSON.stringify(w.log.models));
     const r = st.valResult;
     assert.strictEqual(r.main.key, 'wish_own_all');
-    assert.strictEqual(r.b.cases, rt.OVR_URTEIL_.w + rt.OVR_URTEIL_.n, 'nur die gewählten Fälle');
+    assert.strictEqual(r.b.cases, rt.OVR_URTEIL_.w + rt.OVR_URTEIL_.n + rt.OVR_URTEIL_.l, 'nur die gewählten Fälle');
+    // ganze Tickets als Wunsch, wie Chris' Test in der App: jeder Schritt gemessen
+    const bm = r.b.metrics, am = r.a.metrics;
+    ['live1', 'live_own_all', 'live_mut_all', 'live_false_all', 'l_long', 'l_parts', 'l_cand', 'l_part_own', 'l_capped', 'l_rest', 'w_cand', 'w_part_own'].forEach((k) => assert.strictEqual(typeof bm[k], 'number', k + ' ' + JSON.stringify(bm)));
+    assert.ok(bm.live_own_all > am.live_own_all, 'v2 erkennt das ganze Ticket öfter: ' + am.live_own_all + ' → ' + bm.live_own_all);
+    assert.strictEqual(bm.live_mut_all, 0, 'Ticket plus erfundene Anforderung nie „gibt es schon“');
+    assert.strictEqual(bm.live_false_all, 0, 'ohne eigenes Ticket nie „gibt es schon“');
+    assert.ok(bm.l_cand > 0.9, 'eigenes Ticket unter den Kandidaten: ' + bm.l_cand);
+    assert.ok(bm.wish1 === am.wish1 && typeof bm.wish1 === 'number', 'Ticket-Fälle zählen nicht in die Wunsch-Kennzahlen');
     assert.ok(typeof r.b.metrics.wish_own_all === 'number' && typeof r.b.metrics.new_false_all === 'number', JSON.stringify(r.b.metrics));
     assert.ok(w.log.prompts.some((p) => /Prüfe für jede Teilanforderung eines Wunsches/.test(p)), 'Arm B nutzt Urteil v2');
     const now = w.file('reqalign-ov-active.json');
@@ -143,7 +204,7 @@ module.exports = function (test) {
     assert.strictEqual(now.prev.cfg.lm, 'gemini-3.8-flash', 'Rückweg auf den Stand davor');
     assert.strictEqual(now.prev.cfg.rq, undefined);
     const text = rt.overnightReport();
-    assert.ok(/Urteilstest/.test(text) && /wish own all A/.test(text), text);
+    assert.ok(/Urteilstest/.test(text) && /wish own all A/.test(text) && /Ticket als Wunsch Schritte: Teile je Fall/.test(text), text);
     assert.strictEqual(rt.diagSelfCheck_(text.split('\n\n')[0]).replaced, 0, text);
   });
 

@@ -39,7 +39,9 @@ var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_m
   'wish_stream_wrong', 'stream_top', 'stream_wrong', 'stream_major_t', 'wish_own_cited', 'wish_own_all', 'wish_mut_all', 'dup_app_link', 'dup_app_all',
   'wish_app_teilweise', 'wish_app_neu', 'wish_app_unklar', 'wish_app_widerspruch', 'wish_app_ki', 'wish_app_capped',
   // seit Paket 4 (Fallmenge 3): Neu-Fälle mit echten Tickets
-  'new_false_all', 'new_vec_dup', 'new_app_neu'];
+  'new_false_all', 'new_vec_dup', 'new_app_neu',
+  // seit 09.12. abends (Urteilstest wie in der App): ganzes Ticket als Wunsch (l) und die Schritte des Urteils je Fall
+  'live1', 'live10', 'live_own_all', 'live_mut_all', 'live_false_all', 'l_long', 'l_parts', 'l_cand', 'l_part_own', 'l_capped', 'l_rest', 'w_parts', 'w_cand', 'w_part_own', 'w_capped', 'w_rest'];
 var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
   wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
@@ -53,7 +55,15 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   wish_app_widerspruch: 'Urteil ohne eigenes Ticket: Widerspruch', wish_app_ki: 'Urteil ohne eigenes Ticket ganz mit KI (Zerlegen und Abgleich)',
   wish_app_capped: 'Urteil ohne eigenes Ticket: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt',
   new_false_all: 'Neu-Fall (echtes Ticket, Verlinkte ausgeblendet): fälschlich „Alle Teilanforderungen gibt es schon“',
-  new_vec_dup: 'Neu-Fall: erster Treffer in der Vektor-Stufe „Duplikat“ (Angabe)', new_app_neu: 'Neu-Fall: Urteil „neu“ (Angabe)' };
+  new_vec_dup: 'Neu-Fall: erster Treffer in der Vektor-Stufe „Duplikat“ (Angabe)', new_app_neu: 'Neu-Fall: Urteil „neu“ (Angabe)',
+  live1: 'Ticket als Wunsch: eigenes Ticket auf Platz 1', live10: 'Ticket als Wunsch: eigenes Ticket unter den ersten 10',
+  live_own_all: 'Ticket als Wunsch: „Alle Teilanforderungen gibt es schon“', live_false_all: 'Ticket als Wunsch, Ticket und Verlinkte ausgeblendet: fälschlich „Alle gibt es schon“',
+  l_long: 'Ticket als Wunsch länger als 3000 Zeichen (früher immer gekappt)', live_mut_all: 'Ticket als Wunsch plus neue Anforderung: fälschlich „Alle gibt es schon“',
+  l_parts: 'Ticket als Wunsch, Schritt 1: Teilanforderungen je Fall (Mittel)', l_cand: 'Schritt 2: eigenes Ticket unter den Kandidaten des Teils (Anteil der Teile)',
+  l_part_own: 'Schritt 3: Teil „gibt es schon“ mit eigenem Ticket belegt (Anteil der Teile)', l_capped: 'Schritt 4: „Alle gibt es schon“ von der Leitplanke auf teilweise gesetzt',
+  l_rest: 'Schritt 4: KI sieht im Wunsch eine Anforderung außerhalb der Teile',
+  w_parts: 'Wunsch, Schritt 1: Teilanforderungen je Fall (Mittel)', w_cand: 'Wunsch, Schritt 2: eigenes Ticket unter den Kandidaten des Teils',
+  w_part_own: 'Wunsch, Schritt 3: Teil mit eigenem Ticket belegt', w_capped: 'Wunsch, Schritt 4: von der Leitplanke gekappt', w_rest: 'Wunsch, Schritt 4: Anforderung außerhalb der Teile' };
 
 // Gegenprobe des Urteils (Rat 08.12., M4): auf einer festen Teilmenge der Fallmenge 3, beide Arme dieselben Fälle.
 var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
@@ -95,6 +105,32 @@ function evalMutParts_(c, text) {
   try { parts = rqSplitLlm_(c, text); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; return null; }
   try { cache.put(key, JSON.stringify(parts), 21600); } catch (e3) { /* egal */ }
   return parts;
+}
+
+/**
+ * Ticket als Wunsch (Urteilstest, wie Chris' Test in der App): der ganze Text des Tickets, so lang wie die App ihn nimmt
+ * (Rag.gs, 6000 Zeichen), Nummern maskiert. Das Ticket bleibt im Bestand; richtig ist „gibt es schon“ mit ihm.
+ */
+function evalLiveCase_(have, x) {
+  var d = have[x.id], gold = {}, room = 0;
+  gold['jira:' + x.id] = 2;
+  // Platz für die längste Zusatzanforderung der Gegenprobe: auch Ticket plus Zusatz bleibt unter der Grenze und wird ganz geprüft
+  EVAL_MUTATIONS_.concat(EVAL_MUTATIONS_REAL_).forEach(function (m) { room = Math.max(room, m.length + 2); });
+  // gelesener Text wie beim Einfügen aus Jira (ohne kodiertes HTML), Nummern maskiert
+  var t = rqPlain_(String(d ? d.title + '\n' + d.body : x.text)).replace(RAG_KEY_, '[Ticket]').trim().slice(0, RQ_WISH_CHARS_ - 1 - room);
+  // hide leer: die Suche sieht das Ticket wie in der App. without: das Ticket und alle verlinkten, für das Urteil ohne eigenes Ticket
+  return { id: 'l:' + x.id, kind: 'l', wish: true, from: x.id, text: t, gold: gold, stream: null, dups: false, hide: [], without: x.hide || ['jira:' + x.id] };
+}
+
+/** Schritte des Urteils für das eigene Ticket: Zerlegung, Kandidaten je Teil, Belege je Teil, Leitplanke. */
+function evalSteps_(pts, from, pre) {
+  var key = 'jira:' + from, n = pts.items.length || 1, cands = pts.cands || [], o = {};
+  o[pre + '_parts'] = pts.items.length;
+  o[pre + '_cand'] = pts.items.filter(function (it, i) { return (cands[i] || []).indexOf(key) >= 0; }).length / n;
+  o[pre + '_part_own'] = pts.items.filter(function (it) { return it.verdict === 'identisch' && it.ref && it.ref.source + ':' + it.ref.id === key; }).length / n;
+  o[pre + '_capped'] = pts.overall.capped ? 1 : 0;
+  o[pre + '_rest'] = pts.missing && pts.missing.length ? 1 : 0;
+  return o;
 }
 
 /**
@@ -493,12 +529,22 @@ function evalRun_(c, opts) {
   var built = opts.built || c.corpus.build_();
   var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (opts.pick) { // nur diese Arten, je Art gleichmäßig gestreut, in der Reihenfolge der Fallmenge (Urteilstest)
-    var keep = {};
+    var keep = {}, live = [], haveL = {};
+    // l: Ticket als Wunsch, aus den Stream-Fällen (Tickets ohne Duplikat-Link) mit genug Text
+    if (opts.pick.l) built.docs.forEach(function (d) { if (d.source === 'jira') haveL[d.id] = d; });
     Object.keys(opts.pick).forEach(function (kd) {
-      var of = cases.filter(function (x) { return x.kind === kd; }), m = Math.min(of.length, opts.pick[kd]);
-      for (var pi = 0; pi < m; pi++) keep[of[Math.floor(pi * of.length / m)].id] = true;
+      var of = cases.filter(function (x) { return kd === 'l' ? x.kind === 's' && haveL[x.id] && String(haveL[x.id].body || '').length >= GOLD_MIN_CHARS_ : x.kind === kd; });
+      // l: lange Tickets zuerst (über 3000 Zeichen kappte das alte Urteil immer), je Gruppe gleichmäßig gestreut
+      var m = Math.min(of.length, opts.pick[kd]), grp = [of];
+      if (kd === 'l') { var lg = function (x) { return String(haveL[x.id].body || '').length > 3000; }; grp = [of.filter(lg), of.filter(function (x) { return !lg(x); })]; }
+      grp.forEach(function (g, gi) {
+        var mg = gi === 0 ? Math.min(m, g.length) : m - Math.min(m, grp[0].length); // erst lange, den Rest aus den übrigen
+        for (var pi = 0; pi < mg; pi++) { var px = g[Math.floor(pi * g.length / mg)]; if (kd === 'l') live.push(evalLiveCase_(haveL, px)); else keep[px.id] = true; }
+      });
     });
     cases = cases.filter(function (x) { return keep[x.id]; });
+    var base = cases.length; // eingestreut, damit eine abgebrochene Etappe nicht nur eine Art trifft
+    for (var lj = 0; lj < live.length; lj++) cases.splice(Math.floor((lj + 0.5) * base / live.length) + lj, 0, live[lj]);
   }
   if (opts.limit && cases.length > opts.limit) { // gleichmäßig gestreute Auswahl, gleich für beide Arme
     var all0 = cases; cases = [];
@@ -618,16 +664,32 @@ function evalRun_(c, opts) {
       // Wunsch ohne passendes Ticket: richtig ist „neu“ (kein Duplikat, nichts Ähnliches)
       add({ none_new: hits.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
     } else if (cs.wish) {
-      add({ wish_cand: cand.indexOf('jira:' + cs.from) >= 0 ? 1 : 0 });
       var pos = ranked.indexOf('jira:' + cs.from) + 1, all = [];
-      rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (all.indexOf(k) < 0) all.push(k); });
-      var raw = all.indexOf('jira:' + cs.from) + 1;
-      add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
-      add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
-      if (!(pos && pos <= 10) && wishMisses.length < EVAL_MISSES_) wishMisses.push(cs.from);
+      if (cs.kind === 'l') add({ live1: pos === 1 ? 1 : 0, live10: pos && pos <= 10 ? 1 : 0 }); // Ticket als Wunsch: nicht in die Wunsch-Kennzahlen
+      else {
+        add({ wish_cand: cand.indexOf('jira:' + cs.from) >= 0 ? 1 : 0 });
+        rr.rows.forEach(function (r) { var k = r.source + ':' + r.doc_id; if (all.indexOf(k) < 0) all.push(k); });
+        var raw = all.indexOf('jira:' + cs.from) + 1;
+        add({ wish_found10: raw && raw <= 10 ? 1 : 0 });
+        add({ wish1: pos === 1 ? 1 : 0, wish5: pos && pos <= 5 ? 1 : 0, wish10: pos && pos <= 10 ? 1 : 0, wish_mrr: pos && pos <= 10 ? 1 / pos : 0 });
+        if (!(pos && pos <= 10) && wishMisses.length < EVAL_MISSES_) wishMisses.push(cs.from);
+      }
       // Als wäre der Wunsch neu: das eigene Ticket aus denselben Treffern nehmen (keine weitere Anfrage). Ohne verlinktes
       // Duplikat ist dann „gibt es schon“ falsch. Misst die gefährlichste Fehlaussage der App.
-      if (!cs.dups) {
+      if (cs.kind === 'l') {
+        // Ticket als Wunsch, das Ticket und alle verlinkten ausgeblendet: richtig ist nicht „gibt es schon“. Prüft die
+        // Lockerung für lange Wünsche (Urteil v2) auf der Fehlerseite, mit dem vollen Text wie in der App.
+        if (opts.verdict !== false && mode === 'neu') {
+          var hl = {};
+          cs.without.forEach(function (k) { hl[k] = true; });
+          var lRows = rr.orig.filter(function (r) { return !hl[r.source + ':' + r.doc_id]; });
+          try {
+            var tl = Date.now(), pl = requirementsAnalyse_(c, cs.text, lRows, groupHits_(lRows, th, found, rr.used !== 'none'), RAG_SOURCES_, vo({ exclude: cs.without }));
+            add({ live_false_all: pl.overall.state === 'abgedeckt' ? 1 : 0 });
+            stage('verdict', Date.now() - tl); full(tl);
+          } catch (excL) { if (!(excL instanceof LlmUnavailable)) throw excL; }
+        }
+      } else if (!cs.dups) {
         var held = groupHits_(rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); }), th, found, rr.used !== 'none');
         add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
           wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
@@ -656,9 +718,13 @@ function evalRun_(c, opts) {
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
           add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          add(evalSteps_(own, cs.from, cs.kind === 'l' ? 'l' : 'w'));
+          if (cs.kind === 'l') add({ l_long: String(cs.text).length > 3000 ? 1 : 0 });
+          if (cs.kind === 'l') add({ live_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
           var mt = evalMutate_(cs, opts.probeAll), mp = opts.probeAll ? evalMutParts_(c, mt) : null;
           var mut = requirementsAnalyse_(c, mt, rr.orig, hits, RAG_SOURCES_, rqo(mp ? { parts: mp } : {}));
           add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0 });
+          if (cs.kind === 'l') add({ live_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0 });
         } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).

@@ -26,8 +26,8 @@ var OVR_QUICK_ = { lm: 'gemini-3.8-flash', ln: 30, lb: 0.5, hours: 1.5, llm: 600
 // Urteilstest (09.12.2026): B = aktiver Weg + Urteil v2 (rq 2), gepaart auf der Entwicklungshälfte, Haupt-Kennzahl
 // „Alle Teilanforderungen gibt es schon“ mit eigenem Ticket (Gegenprobe). Gemessen ohne Listenstufe (ändert das Urteil
 // nicht, spart Zeit); aktiviert wird der volle aktive Weg mit rq 2. Fälle: w Wünsche, n Neu-Fälle.
-var OVR_URTEIL_ = { hours: 2, llm: 3000, usd: 6, w: 24, n: 12 }; // n 12: Puffer über der Mindestzahl 10 je Schutzkennzahl
-var OVR_URTEIL_REQ_ = ['wish1', 'new_false_all', 'wish_mut_all', 'wish_false_dup_app', 'new_vec_dup', 'wish_own_cited', 'ms_p95', 'ms_full_p95'];
+var OVR_URTEIL_ = { hours: 2.5, llm: 3000, usd: 6, w: 24, n: 12, l: 14 }; // n 12: Puffer über der Mindestzahl 10; l: ganze Tickets als Wunsch
+var OVR_URTEIL_REQ_ = ['wish1', 'new_false_all', 'wish_mut_all', 'live_false_all', 'wish_false_dup_app', 'new_vec_dup', 'wish_own_cited', 'ms_p95', 'ms_full_p95'];
 var OVR_HOURS_ = 16;                 // Zeitbudget des Laufs (höchstens; erwartet etwa 10 Stunden)
 var OVR_CAP_ = { llm: 30000, usd: 65 }; // harte Grenze: Gemini-Aufrufe und geschätzte Dollar (Listenpreise, vorsichtig)
 var OVR_SEL_SHARE_ = 0.4;            // höchstens dieser Anteil der Dollar-Grenze für die Auswahl; der Rest bleibt für Validierung und Lockbox
@@ -141,7 +141,7 @@ function ovrStart_(quick) {
     ovLog_(st, (urt ? 'Urteilstest' : quick ? 'Kurzer Ranking-Test' : 'Ranking-Lauf') + ', Grundlage ' + st.baseName);
     ovSave_(c.store, st);
   } finally { lock.releaseLock(); }
-  if (quick === 'urteil') Logger.log('Urteilstest gestartet (etwa 75 bis 110 Minuten, ' + (OVR_URTEIL_.w + OVR_URTEIL_.n) + ' Fälle, Kosten höchstens ' + OVR_URTEIL_.usd +
+  if (quick === 'urteil') Logger.log('Urteilstest gestartet (etwa 100 bis 140 Minuten, ' + (OVR_URTEIL_.w + OVR_URTEIL_.n + OVR_URTEIL_.l) + ' Fälle, Kosten höchstens ' + OVR_URTEIL_.usd +
     ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
   else Logger.log(quick ? 'Kurzer Ranking-Test gestartet (etwa eine Stunde, Kosten höchstens ' + OVR_QUICK_.usd + ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.'
     : 'Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden, höchstens ' + OVR_HOURS_ + ' Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
