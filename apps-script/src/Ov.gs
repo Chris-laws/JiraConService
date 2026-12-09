@@ -35,11 +35,13 @@ var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
 var OV_COST_MAX_ = { rq: 30000, llm: 8000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
+var OVR_GUARD_MIN_ = 10;         // Ranking-Lauf: so viele Fälle braucht eine Pflicht-Schutzkennzahl auf der Entwicklungshälfte
+var OV_ACT_MIN_MS_ = 150000;     // so viel Restzeit braucht die Aktivierung (Integrations- und Rauchtest)
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
 /** Startet den Nachtlauf. Läuft danach von selbst bis zum Ende (Zeitauslöser). */
-function overnightStart() { return ovRun_('start'); }
+function overnightStart() { ovAdminOnly_(); return ovRun_('start'); }
 /** Zeigt Phase, Fortschritt, Budget und die letzten Einträge im Protokoll. */
 function overnightStatus() {
   var c = buildContainer(), st = c.store ? ovState_(c.store) : null, text = ovStatusText_(st);
@@ -47,9 +49,10 @@ function overnightStatus() {
   return text;
 }
 /** Setzt einen angehaltenen oder abgebrochenen Nachtlauf an derselben Stelle fort. */
-function overnightResume() { return ovRun_('resume'); }
+function overnightResume() { ovAdminOnly_(); return ovRun_('resume'); }
 /** Hält den Nachtlauf an (keine weiteren Etappen, Abgleich läuft wieder). Aktiviertes bleibt aktiv. */
 function overnightStop() {
+  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal overnightStop ausführen.'); return null; }
   try {
@@ -66,6 +69,7 @@ function overnightStop() {
 }
 /** Schaltet auf die vorige Einstellung zurück (oder auf den heutigen Weg, wenn es keine gab). */
 function overnightRollback() {
+  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal overnightRollback ausführen.'); return null; }
   try {
@@ -82,13 +86,28 @@ function overnightReport() {
   return text;
 }
 /** Zeitauslöser: nächste Etappe. Nicht umbenennen (der Auslöser ruft diesen Namen). */
-function overnightWeiter() { return ovRun_('weiter'); }
+function overnightWeiter() { ovAdminOnly_(); return ovRun_('weiter'); }
+
+/**
+ * Nur Auslöser (ohne angemeldete Person), der Besitzer im Editor oder Admins aus USER_ROLES. Die Funktionen sind global
+ * und damit auch über die Web-App aufrufbar: sie schalten den Suchweg in QAS um und verbrauchen Budget.
+ */
+function ovAdminOnly_() {
+  var who = '', owner = '';
+  try { who = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase(); } catch (e) { who = ''; }
+  if (!who) return true; // Zeitauslöser
+  try { owner = String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase(); } catch (e2) { owner = ''; }
+  if (owner && who === owner) return true;
+  if (explicitRoles_(PropertiesService.getScriptProperties().getProperties())[who] === 'Admin') return true;
+  throw new ConfigError('Nur für Admins im Editor.');
+}
 
 /**
  * Nach einem Lauf ohne Ranking API: der Gewinner (neue Kandidaten) bekommt den heutigen Gemini-Reranker als Ordnung
  * (fin 'g'); Validierung und Lockbox laufen damit neu, dann wie gewohnt Aktivierung und Bericht. Kein neuer Zwischenspeicher.
  */
 function overnightMitGemini() {
+  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!c.store) throw new ConfigError('Der Nachtlauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
@@ -186,10 +205,20 @@ function ovRun_(mode) {
     }
     st.runs = (st.runs || 0) + 1;
     if (st.runs > OV_RUNS_MAX_) { ovFail_(st, 'zu viele Etappen'); ovSave_(c.store, st); return st; }
+    var rank = st.kind === 'rank';
+    if (rank) {
+      // Etappe offen vermerken: bricht Google sie hart ab, kommen ihre Kosten nie in usage, also hier schätzen
+      if (st.open) ovLostStage_(st);
+      st.open = Date.now();
+      ovSave_(c.store, st);
+    }
+    if (st.phase !== 'DONE') ovPause_(true); // Abgleich-Pause erneuern: ein langer Lauf überdauert sonst OV_PAUSE_HOURS_
     ovNext_(true, OV_GUARD_MS_); // Wächter: bricht Google diese Ausführung ab, geht es in 7 Minuten weiter
     var deadline = t0 + OV_RUN_SECONDS_ * 1000;
-    QUAL_DEADLINE_ = deadline;
     perfReset_();
+    // Ranking-Lauf: erreicht die Kostengrenze mitten in der Etappe, endet die Phase sofort (jeder Vergleich mit der Frist)
+    var end = rank ? { valueOf: function () { return ovCostNow_(st) ? 0 : deadline; } } : deadline;
+    QUAL_DEADLINE_ = end;
     if (Date.now() > st.endAt && ['VALIDATION', 'LOCKBOX', 'ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
       ovLog_(st, 'Zeitbudget erreicht: Abschluss mit dem bisher Validierten');
       st.phase = 'REPORT';
@@ -203,10 +232,10 @@ function ovRun_(mode) {
     }
     var before = ovProgress_(st), phase = st.phase, note = '';
     try {
-      note = OV_STEPS_[phase](c, st, deadline) || '';
+      note = OV_STEPS_[phase](c, st, end) || '';
       st.quota = 0;
     } catch (exc) {
-      if (exc instanceof ConfigError || exc instanceof WriteDisabled) { ovFail_(st, exc.message); ovSave_(c.store, st); again = false; throw exc; }
+      if (exc instanceof ConfigError || exc instanceof WriteDisabled) { st.open = 0; ovFail_(st, exc.message); ovSave_(c.store, st); again = false; throw exc; }
       var msg = String(exc && exc.message || exc).slice(0, 300);
       if (OV_QUOTA_RX_.test(msg)) {
         st.quota = (st.quota || 0) + 1;
@@ -222,6 +251,7 @@ function ovRun_(mode) {
     if (note) ovLog_(st, note);
     if (st.stall >= OV_STALL_MAX_) ovGiveUp_(st);
     again = st.phase !== 'DONE' && !st.stopped;
+    if (rank) st.open = 0;
     ovSave_(c.store, st);
     return st;
   } finally {
@@ -271,8 +301,30 @@ function ovUsage_(st) {
   u.rank += vx.rank_calls || 0; u.rq = (u.rq || 0) + (vx.rank_q || 0); u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
   u.tok = u.tok || {};
   Object.keys(vm).forEach(function (m) { var t = u.tok[m] || (u.tok[m] = [0, 0, 0, 0]); for (var i = 0; i < 4; i++) t[i] += vm[m][i] || 0; });
-  u.usd = Math.round(ovrUsd_(u.tok) * 100) / 100; // geschätzt (OvRank.gs → OVR_PRICE_)
+  u.usd = Math.round((ovrUsd_(u.tok) + (u.lostUsd || 0)) * 100) / 100; // geschätzt (OvRank.gs → OVR_PRICE_), dazu abgebrochene Etappen
   PERF_.vm = {};
+}
+
+/**
+ * Vorige Etappe des Ranking-Laufs wurde hart abgebrochen (st.open noch gesetzt): ihre Kosten sind nie gezählt worden.
+ * Schätzung wie eine mittlere Etappe, mindestens 0,5 Dollar und 150 Gemini-Aufrufe.
+ */
+function ovLostStage_(st) {
+  var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), n = Math.max(1, (st.runs || 1) - 1);
+  var usd = Math.max(0.5, (u.usd || 0) / n), llm = Math.max(150, Math.round((u.llm || 0) / n));
+  u.lost = (u.lost || 0) + 1;
+  u.lostUsd = (u.lostUsd || 0) + usd; // ovUsage_ rechnet usd aus den Tokens neu: die Schätzung bleibt dort enthalten
+  u.usd = Math.round(((u.usd || 0) + usd) * 100) / 100;
+  u.llm = (u.llm || 0) + llm;
+  ovLog_(st, 'vorige Etappe abgebrochen, Kosten geschätzt (+' + usd.toFixed(2) + ' Dollar, +' + llm + ' Gemini-Aufrufe)');
+}
+
+/** Kostengrenze des Ranking-Laufs erreicht, die laufende Etappe mitgezählt (PERF_ wird erst am Ende in usage übernommen). */
+function ovCostNow_(st) {
+  if (!st || !st.cap) return false;
+  var u = st.usage || {}, vx = PERF_.vx || {};
+  var llm = (u.llm || 0) + (vx.llm_calls || 0), usd = (u.usd || 0) + (typeof ovrUsd_ === 'function' ? ovrUsd_(PERF_.vm) : 0);
+  return llm >= st.cap.llm || usd >= st.cap.usd;
 }
 
 /** Aufbau nur, wenn danach noch genug Kostenrahmen für Validierung und Lockbox bleibt. */
@@ -642,12 +694,24 @@ function ovLockbox_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'lockb
 function ovAbPhase_(c, st, deadline, split) {
   var key = split === 'dev' ? 'val' : 'lock', rank = st.kind === 'rank';
   if (split === 'lockbox' && !st.lock) {
+    // Ranking-Lauf: Fallmenge 4 nur, wenn sie sauber von der Entwicklungshälfte getrennt ist (Fingerabdruck aus Faelle.gs)
+    var fp4 = rank && st.lock4 && st.lock4.info ? st.lock4.info.fp : undefined;
+    if (fp4 !== undefined && fp4 !== 'ok') { // ältere Fallmenge ohne Fingerabdruck: Prüfung entfällt
+      st.lock4Unsafe = fp4;
+      st.phase = 'REPORT';
+      return 'Lockbox v4 nicht sicher getrennt (Fingerabdruck ' + fp4 + '): keine Aktivierung';
+    }
     // Ranking-Lauf: neue Lockbox (Fallmenge 4), nur einmal; der Nachtlauf: Fallmenge 3 wie bisher
-    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
-    var again = String(PropertiesService.getScriptProperties().getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
-    if (again) PropertiesService.getScriptProperties().deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
-    if (earlier.length && !again) {
-      st.lockboxUsed = earlier[earlier.length - 1].at || 'früher';
+    var props = PropertiesService.getScriptProperties(), hist = evalHistory_(c.store);
+    var earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
+    // Dauerhafter Merker neben dem Verlauf (der Verlauf behält nur die letzten 20 Einträge); hat dieser Lauf selbst
+    // geöffnet (Etappe danach abgebrochen), zählt der Merker nicht
+    var mine = rank && (hist.lockbox || []).some(function (x) { return x.set === 'v4' && x.run === st.id; });
+    var mark = rank && !mine ? String(props.getProperty('OV_LOCKBOX4') || '') : '';
+    var again = String(props.getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
+    if (again) props.deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
+    if ((earlier.length || mark) && !again) {
+      st.lockboxUsed = earlier.length ? earlier[earlier.length - 1].at || 'früher' : mark;
       st.phase = 'REPORT';
       return 'Lockbox wurde schon geöffnet (' + st.lockboxUsed + '): keine zweite Prüfung, keine Aktivierung. Freigabe nur über OV_LOCKBOX_WIEDER = ja';
     }
@@ -655,15 +719,22 @@ function ovAbPhase_(c, st, deadline, split) {
     if (rank) entry.set = 'v4';
     hist.lockbox = (hist.lockbox || []).concat(entry).slice(-20);
     c.store.write_(EVAL_FILE_, hist);
+    if (rank) props.setProperty('OV_LOCKBOX4', entry.at);
   }
   // A: heute (Nachtlauf) bzw. der aktive Weg (Ranking-Lauf), B: Gewinner (qualAbStage_)
-  var v = st[key] || (st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
-    limit: split === 'lockbox' ? st.lockLimit || 0 : 0 });
+  var v = st[key];
+  if (!v) {
+    v = st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
+      limit: split === 'lockbox' ? st.lockLimit || 0 : 0 };
+    if (split === 'lockbox') v.lock3fp = st.lock3fp; // Fingerabdruck der schon geöffneten Fälle (Fallmenge 3), für evalRun_
+  }
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;
   var cmp = qualPaired3_(v.armA.run, v.armB.run);
-  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null);
+  // Zweiter Versuch ohne one auf denselben Fällen: zwei Tests auf dev, also halbe Schwelle (Bonferroni)
+  var second = rank && split === 'dev' && !!st.oneTried;
+  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null, rank ? OVR_GUARD_MIN_ : 0, { rank: rank, second: second });
   if (rank && split === 'dev' && !acc.accept && acc.gain && st.winner.cfg.one && acc.bad.length && acc.bad.every(function (g) { return OVR_ONE_GUARDS_.indexOf(g) >= 0; })) {
     // Gewinn hält, aber Urteil oder Stream werden mit den neuen Kandidaten schlechter: B noch einmal mit den bisherigen
     // Kandidaten für Urteil und Stream (gleiche Fälle, Arm A bleibt)
@@ -676,35 +747,57 @@ function ovAbPhase_(c, st, deadline, split) {
   }
   var lean = function (run) { return { metrics: run.metrics, n: run.n, cases: run.cases, stage_ms: run.stage_ms, case_fp: run.case_fp }; };
   st[key + 'Result'] = { verdict: acc.verdict, accept: acc.accept, main: cmp.main, guards: cmp.guards.map(function (g) { return { name: g.name, bad: g.bad, row: g.row, a: g.a, b: g.b }; }),
-    missing: acc.missing, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
+    missing: acc.missing, thin: acc.thin, second: acc.second, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
   if (split === 'dev') st.valPer = { a: v.armA.run.per_case, b: v.armB.run.per_case };
   st[key] = { done: true };
   if (split === 'dev') st.phase = acc.accept ? 'LOCKBOX' : 'REPORT';
   else st.phase = acc.accept ? 'ACTIVATE' : 'REPORT';
-  return (split === 'dev' ? 'Validierung: ' : 'Lockbox: ') + acc.verdict;
+  return (split === 'dev' ? 'Validierung' + (second ? ' (zweiter Versuch)' : '') + ': ' : 'Lockbox: ') + acc.verdict +
+    (acc.thin.length ? '; mit wenigen Fällen (in der Validierung voll geprüft): ' + acc.thin.join(', ') : '');
 }
 
 /**
  * Annahme: Paket-4-Regel (qualPaired3_) mit Laufzeit-Schutz nach dem Wunsch „Laufzeit egal“: p95 höchstens
  * OV_P95_MAX_ oder wie bisher. Lockbox: Richtung muss halten (B besser als A in mehr Fällen), keine Schutzkennzahl schlechter.
  * required: Schutzkennzahlen, die gemessen sein müssen (Ranking-Lauf); fehlt eine, ist die Prüfung nicht bestanden.
+ * minN (Ranking-Lauf): auf dev fehlt eine Kennzahl mit weniger Fällen; in der Lockbox blockieren 1 bis minN-1 Fälle nicht
+ * (in der Validierung mit mindestens minN geprüft), stehen aber in thin. opts.rank: strengere Lockbox; opts.second:
+ * zweiter Versuch auf dev mit p < 0,025.
  */
-function ovAccept_(cmp, split, required) {
+function ovAccept_(cmp, split, required, minN, opts) {
+  opts = opts || {};
+  minN = minN || 0;
   var bad = cmp.guards.filter(function (g) {
     if (g.name !== 'ms_p95') return g.bad;
     return g.b > Math.max(OV_P95_MAX_, (g.a || 0) * 1.2 + 500);
   }).map(function (g) { return g.name; });
+  var thin = [];
+  // Laufzeit 0, NaN oder unendlich heißt: nicht gemessen
+  var ms = function (x) { return typeof x === 'number' && isFinite(x) && x > 0; };
   var missing = (required || []).filter(function (name) {
     var g = cmp.guards.filter(function (x) { return x.name === name; })[0];
-    return !g || (g.row ? !g.row.n : typeof g.a !== 'number' || typeof g.b !== 'number');
+    if (!g) return true;
+    if (!g.row) return name === 'ms_p95' || name === 'ms_full_p95' ? !ms(g.a) || !ms(g.b) : typeof g.a !== 'number' || typeof g.b !== 'number';
+    var n = g.row.n || 0;
+    if (!n) return true;
+    if (n >= minN) return false;
+    if (split === 'dev') return true;
+    thin.push(name);
+    return false;
   });
-  var main = cmp.main, gain = split === 'dev' ? main.better > main.worse && main.p < 0.05 : main.better > main.worse;
+  var main = cmp.main, pDev = opts.second ? 0.025 : 0.05;
+  var gain = split === 'dev' ? main.better > main.worse && main.p < pDev
+    // Ranking-Lauf: Lockbox braucht genug Fälle mit Unterschied und einseitig p < 0,1 (qualSignP_ ist zweiseitig)
+    : opts.rank ? main.better > main.worse && main.better + main.worse >= 8 && main.p < 0.2
+    : main.better > main.worse;
   var consistent = (!cmp.low || cmp.low.better >= cmp.low.worse) && (!cmp.human || cmp.human.n < 10 || cmp.human.better >= cmp.human.worse);
   var verdict = bad.length ? 'abgelehnt: Schutzkennzahl schlechter (' + bad.join(', ') + ')'
     : missing.length ? 'abgelehnt: Schutzkennzahl nicht gemessen (' + missing.join(', ') + ')'
     : gain && !consistent ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)'
     : gain ? 'angenommen' : main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
-  return { accept: !bad.length && !missing.length && gain && consistent, verdict: verdict, gain: gain && consistent, bad: bad, missing: missing };
+  var second = split === 'dev' && !!opts.second;
+  if (second) verdict += ' (zweiter Versuch, Schwelle p < 0,025)';
+  return { accept: !bad.length && !missing.length && gain && consistent, verdict: verdict, gain: gain && consistent, bad: bad, missing: missing, thin: thin, second: second };
 }
 
 function ovFunnelCounts_(pa, pb) {
@@ -717,7 +810,9 @@ function ovFunnelCounts_(pa, pb) {
 }
 
 /** Integrationstest, Aktivierung (atomar über eine Datei), Rauchtest mit automatischem Zurückschalten. */
-function ovActivate_(c, st) {
+function ovActivate_(c, st, deadline) {
+  // Zu wenig Restzeit: nichts schreiben, sonst bricht Google womöglich zwischen Aktivierung und Rauchtest ab
+  if (Date.now() > deadline - OV_ACT_MIN_MS_) return 'Aktivierung in der nächsten Etappe (zu wenig Zeit für Integrations- und Rauchtest)';
   var head = c.store.read_(st.kind === 'rank' ? ovrCacheName_(0) : ovCacheName_(0)), texts = head.cases.filter(function (x) { return x.k === 'w'; }).slice(0, 3).map(function (x) { return x.text; });
   var cfg = st.winner.cfg, name = ovCfgName_(cfg);
   if (!ovCfgValid_(cfg)) { st.activation = { ok: false, note: 'Einstellung ungültig, nicht aktiviert' }; st.phase = 'REPORT'; return 'Einstellung ungültig: nicht aktiviert'; }
