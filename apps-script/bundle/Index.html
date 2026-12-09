@@ -1256,7 +1256,7 @@ hint_check: 'Zeigt, ob es das Thema in Jira oder Confluence schon gibt.', hint_w
 text_label: 'Dein Anliegen', placeholder: 'Beschreibe dein Anliegen in eigenen Worten …', placeholder_next: 'Nächstes Anliegen prüfen …',
 sources: 'Quellen', country: 'Land', run: 'Abgleichen', running: 'Abgleich läuft',
 too_short: 'Bitte beschreibe das Anliegen in einem ganzen Satz.', no_source: 'Bitte mindestens eine Quelle wählen.',
-step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen werden sortiert', step3: 'Die Antwort wird zusammengestellt',
+step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen werden sortiert', step3: 'Das Ergebnis wird zusammengestellt',
 duplicate: 'Duplikat', similar: 'Sehr ähnlich', related: 'Verwandt', fresh_lvl: 'Neu',
 pts_title: 'Was ist wirklich neu?',
 pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen',
@@ -1268,12 +1268,13 @@ v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres 
 stream_open: 'Kein Stream liegt klar vorn. Am ehesten {name} ({n} %), bitte selbst entscheiden.',
 v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.',
 pts_wish: 'Nur das Neue als Anforderung formulieren',
-draft_scope: ['Enthält nur den neuen Punkt. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} neuen Punkte. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.'],
+draft_scope: ['Enthält nur den Punkt, den es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} Punkte, die es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.'],
 draft_all_known: 'Alle Punkte gibt es schon. Ergänze lieber das vorhandene Ticket, statt ein neues anzulegen.',
 v_duplicate: 'Das gibt es sehr wahrscheinlich schon.', v_similar: 'Ähnliches ist schon da.', v_new: 'Dazu gibt es noch nichts.',
 p_duplicate: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Sieh dir das bitte zuerst an, bevor du ein neues Ticket schreibst.',
-p_similar: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Es ist kein Duplikat, behandelt aber ein sehr ähnliches Thema.',
-p_new: 'Kein Ticket und keine Seite ist diesem Anliegen wirklich ähnlich.', p_new_rel: 'Am Rand verwandt ist {c} <b>{id}</b> „{title}“.',
+p_similar: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Es deckt einen Teil deines Anliegens ab, aber nicht alles.', p_near: 'Am nächsten liegt {c} <b>{id}</b> „{title}“.', p_conflict: 'Widerspricht {c} <b>{id}</b> „{title}“.', p_unclear_top: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Ob es dein Anliegen abdeckt, ist offen.',
+v_conflict_head: 'Ein Punkt widerspricht etwas, das es schon gibt.', v_all_checked: 'Was geprüft wurde, gibt es schon. Geprüft wurde aber nicht alles.', note_missing: 'Noch nicht geprüft: „{m}“.', note_capped: 'Der Wunsch wurde nicht vollständig geprüft, darum höchstens teilweise.',
+p_new: 'Kein Ticket und keine Seite deckt dieses Anliegen ab.', p_new_rel: 'Am nächsten kommt {c} <b>{id}</b> „{title}“, deckt es aber nicht ab.',
 p_counts: 'Insgesamt gefunden: {list}.', n_dup: ['1 Duplikat', '{n} Duplikate'], n_sim: ['1 sehr ähnlicher Eintrag', '{n} sehr ähnliche Einträge'], n_rel: ['1 verwandter Eintrag', '{n} verwandte Einträge'], and: 'und',
 p_stream: 'Thematisch gehört das in den Stream <b>{name}</b> ({n} %).', split_lead: 'Der Wunsch gehört nicht eindeutig zu einem Stream. Vorschlag: in {n} Tickets aufteilen.', split_check: 'Einzeln prüfen', split_write: 'Einzeln formulieren', split_open: 'Stream offen', split_parts: 'Teilpunkt {list}', split_maybe: 'Am ehesten {list}', p_epic: 'Passendes Epic: <b>{id}</b>.',
 how_both: 'Stichwörter und Bedeutung', how_lex: 'Nur Stichwörter', how_vec: 'Nur Bedeutung',
@@ -1337,7 +1338,7 @@ hint_check: 'Shows whether the topic already exists in Jira or Confluence.', hin
 text_label: 'Your request', placeholder: 'Describe your request in your own words …', placeholder_next: 'Check the next request …',
 sources: 'Sources', country: 'Country', run: 'Check', running: 'Checking',
 too_short: 'Please describe the request in a full sentence.', no_source: 'Please choose at least one source.',
-step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passages', step3: 'Putting the answer together',
+step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passages', step3: 'Putting the result together',
 duplicate: 'Duplicate', similar: 'Very similar', related: 'Related', fresh_lvl: 'New',
 pts_title: 'What is really new?',
 pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence',
@@ -1349,12 +1350,13 @@ v_unclear: 'For most parts the basis is not enough for a reliable verdict. Descr
 stream_open: 'No stream is clearly ahead. Most likely {name} ({n} %), please decide yourself.',
 v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.',
 pts_wish: 'Turn only the new part into a requirement',
-draft_scope: ['Contains only the new point. {k} existing ones are listed under “Abgrenzung” with a link.', 'Contains only the {n} new points. {k} existing ones are listed under “Abgrenzung” with a link.'],
+draft_scope: ['Contains only the point that does not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.', 'Contains only the {n} points that do not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.'],
 draft_all_known: 'All points already exist. Better extend the existing ticket than create a new one.',
 v_duplicate: 'This very likely exists already.', v_similar: 'Something similar exists.', v_new: 'There is nothing on this yet.',
 p_duplicate: 'The closest one is {c} <b>{id}</b> “{title}”. Please look at it first before writing a new ticket.',
-p_similar: 'The closest one is {c} <b>{id}</b> “{title}”. It is not a duplicate but covers a very similar topic.',
-p_new: 'No ticket and no page is really similar to this request.', p_new_rel: 'Loosely related: {c} <b>{id}</b> “{title}”.',
+p_similar: 'The closest one is {c} <b>{id}</b> “{title}”. It covers part of your request, but not all of it.', p_near: 'The closest one is {c} <b>{id}</b> “{title}”.', p_conflict: 'Conflicts with {c} <b>{id}</b> “{title}”.', p_unclear_top: 'The closest one is {c} <b>{id}</b> “{title}”. Whether it covers your request is open.',
+v_conflict_head: 'One point conflicts with something that exists.', v_all_checked: 'What was checked already exists. But not everything was checked.', note_missing: 'Not checked yet: “{m}”.', note_capped: 'The request was not checked completely, so at most partly.',
+p_new: 'No ticket and no page covers this request.', p_new_rel: 'Closest is {c} <b>{id}</b> “{title}”, but it does not cover it.',
 p_counts: 'Found in total: {list}.', n_dup: ['1 duplicate', '{n} duplicates'], n_sim: ['1 very similar entry', '{n} very similar entries'], n_rel: ['1 related entry', '{n} related entries'], and: 'and',
 p_stream: 'Topic-wise this belongs to the stream <b>{name}</b> ({n}%).', split_lead: 'The request does not clearly belong to one stream. Suggestion: split it into {n} tickets.', split_check: 'Check separately', split_write: 'Write separately', split_open: 'Stream open', split_parts: 'Sub-point {list}', split_maybe: 'Most likely {list}', p_epic: 'Matching epic: <b>{id}</b>.',
 how_both: 'Keywords and meaning', how_lex: 'Keywords only', how_vec: 'Meaning only',
@@ -1467,6 +1469,9 @@ function caseState(r) {
 var d = r.result && r.result.draft, ts = r.tests;
 if (d && ts && ts.cases) { var g = (ts.gaps || []).length; return g ? ['duplicate', plural('hs_gap', g), '/test'] : ['new', t('hs_ok'), '/test']; }
 if (d) return r.ok ? ['new', plural('hs_req', (d.criteria || []).length), '/anforderung'] : ['similar', t('hs_req_open'), '/anforderung'];
+var st = r.result && r.result.verdict && r.result.verdict.state;
+if (st === 'unklar') return ['similar', t('hs_wissen', { v: t('chip_unclear') }), '/abgleich'];
+if (st === 'widerspruch') return ['duplicate', t('hs_wissen', { v: t('chip_conflict') }), '/abgleich'];
 var lv = lvl(r.level);
 return [lv, t('hs_wissen', { v: t('w_' + lv) }), '/abgleich'];
 }
@@ -1527,9 +1532,20 @@ function chipHtml(r) {
 var v = r.verdict, key = v.state === 'widerspruch' ? 'conflict' : v.state === 'unklar' ? 'unclear' : lvl(v.level);
 return '<span class="lvl-chip lvl-' + (key === 'conflict' ? 'duplicate' : key === 'unclear' ? 'similar' : key) + '"><span class="dot" aria-hidden="true"></span>' + t('chip_' + key) + '</span>';
 }
+function allKnown(r) {
+var items = r && r.points && r.points.items || [];
+return items.length > 0 && items.every(function (it) { return it.status === 'exists'; });
+}
+function wishKey(r) {
+var items = r && r.points && r.points.items || [], known = items.filter(function (it) { return it.status === 'exists'; }).length;
+if (allKnown(r) || (!items.length && lvl(r.verdict.level) === 'duplicate')) return 'req_anyway';
+return known > 0 ? 'req_new_part' : 'req_write';
+}
 function headline(r) {
 var pc = ptCounts(r), lv = lvl(r.verdict.level);
 if (r.verdict.state === 'unklar') return t('chip_unclear') + '.';
+if (r.verdict.state === 'widerspruch') return t('v_conflict_head');
+if (allKnown(r) && lv !== 'duplicate') return t('v_all_checked');
 if (pc && pc.exists === pc.total && lv === 'duplicate') return t('v_all_known', { n: num(pc.total) });
 if (pc && pc.known && (pc.fresh || pc.exists < pc.total)) return pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
 return t('v_' + lv);
@@ -1539,13 +1555,20 @@ var r = turn.result, v = r.verdict, hits = r.hits || [];
 var level = lvl(v.level);
 var topIdx = -1;
 hits.forEach(function (h, i) { if (v.top && topIdx < 0 && h.id === v.top.id && (!v.top.source || h.source === v.top.source)) topIdx = i; });
-if (topIdx < 0 && !v.top && hits.length) topIdx = 0;
-var top = topIdx >= 0 ? hits[topIdx] : v.top || null;
+var against = v.state === 'widerspruch' ? (r.points && r.points.items || []).filter(function (it) { return it.verdict === 'widerspruechlich' && it.ref; })[0] : null;
+if (against) topIdx = against.ref.hit >= 0 && hits[against.ref.hit] ? against.ref.hit : -1;
+if (topIdx < 0 && !v.top && !against && hits.length) topIdx = 0;
+var top = topIdx >= 0 ? hits[topIdx] : against ? against.ref : v.top || null;
 var vars = top ? { c: topIdx >= 0 ? cite(turn, topIdx) : '', id: esc(top.id), title: esc(top.title || ''), n: num(top.score || 0) } : null;
-var p = level === 'new' ? t('p_new') + (top ? ' ' + t('p_new_rel', vars) : '') : (top ? t('p_' + level, vars) : '');
+var p = v.state === 'unklar' ? (top ? t('p_unclear_top', vars) : '') : against ? t('p_conflict', vars)
+: level === 'new' ? t('p_new') + (top ? ' ' + t('p_new_rel', vars) : '')
+: !top ? '' : level === 'similar' && (allKnown(r) || !v.top) ? t('p_near', vars) : t('p_' + level, vars);
 var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]].filter(function (x) { return x[1] > 0; }).map(function (x) { return plural(x[0], x[1]); });
 if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
 var out = '<p class="prose">' + p + '</p>';
+var miss = r.points && r.points.missing || [], capped = r.points && r.points.overall && r.points.overall.capped;
+if (miss.length) out += '<p class="fine">' + esc(t('note_missing', { m: miss.join('“, „') })) + '</p>';
+else if (capped && level !== 'duplicate' && allKnown(r)) out += '<p class="fine">' + t('note_capped') + '</p>';
 if (v.state === 'widerspruch' || v.state === 'unklar') out += '<div class="note">' + icon('alert') + '<p>' + t(v.state === 'widerspruch' ? 'v_conflict' : 'v_unclear') + '</p></div>';
 if (r.split && r.split.proposed) out += splitHtml(turn);
 else if (r.streams && r.streams.length) {
@@ -1555,9 +1578,8 @@ out += '<p class="prose">' + t('p_stream', { name: esc(r.streams[0].name), n: nu
 var url = top && level !== 'new' ? safeUrl(top.url) : '';
 var board = url && top.source === 'jira' && S.ctx && S.ctx.board ? S.ctx.board + '&selectedIssue=' + encodeURIComponent(top.id) : '';
 if (board) url = safeUrl(board);
-var pcx = ptCounts(r);
-var key = level === 'duplicate' && !(pcx && pcx.fresh) ? 'req_anyway' : (pcx && pcx.known) || level === 'similar' ? 'req_new_part' : 'req_write';
-var seeFirst = key === 'req_anyway' && url;
+var key = wishKey(r);
+var seeFirst = (key === 'req_anyway' || v.state === 'widerspruch') && url;
 var see = url ? '<a class="btn' + (seeFirst ? ' btn-primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + t(top.source === 'confluence' ? 'see_conf' : board ? 'see_board' : 'see_jira') + '</span></a>' : '';
 var req = r.draft ? '<button type="button" class="btn' + (seeFirst ? '' : ' btn-primary') + '" data-go="/anforderung">' + icon('draft') + '<span>' + t('draft_open') + '</span></button>' : wishBtn(turn, key, !seeFirst);
 return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + out + '<div class="acts">' + (seeFirst ? see + req : req + see) + '</div></div>';
@@ -1761,7 +1783,7 @@ return '<section class="sec">' + secHead('check', t('crit_title')) + (crit.lengt
 }
 function handoverHtml(turn, withBtn) {
 var r = turn.result;
-return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + (withBtn ? '<div class="acts">' + wishBtn(turn, 'req_write', true) + '</div>' : '') + '</div>';
+return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + (withBtn ? '<div class="acts">' + wishBtn(turn, wishKey(r), true) + '</div>' : '') + '</div>';
 }
 function qualityHtml(turn) {
 var d = turn.result.draft, q = d.quality || { red: 0, yellow: 0, state: 'testbar' }, issues = d.issues || [], crit = d.criteria || [];

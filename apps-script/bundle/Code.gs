@@ -4243,7 +4243,7 @@ function quoteFor_(point, row) {
 }
 
 function pointRef_(row, quote) {
-  return { id: row.doc_id, source: row.source, title: row.title || row.doc_id, url: row.url || '', heading: row.heading || '', quote: quote || '' };
+  return { id: row.doc_id, source: row.source, title: row.title || row.doc_id, url: row.url || '', heading: row.heading || '', quote: quote ? rqPlain_(quote) : '' };
 }
 
 /**
