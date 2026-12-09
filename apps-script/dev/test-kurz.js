@@ -32,4 +32,21 @@ module.exports = function (test) {
     assert.throws(() => { rt.rankingTestStart(); w.run(50); }, (e) => /Listenmodell gemini-3\.8-flash antwortet nicht.*HTTP 404/.test(e.message));
     assert.strictEqual(JSON.stringify(w.file('reqalign-ov-active.json')), act0);
   });
+  test('Kurztest: rankingTestVerlaengern schiebt das Zeitbudget, die Messung läuft danach weiter und endet normal', () => {
+    const w = rankWorld(), rt = w.rt;
+    rt.rankingTestStart();
+    let st = w.run(300, (s) => s.phase === 'LOCKBOX').st;
+    assert.strictEqual(st.phase, 'LOCKBOX');
+    // Zeit weit über die Grenze: ohne Verlängerung bräche die Messung ab
+    st.endAt = Date.now() - 3 * 3600000;
+    w.rt.buildContainer().store.write_('reqalign-ov-state.json', st);
+    w.rt.buildContainer().store.save();
+    const ext = rt.rankingTestVerlaengern();
+    assert.ok(ext.endAt > Date.now() + 3.9 * 3600000);
+    st = w.run(300).st;
+    assert.strictEqual(st.phase, 'DONE');
+    assert.ok(st.lockResult && st.lockResult.b.cases === st.lock4.n, JSON.stringify(st.log.slice(-4)));
+    assert.ok(!st.log.some((l) => /weit überschritten/.test(l)));
+    assert.strictEqual(rt.rankingTestVerlaengern(), null, 'fertiger Lauf: nichts zu verlängern');
+  });
 };

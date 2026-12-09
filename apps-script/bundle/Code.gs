@@ -10392,6 +10392,25 @@ function overnightRankingStart() { return ovrStart_(false); }
  */
 function rankingTestStart() { return ovrStart_(true); }
 
+/**
+ * Verlängert das Zeitbudget eines laufenden Tests oder Ranking-Laufs um OVR_EXTEND_H_ Stunden ab jetzt (die Messung
+ * selbst bleibt unverändert, keine neuen Fälle). Nötig, wenn die Lockbox größer ist als geplant.
+ */
+function rankingTestVerlaengern() {
+  var c = buildContainer(), lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal rankingTestVerlaengern ausführen.'); return null; }
+  try {
+    var st = ovState_(c.store);
+    if (!st || st.kind !== 'rank' || st.phase === 'DONE' || st.phase === 'REPORT') { Logger.log('Kein laufender Ranking-Test.'); return null; }
+    st.endAt = Date.now() + OVR_EXTEND_H_ * 3600000;
+    ovLog_(st, 'Zeitbudget verlängert um ' + OVR_EXTEND_H_ + ' Stunden');
+    ovSave_(c.store, st);
+    Logger.log('Verlängert. Neue Grenze: ' + new Date(st.endAt + 2 * 3600000).toISOString().slice(11, 16) + ' Uhr UTC (Abbruch der Messung erst danach). Phase ' + st.phase + '.');
+    return st;
+  } finally { lock.releaseLock(); }
+}
+var OVR_EXTEND_H_ = 4;
+
 function ovrStart_(quick) {
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!c.store) throw new ConfigError('Der Ranking-Lauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
