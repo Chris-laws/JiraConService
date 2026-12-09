@@ -56,3 +56,43 @@ function gcpPruefen() {
   Logger.log(text);
   return text;
 }
+
+/**
+ * Welche KI-Bausteine sind freigegeben? Nur lesende Listen-Abfragen (GET), nichts wird angelegt.
+ * 200 = nutzbar (Liste darf leer sein), 403 = gesperrt oder kein Recht, 404 = in dieser Region nicht vorhanden.
+ * Ausführen: GcpPruefen.gs → gcpDienstePruefen
+ */
+var GCP_REGIONEN_ = ['europe-west3', 'europe-west4', 'europe-west1', 'us-central1'];
+
+function gcpDienstePruefen() {
+  var p = buildContainer().settings.vertexProjectId, out = ['KI-Bausteine im Projekt (ja = nutzbar):'];
+  if (!p) throw new ConfigError('VERTEX_PROJECT_ID fehlt.');
+  var why = function (exc) {
+    var m = String(exc && exc.message || exc), c = /HTTP (\d{3})/.exec(m);
+    return (c ? 'HTTP ' + c[1] : 'Fehler') + ': ' + m.replace(/^.*?HTTP \d{3}/, '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  };
+  var probe = function (name, url) {
+    try { var d = requestJson('GET', url, { headers: vertexHeaders(p), retries: 0 }); var n = 0; Object.keys(d || {}).forEach(function (k) { if (Array.isArray(d[k])) n += d[k].length; });
+      out.push('  ja    ' + name + ' (' + n + ' vorhanden)'); return true;
+    } catch (exc) { out.push('  nein  ' + name + ' (' + why(exc) + ')'); return false; }
+  };
+  var base = function (loc) { return 'https://' + loc + '-aiplatform.googleapis.com/v1/projects/' + p + '/locations/' + loc; };
+  GCP_REGIONEN_.forEach(function (loc) {
+    out.push('', 'Region ' + loc + ':');
+    probe('RAG Engine (Korpora)', base(loc) + '/ragCorpora');
+    probe('Agent Engine (Agenten hosten)', base(loc) + '/reasoningEngines');
+    probe('Vector Search (Indizes)', base(loc) + '/indexes');
+    probe('Kontext-Cache', base(loc) + '/cachedContents');
+    probe('Batch-Verarbeitung', base(loc) + '/batchPredictionJobs');
+    probe('Datensätze', base(loc) + '/datasets');
+  });
+  out.push('', 'Global:');
+  probe('Kontext-Cache (global)', 'https://aiplatform.googleapis.com/v1/projects/' + p + '/locations/global/cachedContents');
+  probe('Vertex AI Search / Agent Builder (Datenspeicher)', 'https://discoveryengine.googleapis.com/v1/projects/' + p + '/locations/global/collections/default_collection/dataStores');
+  probe('Cloud Storage (Buckets, nötig für Importe)', 'https://storage.googleapis.com/storage/v1/b?project=' + encodeURIComponent(p));
+  probe('Dienstkonten', 'https://iam.googleapis.com/v1/projects/' + p + '/serviceAccounts');
+  out.push('', 'Hinweis: nur gelesen, nichts angelegt. „ja“ heißt: Abfrage erlaubt; ob Anlegen erlaubt ist, zeigt erst ein Versuch.');
+  var text = out.join('\n');
+  Logger.log(text);
+  return text;
+}
