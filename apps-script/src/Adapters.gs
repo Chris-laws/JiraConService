@@ -198,7 +198,7 @@ var QUICK_RETRY_MAX_ = 4;           // höchstens so viele kurze Wiederholungen 
 /** Kurze Wiederholung erlaubt? Nicht über die Grenze je Ausführung und nicht, wenn die Etappe einer Messung gleich endet. */
 function quickRetryAllowed_() {
   if (PERF_.vx.retries >= QUICK_RETRY_MAX_) return false;
-  var end = typeof QUAL_DEADLINE_ === 'number' ? QUAL_DEADLINE_ : 0;
+  var end = typeof QUAL_DEADLINE_ !== 'undefined' && QUAL_DEADLINE_ ? +QUAL_DEADLINE_ : 0; // Zahl oder Frist-Objekt (Ranking-Lauf)
   return !end || Date.now() + 2 * QUICK_RETRY_MS_[1] < end;
 }
 

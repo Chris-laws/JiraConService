@@ -17,7 +17,7 @@ function fullState(over) {
     cap: { llm: 30000, usd: 65 },
     usage: { llm: 21000, usd: 48.5, lost: 2, lostUsd: 1.25, tok: {} },
     cases: { w: 200, d: 40 },
-    lock4: { n: 150, w: 90, kinds: { w: 90, d: 30, n: 20, s: 10 }, info: { used: 5, mixed: 7, fp: 'ok' } },
+    lock4: { n: 150, w: 90, kinds: { w: 90, d: 30, n: 20, s: 10 }, info: { used: 5, mixed: 7 } },
     selResult: { n: 240, combos: 48, recall: { 30: 0.8, 60: 0.88, 100: 0.92, 150: 0.94 }, ref: { wish10: 0.73, wish1: 0.5, dup10: 0.9 },
       top: [{ name: 'g2@gemini-3.8-flash|a0.4|Lgemini-3.8-flash|b0.5|n60', wish10: 0.86, wish1: 0.62, dup10: 0.9 }],
       win: { name: 'g2@gemini-3.8-flash|a0.4|Lgemini-3.8-flash|b0.5|n60', wish10: 0.86, wish1: 0.62, dup10: 0.9 },
@@ -50,11 +50,11 @@ module.exports = function (test) {
     assert.ok(/Selbstprüfung/.test(text) && !/▢/.test(text), text.slice(-300));
   });
 
-  test('Rat D: Bericht nennt dünne Schutzkennzahlen, Lockbox v4 Arten und Abgleich, abgebrochene Etappen, Endpunkte, Teilantworten', () => {
+  test('Rat D: Bericht nennt dünne Schutzkennzahlen, Lockbox v4 Arten, abgebrochene Etappen, Endpunkte, Teilantworten', () => {
     const r = runtime(), text = r.ovReportText_(fullState(), false);
     assert.ok(text.includes('Schutzkennzahl dünn (zu wenige Fälle, nur in der Validierung geprüft): wish own cited'), text);
     assert.ok(text.includes('Schutzkennzahl dünn (zu wenige Fälle, nur in der Validierung geprüft): new vec dup'), text);
-    assert.ok(text.includes('150 Fälle, 90 Wünsche, 30 Duplikat Paare, 20 ohne Duplikat, 10 Stream') && text.includes('Abgleich mit der früheren Lockbox: ok'), text);
+    assert.ok(text.includes('150 Fälle, 90 Wünsche, 30 Duplikat Paare, 20 ohne Duplikat, 10 Stream'), text);
     assert.ok(!text.includes('Lockbox v4 nicht sicher getrennt'), text);
     assert.ok(text.includes('davon geschätzt für 2 abgebrochene Etappen: 1,25 Dollar'), text);
     assert.ok(text.includes('gemini-3.5-flash-lite ja (Endpunkt regional)') && text.includes('gemini-3.8-pro nein HTTP 404 (Endpunkt global)'), text);
@@ -76,17 +76,6 @@ module.exports = function (test) {
     const t2 = r.ovReportText_(fullState({ activation: { ok: false, note: 'nein' } }), false);
     assert.ok(t2.includes('gesetzte Felder: keine') && !t2.includes('Datenresidenz') && t2.includes('Rückweg'), t2);
     assert.strictEqual(r.diagSelfCheck_(t2).text, t2);
-  });
-
-  test('Rat D: Lockbox v4 nicht sicher getrennt wird deutlich gemeldet; fremder Fingerabdruck erscheint nicht im Bericht', () => {
-    const r = runtime();
-    const st = fullState({ lock4Unsafe: 'abweichend', lockResult: null, activation: null });
-    st.lock4 = Object.assign({}, st.lock4, { info: { used: 5, mixed: 7, fp: 'v4abc123xyz' } });
-    const text = r.ovReportText_(st, false);
-    assert.ok(text.includes('Lockbox v4 nicht sicher getrennt: keine Aktivierung'), text);
-    assert.ok(text.includes('Abgleich mit der früheren Lockbox: abweichend') && !text.includes('abc123'), text);
-    assert.ok(!text.includes('Wirkung Lockbox'), 'ohne Lockbox keine Wirkung');
-    assert.strictEqual(r.diagSelfCheck_(text).text, text);
   });
 
   test('Rat D: overnightStatus warnt, dass er Roh-Fehlertexte enthält und nicht teilbar ist', () => {

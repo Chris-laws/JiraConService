@@ -873,7 +873,7 @@ var QUICK_RETRY_MAX_ = 4;           // höchstens so viele kurze Wiederholungen 
 /** Kurze Wiederholung erlaubt? Nicht über die Grenze je Ausführung und nicht, wenn die Etappe einer Messung gleich endet. */
 function quickRetryAllowed_() {
   if (PERF_.vx.retries >= QUICK_RETRY_MAX_) return false;
-  var end = typeof QUAL_DEADLINE_ === 'number' ? QUAL_DEADLINE_ : 0;
+  var end = typeof QUAL_DEADLINE_ !== 'undefined' && QUAL_DEADLINE_ ? +QUAL_DEADLINE_ : 0; // Zahl oder Frist-Objekt (Ranking-Lauf)
   return !end || Date.now() + 2 * QUICK_RETRY_MS_[1] < end;
 }
 
@@ -7140,7 +7140,7 @@ function evalRun_(c, opts) {
     // Googles sechs Minuten bleibt.
     if (Date.now() > deadline - (withVerdict ? EVAL_VERDICT_RESERVE_MS_ * (probe[cases[i].id] ? 2 : 1) : 0)) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
-    var cs = cases[i], t0 = Date.now();
+    var cs = cases[i], t0 = Date.now(), full0 = fullTimes.length; // full0: erste Wartezeit dieses Falls (für den Stream)
     curRow = {};
     var found, rr, ovr = null;
     // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle nur, wenn der
@@ -7198,6 +7198,8 @@ function evalRun_(c, opts) {
     // Zerlegung aus der Suche an das Urteil geben, wie in der App (kein zweiter Aufruf)
     var vo = function (o) { if (ovr && ovr.ch.parts && ovr.ch.parts.length) o.parts = ovr.ch.parts; return o; };
     var full = function (tv) { fullTimes.push(times[times.length - 1] + Date.now() - tv); }; // Suche plus Urteil: Wartezeit in der App
+    // Die App zeigt auch den Stream: seine Zeit gehört in jede Wartezeit dieses Falls (End-zu-End)
+    var streamMs = function (ts) { var d = Date.now() - ts; for (var fi = full0; fi < fullTimes.length; fi++) fullTimes[fi] += d; };
     if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
     if (cs.kind === 'n') {
       // Neu-Fall (Fallmenge 3): echtes Ticket, es selbst und alle verlinkten Tickets ausgeblendet. Richtig ist nicht „gibt es schon“.
@@ -7257,7 +7259,9 @@ function evalRun_(c, opts) {
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).
       if (cs.stream) {
-        var sc = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) }), sv = evalStream_(sc, cs.stream);
+        var tsW = Date.now(), sc = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) });
+        streamMs(tsW);
+        var sv = evalStream_(sc, cs.stream);
         add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1, wish_stream_wrong: sc.assigned.length && !sv.stream1 ? 1 : 0,
           wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
         if (sc.assigned.length) add({ wish_stream_prec: sv.stream1 });
@@ -7291,7 +7295,9 @@ function evalRun_(c, opts) {
         add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) {
-        var scT = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        var tsT = Date.now(), scT = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) });
+        streamMs(tsT);
+        var svT = evalStream_(scT, cs.stream);
         add(svT);
         add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
         streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;
@@ -7322,8 +7328,9 @@ function evalRun_(c, opts) {
   if (nT) { sums.stream_major_t = topT; counts.stream_major_t = nT; }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
-  metrics.ms_p50 = evalQuantile_(times, 0.5);
-  metrics.ms_p95 = evalQuantile_(times, 0.95);
+  // Ohne gemessenen Fall keine Laufzeit (0 ms sähe aus wie ein bestandener Schutzwert)
+  metrics.ms_p50 = times.length ? evalQuantile_(times, 0.5) : null;
+  metrics.ms_p95 = times.length ? evalQuantile_(times, 0.95) : null;
   if (fullTimes.length) { metrics.ms_full_p50 = evalQuantile_(fullTimes, 0.5); metrics.ms_full_p95 = evalQuantile_(fullTimes, 0.95); }
   var vx = {};
   Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0) + (carry && carry.vx ? carry.vx[k] || 0 : 0); });
@@ -7671,12 +7678,12 @@ function evalCaseTickets_(x) {
  * Fallmenge 4 (Lockbox des Ranking-Laufs, OvRank.gs): die verschlossene Hälfte der Fallmenge 3 ohne die 100 Fälle, die
  * am 09.12. schon geöffnet wurden, und ohne Fälle, deren Tickets mit der Entwicklungshälfte verbunden sind (Gruppen
  * verlinkter Tickets, beide Richtungen; bei sehr großen Gruppen die direkten Nachbarn). Liefert {cases, fp, info}.
- * Hinweis: die geöffneten Fälle werden aus der heutigen Fallmenge 3 nachgebildet; kamen seitdem Tickets dazu, kann
- * die Nachbildung leicht abweichen (dann sind eher zu viele als zu wenige Fälle ausgeschlossen, siehe info).
+ * Ausgeschlossen wird die ganze Gruppe verlinkter Tickets eines geöffneten Falls: ein Duplikat eines gesehenen Tickets
+ * ist auch gesehen. Hat die Lockbox höchstens EVAL_V4_USED_ Fälle, waren alle geöffnet.
  */
 function evalCaseSetV4_(c, built) {
-  var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {}, info = { v3: all.length, used: 0, mixed: 0 };
-  if (all.length > EVAL_V4_USED_) for (var li = 0; li < EVAL_V4_USED_; li++) evalCaseTickets_(all[Math.floor(li * all.length / EVAL_V4_USED_)]).forEach(function (t) { used[t] = true; });
+  var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {};
+  var info = { v3: all.length, opened: 0, used: 0, mixed: 0 };
   var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
   var links = evalLinks_(jira, have), parent = {};
@@ -7684,11 +7691,19 @@ function evalCaseSetV4_(c, built) {
   Object.keys(links).forEach(function (a) { Object.keys(links[a]).forEach(function (b) { if (!parent[a]) parent[a] = a; if (!parent[b]) parent[b] = b; var ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }); });
   var comp = {};
   Object.keys(parent).forEach(function (k) { var r = find(k); (comp[r] = comp[r] || []).push(k); });
+  // Gruppe eines Tickets: alle verlinkten (beide Richtungen); sehr große Gruppen nur das Ticket und seine direkten Nachbarn
+  var group = function (t) {
+    var members = parent[t] ? comp[find(t)] : [t];
+    return members.length > EVAL_V4_COMP_MAX_ ? [t].concat(Object.keys(links[t] || {})) : members;
+  };
+  var opened = [];
+  if (all.length <= EVAL_V4_USED_) opened = all.slice(); // nicht mehr Fälle als geöffnet wurden: alle sind gesehen
+  else for (var li = 0; li < EVAL_V4_USED_; li++) opened.push(all[Math.floor(li * all.length / EVAL_V4_USED_)]);
+  info.opened = opened.length;
+  opened.forEach(function (x) { evalCaseTickets_(x).forEach(function (t) { group(t).forEach(function (m) { used[m] = true; }); }); });
   var ok = function (t) {
     if (evalHalf_(t) !== 'lockbox') return false;
-    var members = parent[t] ? comp[find(t)] : [t];
-    if (members.length > EVAL_V4_COMP_MAX_) members = Object.keys(links[t] || {});
-    return members.every(function (m) { return evalHalf_(m) === 'lockbox'; });
+    return group(t).every(function (m) { return evalHalf_(m) === 'lockbox'; });
   };
   var cases = all.filter(function (x) {
     var ts = evalCaseTickets_(x);
@@ -7696,6 +7711,7 @@ function evalCaseSetV4_(c, built) {
     if (!ts.every(ok)) { info.mixed += 1; return false; }
     return true;
   });
+  // Fingerabdruck über die ausgewählten Fälle: ändert sich die Auswahl, ändert er sich mit
   var fp = 'v4' + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
   return { cases: cases, fp: fp, info: info };
 }
@@ -7763,7 +7779,9 @@ function evalFunnel_(found, rows, hits, target, cs, built) {
  */
 function evalFunnelOv_(found, rows, hits, target, cs, built) {
   var f = evalFunnel_(found, rows, hits, target, cs, built), ov = found.ov;
-  var fr = ov.fused.indexOf(target) + 1, passed = ov.passed.indexOf(target) >= 0, scored = !!(ov.scores && ov.scores.has && ov.scores.has(target));
+  var fr = ov.fused.indexOf(target) + 1, passed = ov.passed.indexOf(target) >= 0;
+  // Ohne Bewertungen (fin 'f': nur Fusion) fehlt keine Bewertung: ein übergebener Kandidat zählt als bewertet
+  var scored = ov.scores ? !!(ov.scores.has && ov.scores.has(target)) : passed;
   f.fr = fr;
   f.st = !fr ? 'W' : !passed ? 'K' : !scored ? 'M' : !(f.r && f.r <= 10) ? 'R' : !(f.s && f.s <= 10) ? 'S' : 'ok';
   return f;
@@ -8737,7 +8755,8 @@ var OV_DEPTH_ = 300;          // so viele Plätze je Weg werden gespeichert und 
 var OV_REC_CHARS_ = 1500;     // so viel Originaltext je Datensatz für den Reranker
 var OV_RANK_BATCH_ = 1000;    // Datensätze je Aufruf der Ranking API (PRECHECK prüft; sonst 200)
 var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
-var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit/;
+// Auch die Tageskontingente von Apps Script selbst (UrlFetch-Aufrufe, Bandbreite): warten statt als Messwert zählen
+var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit|Service invoked too many times|too many times for one day|Bandbreite|Bandwidth quota exceeded/;
 var OV_SHOW_ = 30;
 var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
@@ -8975,10 +8994,13 @@ function ovRetrieve_(c, text, cfg, so, pre) {
     rk = ovRankScores_(c, text, pool, table, ch.no, cfg.batch);
     return rk.scores;
   });
-  var passed = cfg.fin === 'f' ? res.fused : res.pool;
+  // Nur zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss): Fusion und Übergebene ohne Schlüssel außerhalb der Tabelle
+  var inTable = function (k) { return !!table.at[k]; };
+  res.fused = res.fused.filter(inTable);
+  var passed = (cfg.fin === 'f' ? res.fused : res.pool).filter(inTable);
   if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet von Gemini (OvRank.gs → ovRerankG_)
     var g = ovRerankG_(c, text, cfg, res.fused, table, ch, res.f);
-    res.order = g.order; passed = g.passed;
+    res.order = g.order; passed = g.passed.filter(inTable);
     rk = { scores: g.scores, calls: g.calls, failed: g.failed, note: g.note, list: g.list }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
   }
   var rankMs = Date.now() - tr;
@@ -8995,6 +9017,8 @@ function ovRetrieve_(c, text, cfg, so, pre) {
   var orig = legacy ? base.rows : ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text, cfg.fin === 'g' ? passed.length : OV_GEMINI_TOP_);
   var used = legacy ? base.used : rk && !rk.failed && cfg.fin !== 'f' ? (cfg.fin === 'g' ? 'gemini' : 'ranking') : 'none';
   var note = (rk && rk.failed ? 'Reranker teilweise ohne Antwort. ' : '') + (base && base.note ? base.note : '');
+  // zweite Sicherung wie in Rag.gs: die Tabelle prüft den Zugriff schon, hier noch einmal vor jeder Ausgabe
+  rows = c.access.filter(rows); orig = c.access.filter(orig);
   return { found: found, ch: ch, res: res, rr: { rows: rows, used: used, note: note, orig: orig },
     ms: { legacy: tl, channels: tr - tc, rank: rankMs, rank_calls: rk ? rk.calls : 0, rank_failed: rk ? rk.failed : 0, scored: scored, total: Date.now() - t0 } };
 }
@@ -9172,6 +9196,8 @@ var OV_D2Q_FILES_ = 8;
 var OV_PREFETCH_ = 6;            // so viele Fälle holen ihre Gemini-Antworten gemeinsam
 var OV_EST_ = { build: 35, validation: 150, lockbox: 150, reserve: 30 }; // Minuten (vorsichtig; wird mit gemessenem Durchsatz überschrieben)
 var OV_COST_MAX_ = { rq: 30000, llm: 8000 }; // harte Grenze: Ranking-Abfragen (je 100 Datensätze) und Gemini-Aufrufe
+var OVR_GUARD_MIN_ = 10;         // Ranking-Lauf: so viele Fälle braucht eine Pflicht-Schutzkennzahl auf der Entwicklungshälfte
+var OV_ACT_MIN_MS_ = 150000;     // so viel Restzeit braucht die Aktivierung (Integrations- und Rauchtest)
 
 // ---------- Öffentliche Funktionen (Editor) ----------
 
@@ -9220,6 +9246,7 @@ function overnightReport() {
 }
 /** Zeitauslöser: nächste Etappe. Nicht umbenennen (der Auslöser ruft diesen Namen). */
 function overnightWeiter() { return ovRun_('weiter'); }
+
 
 /**
  * Nach einem Lauf ohne Ranking API: der Gewinner (neue Kandidaten) bekommt den heutigen Gemini-Reranker als Ordnung
@@ -9323,10 +9350,21 @@ function ovRun_(mode) {
     }
     st.runs = (st.runs || 0) + 1;
     if (st.runs > OV_RUNS_MAX_) { ovFail_(st, 'zu viele Etappen'); ovSave_(c.store, st); return st; }
+    var rank = st.kind === 'rank';
+    if (rank) {
+      // Etappe offen vermerken: bricht Google sie hart ab, kommen ihre Kosten nie in usage, also hier schätzen
+      if (st.open) ovLostStage_(st);
+      st.open = Date.now();
+      ovSave_(c.store, st);
+    }
+    if (st.phase !== 'DONE') ovPause_(true); // Abgleich-Pause erneuern: ein langer Lauf überdauert sonst OV_PAUSE_HOURS_
     ovNext_(true, OV_GUARD_MS_); // Wächter: bricht Google diese Ausführung ab, geht es in 7 Minuten weiter
     var deadline = t0 + OV_RUN_SECONDS_ * 1000;
-    QUAL_DEADLINE_ = deadline;
     perfReset_();
+    // Ranking-Lauf: erreicht die Kostengrenze mitten in der Etappe, endet die Phase sofort (jeder Vergleich mit der Frist)
+    // Aktivierung nach bestandener Lockbox: Kosten sind schon entstanden, sie bekommt die echte Frist
+    var end = rank && st.phase !== 'ACTIVATE' ? { valueOf: function () { return ovCostNow_(st) ? 0 : deadline; } } : deadline;
+    QUAL_DEADLINE_ = end;
     if (Date.now() > st.endAt && ['VALIDATION', 'LOCKBOX', 'ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
       ovLog_(st, 'Zeitbudget erreicht: Abschluss mit dem bisher Validierten');
       st.phase = 'REPORT';
@@ -9340,10 +9378,10 @@ function ovRun_(mode) {
     }
     var before = ovProgress_(st), phase = st.phase, note = '';
     try {
-      note = OV_STEPS_[phase](c, st, deadline) || '';
+      note = OV_STEPS_[phase](c, st, end) || '';
       st.quota = 0;
     } catch (exc) {
-      if (exc instanceof ConfigError || exc instanceof WriteDisabled) { ovFail_(st, exc.message); ovSave_(c.store, st); again = false; throw exc; }
+      if (exc instanceof ConfigError || exc instanceof WriteDisabled) { st.open = 0; ovFail_(st, exc.message); ovSave_(c.store, st); again = false; throw exc; }
       var msg = String(exc && exc.message || exc).slice(0, 300);
       if (OV_QUOTA_RX_.test(msg)) {
         st.quota = (st.quota || 0) + 1;
@@ -9359,6 +9397,7 @@ function ovRun_(mode) {
     if (note) ovLog_(st, note);
     if (st.stall >= OV_STALL_MAX_) ovGiveUp_(st);
     again = st.phase !== 'DONE' && !st.stopped;
+    if (rank) st.open = 0;
     ovSave_(c.store, st);
     return st;
   } finally {
@@ -9408,8 +9447,30 @@ function ovUsage_(st) {
   u.rank += vx.rank_calls || 0; u.rq = (u.rq || 0) + (vx.rank_q || 0); u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
   u.tok = u.tok || {};
   Object.keys(vm).forEach(function (m) { var t = u.tok[m] || (u.tok[m] = [0, 0, 0, 0]); for (var i = 0; i < 4; i++) t[i] += vm[m][i] || 0; });
-  u.usd = Math.round(ovrUsd_(u.tok) * 100) / 100; // geschätzt (OvRank.gs → OVR_PRICE_)
+  u.usd = Math.round((ovrUsd_(u.tok) + (u.lostUsd || 0)) * 100) / 100; // geschätzt (OvRank.gs → OVR_PRICE_), dazu abgebrochene Etappen
   PERF_.vm = {};
+}
+
+/**
+ * Vorige Etappe des Ranking-Laufs wurde hart abgebrochen (st.open noch gesetzt): ihre Kosten sind nie gezählt worden.
+ * Schätzung wie eine mittlere Etappe, mindestens 0,5 Dollar und 150 Gemini-Aufrufe.
+ */
+function ovLostStage_(st) {
+  var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), n = Math.max(1, (st.runs || 1) - 1);
+  var usd = Math.max(0.5, (u.usd || 0) / n), llm = Math.max(150, Math.round((u.llm || 0) / n));
+  u.lost = (u.lost || 0) + 1;
+  u.lostUsd = (u.lostUsd || 0) + usd; // ovUsage_ rechnet usd aus den Tokens neu: die Schätzung bleibt dort enthalten
+  u.usd = Math.round(((u.usd || 0) + usd) * 100) / 100;
+  u.llm = (u.llm || 0) + llm;
+  ovLog_(st, 'vorige Etappe abgebrochen, Kosten geschätzt (+' + usd.toFixed(2) + ' Dollar, +' + llm + ' Gemini-Aufrufe)');
+}
+
+/** Kostengrenze des Ranking-Laufs erreicht, die laufende Etappe mitgezählt (PERF_ wird erst am Ende in usage übernommen). */
+function ovCostNow_(st) {
+  if (!st || !st.cap) return false;
+  var u = st.usage || {}, vx = PERF_.vx || {};
+  var llm = (u.llm || 0) + (vx.llm_calls || 0), usd = (u.usd || 0) + (typeof ovrUsd_ === 'function' ? ovrUsd_(PERF_.vm) : 0);
+  return llm >= st.cap.llm || usd >= st.cap.usd;
 }
 
 /** Aufbau nur, wenn danach noch genug Kostenrahmen für Validierung und Lockbox bleibt. */
@@ -9779,10 +9840,12 @@ function ovLockbox_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'lockb
 function ovAbPhase_(c, st, deadline, split) {
   var key = split === 'dev' ? 'val' : 'lock', rank = st.kind === 'rank';
   if (split === 'lockbox' && !st.lock) {
+    if (rank && st.lock4 && !st.lock4.n) { st.phase = 'REPORT'; return 'Neue Lockbox ist leer (alle Fälle schon gesehen oder mit der Entwicklungshälfte verbunden): keine Aktivierung'; }
     // Ranking-Lauf: neue Lockbox (Fallmenge 4), nur einmal; der Nachtlauf: Fallmenge 3 wie bisher
-    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
-    var again = String(PropertiesService.getScriptProperties().getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
-    if (again) PropertiesService.getScriptProperties().deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
+    var props = PropertiesService.getScriptProperties(), hist = evalHistory_(c.store);
+    var earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
+    var again = String(props.getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
+    if (again) props.deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
     if (earlier.length && !again) {
       st.lockboxUsed = earlier[earlier.length - 1].at || 'früher';
       st.phase = 'REPORT';
@@ -9794,13 +9857,18 @@ function ovAbPhase_(c, st, deadline, split) {
     c.store.write_(EVAL_FILE_, hist);
   }
   // A: heute (Nachtlauf) bzw. der aktive Weg (Ranking-Lauf), B: Gewinner (qualAbStage_)
-  var v = st[key] || (st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
-    limit: split === 'lockbox' ? st.lockLimit || 0 : 0 });
+  var v = st[key];
+  if (!v) {
+    v = st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
+      limit: split === 'lockbox' ? st.lockLimit || 0 : 0 };
+  }
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;
   var cmp = qualPaired3_(v.armA.run, v.armB.run);
-  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null);
+  // Zweiter Versuch ohne one auf denselben Fällen: zwei Tests auf dev, also halbe Schwelle (Bonferroni)
+  var second = rank && split === 'dev' && !!st.oneTried;
+  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null, rank ? OVR_GUARD_MIN_ : 0, { rank: rank, second: second });
   if (rank && split === 'dev' && !acc.accept && acc.gain && st.winner.cfg.one && acc.bad.length && acc.bad.every(function (g) { return OVR_ONE_GUARDS_.indexOf(g) >= 0; })) {
     // Gewinn hält, aber Urteil oder Stream werden mit den neuen Kandidaten schlechter: B noch einmal mit den bisherigen
     // Kandidaten für Urteil und Stream (gleiche Fälle, Arm A bleibt)
@@ -9813,35 +9881,57 @@ function ovAbPhase_(c, st, deadline, split) {
   }
   var lean = function (run) { return { metrics: run.metrics, n: run.n, cases: run.cases, stage_ms: run.stage_ms, case_fp: run.case_fp }; };
   st[key + 'Result'] = { verdict: acc.verdict, accept: acc.accept, main: cmp.main, guards: cmp.guards.map(function (g) { return { name: g.name, bad: g.bad, row: g.row, a: g.a, b: g.b }; }),
-    missing: acc.missing, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
+    missing: acc.missing, thin: acc.thin, second: acc.second, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
   if (split === 'dev') st.valPer = { a: v.armA.run.per_case, b: v.armB.run.per_case };
   st[key] = { done: true };
   if (split === 'dev') st.phase = acc.accept ? 'LOCKBOX' : 'REPORT';
   else st.phase = acc.accept ? 'ACTIVATE' : 'REPORT';
-  return (split === 'dev' ? 'Validierung: ' : 'Lockbox: ') + acc.verdict;
+  return (split === 'dev' ? 'Validierung' + (second ? ' (zweiter Versuch)' : '') + ': ' : 'Lockbox: ') + acc.verdict +
+    (acc.thin.length ? '; mit wenigen Fällen (in der Validierung voll geprüft): ' + acc.thin.join(', ') : '');
 }
 
 /**
  * Annahme: Paket-4-Regel (qualPaired3_) mit Laufzeit-Schutz nach dem Wunsch „Laufzeit egal“: p95 höchstens
  * OV_P95_MAX_ oder wie bisher. Lockbox: Richtung muss halten (B besser als A in mehr Fällen), keine Schutzkennzahl schlechter.
  * required: Schutzkennzahlen, die gemessen sein müssen (Ranking-Lauf); fehlt eine, ist die Prüfung nicht bestanden.
+ * minN (Ranking-Lauf): auf dev fehlt eine Kennzahl mit weniger Fällen; in der Lockbox blockieren 1 bis minN-1 Fälle nicht
+ * (in der Validierung mit mindestens minN geprüft), stehen aber in thin. opts.rank: strengere Lockbox; opts.second:
+ * zweiter Versuch auf dev mit p < 0,025.
  */
-function ovAccept_(cmp, split, required) {
+function ovAccept_(cmp, split, required, minN, opts) {
+  opts = opts || {};
+  minN = minN || 0;
   var bad = cmp.guards.filter(function (g) {
     if (g.name !== 'ms_p95') return g.bad;
     return g.b > Math.max(OV_P95_MAX_, (g.a || 0) * 1.2 + 500);
   }).map(function (g) { return g.name; });
+  var thin = [];
+  // Laufzeit 0, NaN oder unendlich heißt: nicht gemessen
+  var ms = function (x) { return typeof x === 'number' && isFinite(x) && x > 0; };
   var missing = (required || []).filter(function (name) {
     var g = cmp.guards.filter(function (x) { return x.name === name; })[0];
-    return !g || (g.row ? !g.row.n : typeof g.a !== 'number' || typeof g.b !== 'number');
+    if (!g) return true;
+    if (!g.row) return name === 'ms_p95' || name === 'ms_full_p95' ? !ms(g.a) || !ms(g.b) : typeof g.a !== 'number' || typeof g.b !== 'number';
+    var n = g.row.n || 0;
+    if (!n) return true;
+    if (n >= minN) return false;
+    if (split === 'dev') return true;
+    thin.push(name);
+    return false;
   });
-  var main = cmp.main, gain = split === 'dev' ? main.better > main.worse && main.p < 0.05 : main.better > main.worse;
+  var main = cmp.main, pDev = opts.second ? 0.025 : 0.05;
+  var gain = split === 'dev' ? main.better > main.worse && main.p < pDev
+    // Ranking-Lauf: Lockbox braucht genug Fälle mit Unterschied und einseitig p < 0,1 (qualSignP_ ist zweiseitig)
+    : opts.rank ? main.better > main.worse && main.better + main.worse >= 8 && main.p < 0.2
+    : main.better > main.worse;
   var consistent = (!cmp.low || cmp.low.better >= cmp.low.worse) && (!cmp.human || cmp.human.n < 10 || cmp.human.better >= cmp.human.worse);
   var verdict = bad.length ? 'abgelehnt: Schutzkennzahl schlechter (' + bad.join(', ') + ')'
     : missing.length ? 'abgelehnt: Schutzkennzahl nicht gemessen (' + missing.join(', ') + ')'
     : gain && !consistent ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)'
     : gain ? 'angenommen' : main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
-  return { accept: !bad.length && !missing.length && gain && consistent, verdict: verdict, gain: gain && consistent, bad: bad, missing: missing };
+  var second = split === 'dev' && !!opts.second;
+  if (second) verdict += ' (zweiter Versuch, Schwelle p < 0,025)';
+  return { accept: !bad.length && !missing.length && gain && consistent, verdict: verdict, gain: gain && consistent, bad: bad, missing: missing, thin: thin, second: second };
 }
 
 function ovFunnelCounts_(pa, pb) {
@@ -9854,7 +9944,9 @@ function ovFunnelCounts_(pa, pb) {
 }
 
 /** Integrationstest, Aktivierung (atomar über eine Datei), Rauchtest mit automatischem Zurückschalten. */
-function ovActivate_(c, st) {
+function ovActivate_(c, st, deadline) {
+  // Zu wenig Restzeit: nichts schreiben, sonst bricht Google womöglich zwischen Aktivierung und Rauchtest ab
+  if (Date.now() > deadline - OV_ACT_MIN_MS_) return 'Aktivierung in der nächsten Etappe (zu wenig Zeit für Integrations- und Rauchtest)';
   var head = c.store.read_(st.kind === 'rank' ? ovrCacheName_(0) : ovCacheName_(0)), texts = head.cases.filter(function (x) { return x.k === 'w'; }).slice(0, 3).map(function (x) { return x.text; });
   var cfg = st.winner.cfg, name = ovCfgName_(cfg);
   if (!ovCfgValid_(cfg)) { st.activation = { ok: false, note: 'Einstellung ungültig, nicht aktiviert' }; st.phase = 'REPORT'; return 'Einstellung ungültig: nicht aktiviert'; }
@@ -9941,7 +10033,26 @@ var OV_T_ = {
     'Auswahl offline Kombinationen Varianten Variante bewertet Kosten geschätzt Dollar Grenze Tokens Eingabe Ausgabe Anteil Lauf zwei ' +
     'gemeinsamer gemeinsam Urteil Versuch bisherigen fehlt fehlen gemessen Pflicht Gruppen Tickets zusammenhängend ausgeschlossen schon ' +
     'benutzt genutzt Fallmenge vier neue unabhängige Rang gemini flash lite pro preview HTTP ok full verdict own cited mut Erkennung ' +
-    'vorhandener Ende zu Ende Gesamtlaufzeit Hälften verschoben Teil Kandidatenrecall Kosten Abbruch weil davon der App für'
+    'vorhandener Ende zu Ende Gesamtlaufzeit Hälften verschoben Teil Kandidatenrecall Kosten Abbruch weil davon der App für',
+  // Auflagen des Prüf-Rats (Wirkung, Obergrenze, Übergabe); Kürzel der Einstellung, damit die Übergabe-Notiz sie nennen darf
+  rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
+    'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
+    'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
+    'Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
+    'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
+    'fehlt Mischung Anteil Einstellung mit Erster zweiter gemeinsamem gemeinsamen Danach erst echt v Fällen jederzeit aktiven mindestens aktivierte über',
+  keys: 'rv rm a n lm ln lb one',
+  // Bedeutung der Felder einer Ranking-Einstellung (Übergabe-Notiz); steht hier, damit die Wörter zur Selbstprüfung zählen
+  km: {
+    rv: 'Version des Reranker Prompts: 1 bisheriger, 2 neuer Prompt mit Wunschkarte und Teilanforderungen',
+    rm: 'Gemini Modell des Rerankers; fehlt es, gilt das Modell der App',
+    a: 'Anteil der Fusion in der Mischung mit dem Gemini Rang; 0 heißt nur Reranker',
+    n: 'so viele Plätze der Fusion bewertet der Reranker',
+    lm: 'Modell der zweiten Stufe Liste; fehlt es, gibt es keine zweite Stufe',
+    ln: 'so viele Plätze ordnet die zweite Stufe',
+    lb: 'Gewicht der zweiten Stufe gegenüber den Einzelwerten',
+    one: 'gemeinsamer Suchweg für Urteil und Stream; ersetzt den alten zweiten Reranker'
+  }
 };
 
 /** Einstellung in Worten (ohne Kürzel, besteht die Selbstprüfung). */
@@ -9960,12 +10071,15 @@ function ovRankWords_(cfg) {
     (cfg.one ? ', gemeinsamer Suchweg für Urteil und Stream' : '');
 }
 
+var OV_STATUS_PRIVATE_ = 'ACHTUNG: Dieser Status enthält Roh-Fehlertexte und Protokollzeilen ohne Selbstprüfung. Nicht teilen. Teilbar ist nur der Bericht (Ov.gs → overnightReport).';
+
 function ovP_(x) { return typeof x === 'number' ? (Math.round(x * 1000) / 10).toFixed(1).replace('.', ',') + ' Prozent' : 'kein Wert'; }
 function ovMed_(list) { return list && list.length ? evalQuantile_(list, 0.5) : 0; }
 
 function ovStatusText_(st) {
   if (!st) return 'Kein Nachtlauf vorhanden. Starten mit Ov.gs → overnightStart.';
-  var L = ['Nachtlauf ' + st.id + ': Phase ' + st.phase + (st.stopped ? ' (angehalten)' : '') + (st.error ? ' (Fehler: ' + st.error + ')' : ''),
+  // Status zeigt Fehlermeldungen und Protokoll ungefiltert (Rohtexte von Google, Modellen, Tickets): nur für den Betreiber
+  var L = [OV_STATUS_PRIVATE_, 'Nachtlauf ' + st.id + ': Phase ' + st.phase + (st.stopped ? ' (angehalten)' : '') + (st.error ? ' (Fehler: ' + st.error + ')' : ''),
     'Start ' + st.started + ', Etappen ' + st.runs + ', Rest Budget ' + Math.max(0, Math.round((st.endAt - Date.now()) / 360000) / 10) + ' Stunden', st.cap ? 'Kosten bisher: ' + ((st.usage || {}).llm || 0) + ' von höchstens ' + st.cap.llm + ' Gemini-Aufrufen, geschätzt ' + ((st.usage || {}).usd || 0) + ' von höchstens ' + st.cap.usd + ' Dollar'
       : 'Kosten bisher: ' + ((st.usage || {}).rq || 0) + ' von höchstens ' + OV_COST_MAX_.rq + ' Ranking-Abfragen, ' + ((st.usage || {}).llm || 0) + ' von ' + OV_COST_MAX_.llm + ' Gemini-Aufrufen'];
   if (st.cache) L.push('Zwischenspeicher: ' + st.cache.at + ' von ' + ((st.cases && st.cases.w) || 0) + ' + ' + ((st.cases && st.cases.d) || 0) + ' Fällen, ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' s je Fall');
@@ -10060,6 +10174,7 @@ function ovAbText_(L, name, r) {
   var bad = (r.guards || []).filter(function (g) { return g.bad; }).map(function (g) { return g.name.replace(/_/g, ' '); });
   if (bad.length) L.push('  Schutzkennzahl schlechter: ' + bad.join(', '));
   if (r.missing && r.missing.length) L.push('  Pflicht Schutzkennzahl nicht gemessen: ' + r.missing.map(function (g) { return g.replace(/_/g, ' '); }).join(', '));
+  if (r.thin && r.thin.length) L.push('  Schutzkennzahl dünn (zu wenige Fälle, nur in der Validierung geprüft): ' + r.thin.map(function (g) { return String(g).replace(/_/g, ' '); }).join(', '));
   if (r.low) L.push('  Gegenprobe Drittel geringster Überschneidung: besser ' + r.low.better + ', schlechter ' + r.low.worse);
   if (r.human && r.human.n) L.push('  Wünsche von Menschen: besser ' + r.human.better + ', schlechter ' + r.human.worse);
   if (r.funnel) L.push('  Trichter A ' + ovFunnelText_(r.funnel.a) + '; B ' + ovFunnelText_(r.funnel.b));
@@ -10071,31 +10186,49 @@ function ovRankReportText_(st, interim) {
   L.push('Start ' + String(st.started).slice(0, 16).replace('T', ' ') + ', Dauer ' + Math.round((Date.now() - st.t0) / 360000) / 10 + ' Stunden, Phase ' + st.phase +
     (st.failedAt ? ', abgebrochen bei Phase ' + st.failedAt : '') + (st.error ? ', Fehler' : ''));
   L.push('Grundlage aktiver Weg: ' + ovCfgWords_(st.base));
+  // Modelle: nur Ja/Nein, HTTP-Code und Endpunkt; die Fehlermeldung selbst ist Rohtext und bleibt im Status
   if (st.models) L.push('Modelle geprüft: ' + Object.keys(st.models).map(function (m) {
     var x = st.models[m], code = /HTTP \d{3}/.exec(x.note || '');
-    return m + ' ' + (x.ok ? 'ja' : 'nein' + (code ? ' ' + code[0] : ''));
+    return m + ' ' + (x.ok ? 'ja' : 'nein' + (code ? ' ' + code[0] : '')) + (x.loc ? ' (Endpunkt ' + ovLocWord_(x.loc) + ')' : '');
   }).join(', '));
   L.push('Kosten: Gemini ' + (u.llm || 0) + ' Aufrufe (Grenze ' + (st.cap ? st.cap.llm : 0) + '), geschätzt ' + num(u.usd || 0) + ' Dollar (Grenze ' + (st.cap ? st.cap.usd : 0) + ')' +
     (st.costStop ? '. Kostengrenze erreicht, Lauf vorzeitig beendet' : ''));
+  // Abgebrochene Etappen wurden nie gezählt: ihre Kosten sind nur geschätzt (in den Summen oben enthalten)
+  if (u.lost) L.push('  davon geschätzt für ' + u.lost + ' abgebrochene Etappen' + (typeof u.lostUsd === 'number' ? ': ' + num(Math.round(u.lostUsd * 100) / 100) + ' Dollar' : ''));
   Object.keys(u.tok || {}).sort().forEach(function (m) {
     var t = u.tok[m];
     L.push('  ' + m + ': ' + t[3] + ' Aufrufe, Tokens Eingabe ' + t[0] + ', Ausgabe ' + (t[1] + t[2]));
   });
   if (st.cases) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
-  if (st.lock4) L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + st.lock4.w + ' Wünsche' + (st.lock4.info ? ' (ausgeschlossen: ' + st.lock4.info.used +
-    ' schon genutzt, ' + st.lock4.info.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : ''));
+  if (st.lock4) {
+    var k4 = st.lock4.kinds, i4 = st.lock4.info;
+    L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
+      : st.lock4.w + ' Wünsche') + (i4 ? ' (ausgeschlossen: ' + i4.used + ' schon genutzt, ' + i4.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : ''));
+  }
   var sr = st.selResult;
   if (sr) {
     L.push('Auswahl offline (ohne Anzeigeschwelle): ' + sr.n + ' Fälle, ' + sr.combos + ' Kombinationen' + (sr.cut ? ', Kostenanteil erreicht nach ' + sr.cut + ' Fällen' : '') + (sr.p2 ? ', mit Lauf zwei Plätze 61 bis 100' : ''));
     L.push('  Kandidatenrecall Fusion: Ziel unter den ersten 30 ' + ovP_(sr.recall[30]) + ', 60 ' + ovP_(sr.recall[60]) + ', 100 ' + ovP_(sr.recall[100]) + ', 150 ' + ovP_(sr.recall[150]));
     if (sr.ref) L.push('  aktiver Reranker: wish10 ' + ovP_(sr.ref.wish10) + ', wish1 ' + ovP_(sr.ref.wish1) + ', dup10 ' + ovP_(sr.ref.dup10));
     sr.top.forEach(function (x, i) { L.push('  ' + (i + 1) + ': ' + ovComboWords_(x.name) + ': wish10 ' + ovP_(x.wish10) + ', wish1 ' + ovP_(x.wish1) + ', dup10 ' + ovP_(x.dup10)); });
-    L.push('  Gewinner offline: ' + ovComboWords_(sr.win.name) + ': wish10 ' + ovP_(sr.win.wish10));
+    // Der Gewinner ist auf denselben Fällen ausgewählt und gemessen: sein Wert ist nach oben verzerrt, keine erwartete Wirkung
+    L.push('  Gewinner der Auswahl: ' + ovComboWords_(sr.win.name) + ': wish10 offline ' + ovP_(sr.win.wish10) + ' (offline, keine erwartete Wirkung)');
+    if (sr.listApprox) L.push('  Listen Schritt offline genähert (die zweite Stufe wird erst in der Validierung echt gemessen)');
+    if (sr.bound) {
+      var reach = function (x) { return typeof x === 'number' ? (x >= 0.85 ? 'erreichbar' : 'nicht erreichbar') : 'kein Wert'; };
+      L.push('  Obergrenze mit diesem Kandidatenkreis: wish10 höchstens ' + ovP_(sr.bound.r60) + ' (erste 60 der Fusion), ' + ovP_(sr.bound.r100) + ' (erste 100); Ziel 85 Prozent damit ' +
+        reach(sr.bound.r60) + ' mit 60, ' + reach(sr.bound.r100) + ' mit 100');
+    }
+    var part = Object.keys(sr.partial || {}).filter(function (k) { return sr.partial[k] > 0; }).sort();
+    if (part.length) L.push('  Teilantworten (Gemini bewertete nicht alle Kandidaten): ' + part.map(function (k) { return ovComboWords_(k) + ' ' + sr.partial[k] + ' Fälle'; }).join(', '));
   }
   if (st.winner) L.push('Gewinner: ' + ovRankWords_(st.winner.cfg));
-  if (st.oneTried) L.push('Erster Versuch mit gemeinsamem Suchweg: ' + st.oneTried.verdict + '; zweiter Versuch mit den bisherigen Kandidaten für Urteil und Stream');
+  if (st.oneTried) L.push('Erster Versuch mit gemeinsamem Suchweg: ' + st.oneTried.verdict + (st.oneTried.bad && st.oneTried.bad.length ? ' (schlechter: ' +
+    st.oneTried.bad.map(function (g) { return String(g).replace(/_/g, ' '); }).join(', ') + ')' : '') +
+    '. Danach zweiter Versuch, strengere Schwelle: B ohne gemeinsamen Suchweg, mit den bisherigen Kandidaten für Urteil und Stream');
   ovAbText_(L, 'Validierung Entwicklungshälfte', st.valResult);
   ovAbText_(L, 'Lockbox Fallmenge vier', st.lockResult);
+  ovRankEffect_(L, st);
   if (st.lockboxUsed) L.push('Lockbox: schon früher geöffnet, keine zweite Prüfung, keine Aktivierung');
   if (!interim) {
     var act = st.activation;
@@ -10103,12 +10236,54 @@ function ovRankReportText_(st, interim) {
       act ? 'Aktivierung: nein, zurückgeschaltet' : 'Aktivierung: nein, der aktive Weg bleibt');
     var fin = st.lockResult && st.lockResult.b ? st.lockResult.b.metrics : st.valResult && st.valResult.b ? st.valResult.b.metrics : null;
     if (fin) L.push('Ziel wish10 mindestens 85 Prozent: ' + (fin.wish10 >= 0.85 ? 'erreicht' : 'nicht erreicht') + ' (' + ovP_(fin.wish10) + ')');
+    ovHandover_(L, st);
   }
   L.push('Hinweis: Werte der Auswahl sind offline und ohne Anzeigeschwelle; maßgeblich sind Validierung und Lockbox. PROD wird nie berührt.');
   var chk = diagSelfCheck_(L.join('\n'));
   var text = chk.text + '\n' + (chk.replaced ? DIAG_T_.check + ': ' + chk.replaced : DIAG_T_.ok);
   if (st.valPer) text += '\n\n' + diagReport_(st.valPer.a, st.valPer.b, diagSalt_());
   return text;
+}
+
+/** Endpunkt eines Modells in Worten: Regionsnamen sind keine festen Wörter, daher nur global oder regional. */
+function ovLocWord_(loc) { return loc === 'global' ? 'global' : 'regional'; }
+
+/** Abgleich der Lockbox v4 mit der früher geöffneten Lockbox (Faelle.gs: ok, abweichend, unbekannt). */
+
+/** 95-Prozent-Intervall nach Wilson für k Treffer von n (auch bei kleinem n und Anteilen nahe 0 oder 1 brauchbar). */
+function ovWilson_(k, n) {
+  if (!n) return null;
+  var z = 1.96, ph = k / n, den = 1 + z * z / n, mid = (ph + z * z / (2 * n)) / den;
+  var half = z * Math.sqrt(ph * (1 - ph) / n + z * z / (4 * n * n)) / den;
+  return [Math.max(0, mid - half), Math.min(1, mid + half)];
+}
+
+/**
+ * Wirkung: nur die Lockbox ist unverzerrt (dev hat die Auswahl gesehen). Differenz der Wunsch@10-Raten B minus A
+ * über die gepaarten Fälle und Anteil „besser“ unter den Fällen mit Unterschied samt Wilson-Intervall.
+ */
+function ovRankEffect_(L, st) {
+  var m = st.lockResult && st.lockResult.main;
+  if (!m || !m.n) return;
+  var pp = function (x) { var v = Math.round(x * 1000) / 10; return (v < 0 ? 'minus ' : '+') + Math.abs(v).toFixed(1).replace('.', ',') + ' Prozentpunkte'; };
+  var d = m.better + m.worse, ci = ovWilson_(m.better, d);
+  L.push('Wirkung Lockbox: wish10 B minus A ' + pp((m.better - m.worse) / m.n) + ' (' + m.n + ' Fälle, besser ' + m.better + ', schlechter ' + m.worse + ')' +
+    (ci ? '; Anteil besser unter den Fällen mit Unterschied ' + ovP_(m.better / d) + ', 95 Prozent Intervall nach Wilson ' + ovP_(ci[0]) + ' bis ' + ovP_(ci[1]) : '; kein Fall mit Unterschied'));
+  L.push('  Die Wirkung schätzt nur die Lockbox; die Werte auf dev sind durch die Auswahl verzerrt');
+}
+
+/** Übergabe-Notiz: welche Felder der jetzt aktiven Einstellung gesetzt sind, was sie bedeuten, und der Rückweg. */
+function ovHandover_(L, st) {
+  var cfg = st.activation && st.activation.ok && st.winner ? st.winner.cfg : st.base;
+  if (!cfg) return;
+  var keys = OV_T_.keys.split(' ').filter(function (k) { return cfg[k] !== undefined && cfg[k] !== null && cfg[k] !== 0 && cfg[k] !== false; });
+  L.push('Übergabe Notiz: in der aktiven Einstellung gesetzte Felder: ' + (keys.length ? keys.join(', ') : 'keine'));
+  keys.forEach(function (k) { L.push('  ' + k + ' ' + (cfg[k] === true ? 'an' : typeof cfg[k] === 'number' ? String(cfg[k]).replace('.', ',') : cfg[k]) + ': ' + OV_T_.km[k]); });
+  // Datenresidenz: ein neu aktiviertes Modell, das nur über den globalen Endpunkt läuft, verlässt ggf. die Region
+  if (st.activation && st.activation.ok && st.models) [cfg.rm, cfg.lm].filter(function (m, i, all) { return m && all.indexOf(m) === i; }).forEach(function (m) {
+    if (st.models[m] && st.models[m].loc === 'global') L.push('  Hinweis: das aktivierte Modell ' + m + ' läuft über den Endpunkt global; Datenresidenz prüfen');
+  });
+  L.push('  Rückweg: Ov.gs → overnightRollback stellt den Stand vor dem Lauf wieder her');
 }
 
 /** Name einer Kombination der Auswahl in Worten (g1, g2@Modell, a, L, b, n). */
@@ -10142,13 +10317,14 @@ function ovComboWords_(name) {
  *   n      so viele Kandidaten der Fusion bewertet der Reranker (60 oder 100)
  *   one    ein Suchweg: Urteil und Stream nutzen die neuen Kandidaten, der alte zweite Reranker entfällt
  *
- * Ausgewählt wird offline auf der Entwicklungshälfte (gespeicherte Bewertungen je Fall, keine Wunschtexte in der
- * Auswahl), dann gepaart validiert (A = aktiver Weg, B = Gewinner, echter Suchweg mit Urteil und Stream), dann einmal
- * in der neuen Lockbox (Fallmenge 4, Faelle.gs). Fehlt eine Pflicht-Schutzkennzahl, gilt das als nicht bestanden.
+ * Ausgewählt wird offline auf der Entwicklungshälfte (gespeicherte Bewertungen je Fall). Die Zwischenspeicher-Dateien
+ * reqalign-ovr-cache-*.json im eigenen Drive-Ordner enthalten Wunschtexte, Wunsch-Karte und Teilanforderungen (nötig für
+ * Lauf 2 und die Auswahl); der Bericht enthält sie nicht. Danach gepaart validiert (A = aktiver Weg, B = Gewinner,
+ * echter Suchweg mit Urteil und Stream), dann einmal in der neuen Lockbox (Fallmenge 4, Faelle.gs). Fehlt eine Pflicht-Schutzkennzahl, gilt das als nicht bestanden.
  * Ohne Annahme bleibt der aktive Weg. Nichts geht an PROD, Jira und Confluence werden nur gelesen.
  */
 
-var OVR_HOURS_ = 16;                 // Zeitbudget des Laufs
+var OVR_HOURS_ = 16;                 // Zeitbudget des Laufs (höchstens; erwartet etwa 10 Stunden)
 var OVR_CAP_ = { llm: 30000, usd: 65 }; // harte Grenze: Gemini-Aufrufe und geschätzte Dollar (Listenpreise, vorsichtig)
 var OVR_SEL_SHARE_ = 0.4;            // höchstens dieser Anteil der Dollar-Grenze für die Auswahl; der Rest bleibt für Validierung und Lockbox
 var OVR_POINT_MODELS_ = ['gemini-3.5-flash-lite', 'gemini-3.8-flash']; // neuer Prompt zusätzlich auf diesen Modellen
@@ -10157,7 +10333,10 @@ var OVR_ALPHAS_ = [0, 0.2, 0.4, 0.6];
 var OVR_BETAS_ = [1, 0.5];
 var OVR_LN_ = 30;                    // so viele ordnet die zweite Stufe
 var OVR_TOP_ = 100;                  // so viele Plätze der Fusion werden je Fall gespeichert
-var OVR_NEAR_ = 0.005;               // so nah am Besten gilt als gleich gut
+var OVR_NEAR_ = 0.01;                // so nah am Besten (1 Prozentpunkt) gilt als gleich gut: dann gewinnt schneller, billiger, einfacher
+var OVR_LIST_GAIN_ = 0.01;           // Liste (offline nur Borda-Näherung) gewinnt nur mit so viel Vorsprung vor der besten Kombination ohne Liste
+var OVR_NONE_MAX_ = 8;               // so viele Fälle in Folge ohne eine einzige Bewertung: Lauf bricht ab (Gemini kaputt, nicht nur Quote)
+var OVR_PRE_VER_ = 1;                // Version der Prompts für Karte und Zerlegung im Cache-Schlüssel (ovPreFor_)
 var OVR_COVER_ = 0.9;                // Variante zählt nur, wenn sie in so vielen Fällen geantwortet hat
 var OVR_P2_GAIN_ = 0.03;             // Lauf 2 (Plätze 61–100), wenn dort so viele Ziele mehr liegen
 // Geschätzte Listenpreise je Million Tokens [Eingabe, Ausgabe inkl. Nachdenken]; unbekanntes Modell: wie ein Pro-Modell
@@ -10217,7 +10396,7 @@ function overnightRankingStart() {
     ovLog_(st, 'Ranking-Lauf, Grundlage ' + st.baseName);
     ovSave_(c.store, st);
   } finally { lock.releaseLock(); }
-  Logger.log('Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+  Logger.log('Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden, höchstens ' + OVR_HOURS_ + ' Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
   return ovRun_('weiter');
 }
 
@@ -10264,15 +10443,23 @@ function ovPreCalls_(c, text, W, P) {
  * gemessene Zeit (ms) zählt in beiden Armen zur Laufzeit, so wie die App sie hat.
  */
 function ovPreFor_(c, text, cfg) {
-  var need = ovNeeds_(cfg), key = 'ovpre:' + storeHash_(String(text)).toString(36) + (need.W ? 'w' : '') + (need.P ? 'p' : ''), cache = CacheService.getScriptCache(), hit = null;
+  // Schlüssel: SHA-256 über den ganzen Text (ein kurzer Hash könnte zwei Wünsche verwechseln) plus Prompt-Version
+  var need = ovNeeds_(cfg), cache = CacheService.getScriptCache(), hit = null;
+  var key = 'ovpre:' + OVR_PRE_VER_ + ':' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8)) +
+    ':' + (need.W ? 'w' : '') + (need.P ? 'p' : '');
   try { hit = JSON.parse(cache.get(key) || 'null'); } catch (e) { hit = null; }
   if (hit) return hit;
   var t0 = Date.now(), out = ovPreCalls_(c, text, need.W, need.P);
   if (out.parts) out.parts = out.parts.map(function (p) { return { text: p.text, fields: p.fields }; });
   out.ms = Date.now() - t0;
-  try { cache.put(key, JSON.stringify(out), 21600); } catch (e2) { /* egal */ }
+  // Fehlschläge nicht merken: sonst misst der Arm stundenlang ohne Karte oder Zerlegung
+  var failed = (need.W && !out.card) || (need.P && !out.parts);
+  if (!failed) { try { cache.put(key, JSON.stringify(out), 21600); } catch (e2) { /* egal */ } }
   return out;
 }
+
+/** Wunsch und Hilfe stehen im Prompt zwischen dreifachen Anführungszeichen: Folgen von zwei oder mehr werden eins, damit nichts den Block schließt. */
+function ovrQuote_(t) { return String(t).replace(/"{2,}/g, '"'); }
 
 /** Was Gemini als Hilfe neben dem Wunsch bekommt: Karte und Teilanforderungen (aus der Suche, kein weiterer Aufruf). */
 function ovCtx_(ch) {
@@ -10361,7 +10548,7 @@ function ovPointwiseMany_(c, text, variants, keys, table, ch, f) {
   var jobs = variants.map(function (v) {
     var two = v.rv === 2;
     var leads = two ? leads2 || (leads2 = ovLeads2_(table, keys, ch, f, text)) : leads1 || (leads1 = ovRows_(table, keys, ch, null, f, text, keys.length));
-    return { llm: ovLlmFor_(c, v.rm), leads: leads, calls: 0, job: rerankJob_(text, leads, two ? { prompt: RERANK2_PROMPT_, context: ctx, line: ovLine2_ } : {}) };
+    return { llm: ovLlmFor_(c, v.rm), leads: leads, calls: 0, job: two ? rerankJob_(ovrQuote_(text), leads, { prompt: RERANK2_PROMPT_, context: ovrQuote_(ctx), line: ovLine2_ }) : rerankJob_(text, leads, {}) };
   });
   for (var round = 0; round < 2; round++) {
     var act = [];
@@ -10383,7 +10570,7 @@ function ovListwiseMany_(c, text, models, keys, table, ch, f) {
   var out = models.map(function () { return { order: null, note: '' }; });
   if (!keys.length || !models.length || !c.llm.available) return out;
   var leads = ovLeads2_(table, keys, ch, f, text), nonce = promptNonce_('L');
-  var prompt = fill_(OVR_LIST_PROMPT_, { question: redact(text).slice(0, 2000), context: redact(ovCtx_(ch)), nonce: redact(nonce),
+  var prompt = fill_(OVR_LIST_PROMPT_, { question: ovrQuote_(redact(text).slice(0, 2000)), context: ovrQuote_(redact(ovCtx_(ch))), nonce: redact(nonce),
     text: redact(leads.map(function (r, n) { return ovLine2_(r, n + 1); }).join('\n')) });
   var ans = ovGenMany_(models.map(function (m) { return { llm: ovLlmFor_(c, m), prompts: [prompt] }; }));
   models.forEach(function (m, j) { out[j] = ovListParse_(ans[j][0], leads); });
@@ -10503,13 +10690,22 @@ function ovrPre_(c, st) {
   var list = [st.ref].concat(OVR_POINT_MODELS_, OVR_LIST_MODELS_).filter(function (m, i, all) { return m !== 'ref' && all.indexOf(m) === i; });
   var models = {};
   list.forEach(function (m) {
-    var t0 = Date.now();
-    try {
-      var g = JSON.parse(ovLlmFor_(c, m).generate('Antworte nur mit JSON: {"ok": true}', true, { fast: true }));
-      models[m] = { ok: !!(g && g.ok), ms: Date.now() - t0 };
-    } catch (e) {
-      if (!(e instanceof LlmUnavailable || e instanceof SyntaxError)) throw e;
-      models[m] = { ok: false, note: String(e.message).slice(0, 300) };
+    // Datenresidenz: Zusatzmodelle laufen über den Endpunkt global, das Modell der App über VERTEX_LOCATION
+    var llm = ovLlmFor_(c, m), loc = llm === c.llm ? s.vertexLocation : 'global';
+    for (var tries = 0; tries < 2; tries++) {
+      var t0 = Date.now();
+      try {
+        var g = JSON.parse(llm.generate('Antworte nur mit JSON: {"ok": true}', true, { fast: true }));
+        models[m] = { ok: !!(g && g.ok), ms: Date.now() - t0, loc: loc };
+        break;
+      } catch (e) {
+        if (!(e instanceof LlmUnavailable || e instanceof SyntaxError)) throw e;
+        var msg = String(e.message), quota = OV_QUOTA_RX_.test(msg) && !/HTTP 503/.test(msg), code = (/HTTP (\d{3})/.exec(msg) || [])[1];
+        // Quote (429) ist meist vorübergehend: ein zweiter Versuch nach 5 s, sonst fiele ein gutes Modell ganz aus der Auswahl
+        if (quota && tries === 0) { Utilities.sleep(5000); continue; }
+        models[m] = { ok: false, loc: loc, note: (quota ? 'Quote' : code ? 'HTTP ' + code : e instanceof SyntaxError ? 'keine JSON-Antwort' : 'Fehler') + ': ' + msg.slice(0, 300) };
+        break;
+      }
     }
   });
   if (!models[st.ref].ok) {
@@ -10520,7 +10716,7 @@ function ovrPre_(c, st) {
   st.api = { emb: true, llm: true, rank: 0 };
   st.prechecked = true;
   st.phase = 'R_CASES';
-  return 'Modelle: ' + list.map(function (m) { return m + ' ' + (models[m].ok ? 'ja' : 'nein (' + (models[m].note || '') + ')'); }).join(', ');
+  return 'Modelle: ' + list.map(function (m) { return m + ' [Endpunkt ' + models[m].loc + '] ' + (models[m].ok ? 'ja' : 'nein (' + (models[m].note || '') + ')'); }).join(', ');
 }
 
 /** Fälle der Auswahl (Entwicklungshälfte: Wünsche und Duplikat-Paare) und Größe der neuen Lockbox. */
@@ -10531,14 +10727,17 @@ function ovrCases_(c, st) {
   });
   if (!cases.some(function (x) { return x.k === 'w'; })) throw new ConfigError('Keine Prüfwünsche (Fallmenge 3). Erst Faelle.gs → pruefwuenscheErzeugen ausführen.');
   c.store.write_(ovrCacheName_(0), { v: 1, run: st.id, fp: set.fp, cases: cases });
-  var v4 = evalCaseSetV4_(c, built);
-  st.lock4 = { n: v4.cases.length, w: v4.cases.filter(function (x) { return x.kind === 'w'; }).length, info: v4.info };
+  var v4 = evalCaseSetV4_(c, built), kinds = { w: 0, d: 0, n: 0, s: 0 };
+  v4.cases.forEach(function (x) { if (kinds[x.kind] !== undefined) kinds[x.kind] += 1; });
+  var info = v4.info || {};
+  st.lock4 = { n: v4.cases.length, w: kinds.w, kinds: kinds, info: info };
   st.fp = set.fp;
   st.cases = { all: set.cases.length, w: cases.filter(function (x) { return x.k === 'w'; }).length, d: cases.filter(function (x) { return x.k === 'd'; }).length };
   st.stamp = evalStamp_(c);
-  st.sel = { at: 0, pass: 1, n: cases.length, ms: [], fail: {} };
+  st.sel = { at: 0, pass: 1, n: cases.length, ms: [], fail: {}, noneRun: 0, partial: {} };
   st.phase = 'R_POINT';
-  return 'Auswahl: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat-Paare; neue Lockbox: ' + st.lock4.n + ' Fälle (' + st.lock4.w + ' Wünsche)';
+  return 'Auswahl: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat-Paare; neue Lockbox: ' + st.lock4.n + ' Fälle (' + kinds.w + ' Wünsche, ' +
+    kinds.d + ' Duplikat-Paare, ' + kinds.n + ' ohne Duplikat, ' + kinds.s + ' Stream)';
 }
 
 /**
@@ -10554,9 +10753,12 @@ function ovrPoint_(c, st, deadline) {
     if (!shards[n]) { var f = c.store.read_(ovrCacheName_(n)); shards[n] = f && f.run === st.id ? f : { v: 1, run: st.id, cases: {} }; }
     return shards[n];
   };
-  var variants = pass === 1 ? ovrVariants_(st) : [sel.best], lists = pass === 1 ? ovrListModels_(st) : [];
+  var variants = pass === 1 ? ovrVariants_(st) : [sel.best], lists = pass === 1 ? ovrListModels_(st) : [], costHit = false, noAnchor = 0;
+  sel.partial = sel.partial || {};
   while (sel.at < cases.length) {
     if (Date.now() > deadline - 60000) break;
+    // Kostengrenze schon in der Etappe (Ov.gs prüft sonst erst vor der nächsten): Phase bleibt, ovRun_ schließt ab
+    if (typeof ovCostNow_ === 'function' && ovCostNow_(st)) { costHit = true; break; }
     if (pass === 1 && sel.at >= 40 && ovrUsdNow_(st) > st.cap.usd * OVR_SEL_SHARE_) { // Kostenanteil der Auswahl erreicht: mit den bisherigen Fällen weiter
       sel.cut = sel.at; sel.at = cases.length; ovLog_(st, 'Kostenanteil der Auswahl erreicht, Auswahl mit ' + sel.cut + ' Fällen'); break;
     }
@@ -10584,9 +10786,17 @@ function ovrPoint_(c, st, deadline) {
       if (pw.every(function (x) { return !x.scores.size; })) {
         var nt = pw.map(function (x) { return x.note; }).join(' ');
         if (OV_QUOTA_RX_.test(nt)) { quota = 'Reranker: ' + nt.slice(0, 200); break; }
+        // Früher Abbruch: antwortet Gemini über viele Fälle gar nicht (kein Quote-Fehler), hilft Warten nicht.
+        // Jeder Fall zählt einmal, auch wenn die nächste Etappe ihn wiederholt; der Zähler steht im Stand (über Etappen).
+        if (sel.noneId !== cs.id) { sel.noneId = cs.id; sel.noneRun = (sel.noneRun || 0) + 1; }
+        var last = pw.map(function (x) { return x.note; }).filter(Boolean).pop() || 'ohne Hinweis', hc = /HTTP (\d{3})/.exec(last);
+        sel.noneMsg = (hc ? 'HTTP ' + hc[1] + ', ' : '') + last.slice(0, 300); // HTTP-Code vorn, damit er nie abgeschnitten wird
+        if (sel.noneRun >= OVR_NONE_MAX_) throw new ConfigError('Gemini bewertet keine Treffer (' + OVR_NONE_MAX_ + ' Fälle in Folge ohne Antwort): ' + sel.noneMsg);
         sel.fail[cs.id] = (sel.fail[cs.id] || 0) + 1;
         if (sel.fail[cs.id] < 3) break; // nächste Etappe versucht diesen Fall noch einmal
-      }
+      } else { sel.noneRun = 0; sel.noneId = null; }
+      // Teilweise Antworten sichtbar machen: je Variante die Fälle, in denen nicht jeder Kandidat einen Wert bekam
+      variants.forEach(function (v, j) { if (pw[j].scores.size < keys.length) sel.partial[v.id] = (sel.partial[v.id] || 0) + 1; });
       var r3 = function (v) { return Math.round(v * 1000) / 1000; };
       rec = { id: cs.id, k: cs.k, t: cs.target, fr: res.fused.indexOf(cs.target) + 1, top: top, V: {}, L: {}, card: ch.card || '',
         parts: ch.parts ? ch.parts.map(function (x) { return x.text; }) : null, ms: { ch: tc - t0 } };
@@ -10598,25 +10808,34 @@ function ovrPoint_(c, st, deadline) {
         rec.ms.lw = Date.now() - tl;
       }
     } else {
-      var best = sel.best, ext = rec.top.slice(OV_GEMINI_TOP_), keys2 = rec.top.slice(0, 2).concat(ext);
+      // Anker: die ersten zwei Kandidaten, die Lauf 1 bewertet hat (über den Schlüssel, nicht die Position)
+      var best = sel.best, v1 = rec.V[best.id], ext = rec.top.slice(OV_GEMINI_TOP_), at1 = {}, anchors = [];
+      rec.top.slice(0, OV_GEMINI_TOP_).forEach(function (k, n) { if (v1[n] !== undefined && v1[n] >= 0) { at1[k] = v1[n]; if (anchors.length < 2) anchors.push(k); } });
+      var keys2 = anchors.concat(ext);
       var pw2 = ext.length ? ovPointwiseMany_(c, cs.text, [best], keys2, table, ch, res.f)[0] : { scores: new Map(), note: '' };
       if (ext.length && !pw2.scores.size && OV_QUOTA_RX_.test(pw2.note)) { quota = 'Reranker: ' + pw2.note.slice(0, 200); break; }
-      var v1 = rec.V[best.id], a1 = [v1[0], v1[1]].filter(function (x) { return x >= 0; }), a2 = rec.top.slice(0, 2).filter(function (k) { return pw2.scores.has(k); }).map(function (k) { return pw2.scores.get(k); });
+      // Verschiebung nur aus Ankern, die in beiden Läufen einen Wert haben; sonst keine (und Hinweis)
+      var both = anchors.filter(function (k) { return pw2.scores.has(k); });
       var mean = function (l) { return l.reduce(function (x, y) { return x + y; }, 0) / l.length; };
-      var shift = a1.length && a2.length ? mean(a1) - mean(a2) : 0;
+      var shift = both.length ? mean(both.map(function (k) { return at1[k]; })) - mean(both.map(function (k) { return pw2.scores.get(k); })) : 0;
+      if (ext.length && !both.length) { noAnchor += 1; sel.p2NoAnchor = (sel.p2NoAnchor || 0) + 1; rec.p2NoAnchor = 1; }
       rec.V[best.id] = v1.slice(0, OV_GEMINI_TOP_).concat(ext.map(function (k) {
         return pw2.scores.has(k) ? Math.round(Math.max(0, Math.min(1, pw2.scores.get(k) + shift)) * 1000) / 1000 : -1;
       }));
       rec.p2 = 1;
     }
     sh.cases[cs.id] = rec;
-    c.store.write_(ovrCacheName_(fileNo), sh); // sofort vormerken: ein Fehler später in der Etappe verliert nichts
+    // write_ merkt nur im Speicher vor; nach Drive geht es mit ovSave_ am Ende der Etappe (zusammen mit sel.at, auch
+    // nach einem Fehler, den ovRun_ abfängt). Bricht Google die Etappe hart ab, wiederholt die nächste diese Fälle.
+    c.store.write_(ovrCacheName_(fileNo), sh);
     sel.ms = (sel.ms || []).concat(Date.now() - t0).slice(-60);
     sel.at += 1;
   }
+  if (noAnchor) ovLog_(st, 'Lauf 2: ' + noAnchor + ' Fälle ohne gemeinsamen Anker, Werte dort unverschoben');
   if (quota) throw new LlmUnavailable('Quote: ' + quota + ' (Fertiges ist gesichert)');
   if (sel.at >= cases.length) st.phase = 'R_SEL';
-  return (pass === 2 ? 'Lauf 2 (Platz 61 bis 100): ' : 'Bewertung: ') + Math.min(sel.at, cases.length) + ' von ' + cases.length + ' Fällen (+' + (sel.at - done0) + ')';
+  return (pass === 2 ? 'Lauf 2 (Platz 61 bis 100): ' : 'Bewertung: ') + Math.min(sel.at, cases.length) + ' von ' + cases.length + ' Fällen (+' + (sel.at - done0) + ')' +
+    (costHit ? ', Kostengrenze erreicht' : '');
 }
 
 /** Gespeicherte Bewertungen aller Fälle. */
@@ -10646,6 +10865,14 @@ function ovrEvaluate_(combo, recs) {
     if (r.k === 'w') { s.nw += 1; if (pos && pos <= 10) s.w10 += 1; if (pos === 1) s.w1 += 1; } else { s.nd += 1; if (pos && pos <= 10) s.d10 += 1; }
   });
   return { n: recs.length, wish10: s.nw ? s.w10 / s.nw : 0, wish1: s.nw ? s.w1 / s.nw : 0, dup10: s.nd ? s.d10 / s.nd : 0 };
+}
+
+/** Name der Kombination, die der aktiven Einstellung st.base entspricht (rv 1, Modell der App, a 0, n 60, ohne Liste, wenn nicht gesetzt). */
+function ovrBaseCombo_(st) {
+  var b = st.base || {}, rm = b.rm && b.rm !== st.ref ? b.rm : null;
+  var id = (b.rv === 2 ? 'g2' : 'g1') + (rm ? '@' + rm : '');
+  var l = b.lm && (b.ln || OVR_LN_) === OVR_LN_ ? b.lm : b.lm ? b.lm + '/ln' + b.ln : null;
+  return ovrComboName_({ v: { id: id }, a: b.a || 0, l: l, b: b.lb === undefined ? 1 : b.lb, n: b.n || OV_GEMINI_TOP_ });
 }
 
 function ovrComboName_(x) {
@@ -10688,16 +10915,31 @@ function ovrSelect_(c, st) {
   });
   if (!combos.length) throw new ConfigError('Keine Variante des Rerankers hat in genug Fällen geantwortet.');
   combos.forEach(function (x) { x.m = ovrEvaluate_(x, recs); x.name = ovrComboName_(x); x.cost = ovrComboCost_(x, st); x.speed = ovrComboSpeed_(x, st); });
-  var ref = combos.filter(function (x) { return x.v.id === 'g1' && !x.a && !x.l && x.n === OV_GEMINI_TOP_; })[0] || null;
-  var bestW = Math.max.apply(null, combos.map(function (x) { return x.m.wish10; }));
-  var near = combos.filter(function (x) { return bestW - x.m.wish10 <= OVR_NEAR_; });
+  // Referenz: die Kombination, die der aktiven Einstellung entspricht (fehlende Felder = heutige Werte)
+  var refName = ovrBaseCombo_(st), refNote = '';
+  var ref = combos.filter(function (x) { return x.name === refName; })[0] || null;
+  if (!ref) {
+    ref = combos.filter(function (x) { return x.v.id === 'g1' && !x.a && !x.l && x.n === OV_GEMINI_TOP_; })[0] || null;
+    refNote = 'Aktive Einstellung (' + refName + ') ist keine geprüfte Kombination; Referenz ist g1|a0|n' + OV_GEMINI_TOP_ + '.';
+    ovLog_(st, refNote);
+  }
+  // Liste: offline nur eine Näherung (Borda über die Einzelbewertungen); gewinnt nur mit klarem Vorsprung
+  var bestOf = function (l) { return l.length ? Math.max.apply(null, l.map(function (x) { return x.m.wish10; })) : -1; };
+  var plain = combos.filter(function (x) { return !x.l; });
+  var pool = plain.length && bestOf(combos) - bestOf(plain) < OVR_LIST_GAIN_ - 1e-9 ? plain : combos; // 1e-9: Rundung bei Brüchen
+  var bestW = bestOf(pool);
+  var near = pool.filter(function (x) { return bestW - x.m.wish10 <= OVR_NEAR_ + 1e-9; });
   near.sort(function (x, y) {
     return (y.m.wish1 - x.m.wish1) || (x.speed - y.speed) || (x.cost - y.cost) || ((x.l ? 1 : 0) - (y.l ? 1 : 0)) || (x.a - y.a) || (x.n - y.n) || ovCmp_(x.name, y.name);
   });
   var win = near[0];
   var lean = function (x) { return { name: x.name, wish10: x.m.wish10, wish1: x.m.wish1, dup10: x.m.dup10 }; };
   st.selResult = { n: recs.length, w: w.length, recall: rec, ref: ref ? lean(ref) : null, top: combos.slice().sort(function (x, y) { return (y.m.wish10 - x.m.wish10) || (y.m.wish1 - x.m.wish1); }).slice(0, 8).map(lean),
-    win: lean(win), combos: combos.length, variants: variants.map(function (v) { return v.id; }), lists: lists, cut: sel.cut || null, p2: p2 };
+    win: lean(win), combos: combos.length, variants: variants.map(function (v) { return v.id; }), lists: lists, cut: sel.cut || null, p2: p2,
+    listApprox: !!win.l, refNote: refNote || null, partial: sel.partial || {}, p2NoAnchor: sel.p2NoAnchor || 0,
+    bound: { r60: rec[60], r100: rec[100] } };
+  // Obergrenze: ein Ziel außerhalb der bewerteten Kandidaten kann der Reranker nicht nach vorn holen
+  ovLog_(st, 'Obergrenze mit diesem Kandidatenkreis: Wunsch@10 höchstens ' + ovPct_(rec[60]) + ' (erste 60 der Fusion), ' + ovPct_(rec[100]) + ' (erste 100)');
   // Lauf 2: bringen Platz 61–100 der Fusion genug Ziele, die beste Variante dort auch bewerten (wenn Zeit und Geld reichen)
   if (!p2 && !sel.p2Done && rec[100] - rec[60] >= OVR_P2_GAIN_ && ovrUsdNow_(st) < st.cap.usd * OVR_SEL_SHARE_ && Date.now() + 6 * 3600000 < st.endAt) {
     sel.best = win.v; sel.pass = 2; sel.at = 0; sel.p2Done = true;

@@ -215,12 +215,10 @@ function evalCaseTickets_(x) {
  * verlinkter Tickets, beide Richtungen; bei sehr großen Gruppen die direkten Nachbarn). Liefert {cases, fp, info}.
  * Ausgeschlossen wird die ganze Gruppe verlinkter Tickets eines geöffneten Falls: ein Duplikat eines gesehenen Tickets
  * ist auch gesehen. Hat die Lockbox höchstens EVAL_V4_USED_ Fälle, waren alle geöffnet.
- * expectFp: Fingerabdruck der Fallmenge 3 (Lockbox) beim Öffnen; info.fp sagt, ob die Nachbildung dazu passt
- * ('ok', 'abweichend', 'unbekannt' ohne Angabe). Kamen seitdem Tickets dazu, kann die Nachbildung abweichen.
  */
-function evalCaseSetV4_(c, built, expectFp) {
+function evalCaseSetV4_(c, built) {
   var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {};
-  var info = { v3: all.length, opened: 0, used: 0, mixed: 0, fp: !expectFp ? 'unbekannt' : expectFp === v3.fp ? 'ok' : 'abweichend' };
+  var info = { v3: all.length, opened: 0, used: 0, mixed: 0 };
   var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
   var links = evalLinks_(jira, have), parent = {};

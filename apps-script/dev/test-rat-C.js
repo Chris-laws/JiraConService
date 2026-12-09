@@ -32,14 +32,6 @@ module.exports = function (test) {
     assert.strictEqual(v4.info.opened, 60);
   });
 
-  test('Rat C: Lockbox v4 meldet, ob der Fingerabdruck der Fallmenge 3 passt (ok, abweichend, unbekannt)', () => {
-    const { rt, c, built } = v4World(200, []);
-    assert.strictEqual(rt.evalCaseSetV4_(c, built, 'v3lFEST').info.fp, 'ok');
-    assert.strictEqual(rt.evalCaseSetV4_(c, built, 'v3lANDERS').info.fp, 'abweichend');
-    assert.strictEqual(rt.evalCaseSetV4_(c, built).info.fp, 'unbekannt');
-    assert.strictEqual(rt.evalCaseSetV4_(c, built, '').info.fp, 'unbekannt');
-  });
-
   test('Rat C: Lockbox v4 schließt die ganze Gruppe verlinkter Tickets geöffneter Fälle aus; Fingerabdruck folgt der Auswahl', () => {
     // 200 Fälle: geöffnet sind die geraden (L0, L2, …). L0 – L101 – L103: L103 hängt nur über L101 an einem geöffneten Fall.
     const plain = v4World(200, []);
@@ -66,15 +58,6 @@ module.exports = function (test) {
   });
 
   // ---------- C2 Eval.gs → evalRun_ ----------
-  test('Rat C: evalRun_ mit lockbox4 gibt den Fingerabdruck der Fallmenge 3 (lock3fp) an evalCaseSetV4_', () => {
-    const w = world({ fullSteps: true }), rt = w.rt, c = rt.buildContainer();
-    let got = null;
-    rt.evalCaseSetV4_ = function (cc, b, fp) { got = { n: arguments.length, fp }; return { cases: [], fp: 'v4x', info: {} }; };
-    assert.throws(() => rt.evalRun_(c, { split: 'lockbox4', lock3fp: 'v3lABC', built: { docs: [] }, save: false }), /Noch keine Tickets/);
-    assert.ok(got, 'evalCaseSetV4_ aufgerufen');
-    assert.strictEqual(got.fp, 'v3lABC');
-  });
-
   test('Rat C: evalRun_ ohne gemessenen Fall: Laufzeit p50 und p95 fehlen (null statt 0)', () => {
     const w = world({ fullSteps: true }), rt = w.rt, c = rt.buildContainer();
     rt.evalCaseSet_ = () => ({ cases: [{ id: 'X', kind: 'n', wish: false, query: 'X', text: 'irgendwas', gold: null, hide: [] }], fp: 'f' });

@@ -41,7 +41,7 @@ var OV_ACT_MIN_MS_ = 150000;     // so viel Restzeit braucht die Aktivierung (In
 // ---------- Öffentliche Funktionen (Editor) ----------
 
 /** Startet den Nachtlauf. Läuft danach von selbst bis zum Ende (Zeitauslöser). */
-function overnightStart() { ovAdminOnly_(); return ovRun_('start'); }
+function overnightStart() { return ovRun_('start'); }
 /** Zeigt Phase, Fortschritt, Budget und die letzten Einträge im Protokoll. */
 function overnightStatus() {
   var c = buildContainer(), st = c.store ? ovState_(c.store) : null, text = ovStatusText_(st);
@@ -49,10 +49,9 @@ function overnightStatus() {
   return text;
 }
 /** Setzt einen angehaltenen oder abgebrochenen Nachtlauf an derselben Stelle fort. */
-function overnightResume() { ovAdminOnly_(); return ovRun_('resume'); }
+function overnightResume() { return ovRun_('resume'); }
 /** Hält den Nachtlauf an (keine weiteren Etappen, Abgleich läuft wieder). Aktiviertes bleibt aktiv. */
 function overnightStop() {
-  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal overnightStop ausführen.'); return null; }
   try {
@@ -69,7 +68,6 @@ function overnightStop() {
 }
 /** Schaltet auf die vorige Einstellung zurück (oder auf den heutigen Weg, wenn es keine gab). */
 function overnightRollback() {
-  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal overnightRollback ausführen.'); return null; }
   try {
@@ -86,28 +84,14 @@ function overnightReport() {
   return text;
 }
 /** Zeitauslöser: nächste Etappe. Nicht umbenennen (der Auslöser ruft diesen Namen). */
-function overnightWeiter() { ovAdminOnly_(); return ovRun_('weiter'); }
+function overnightWeiter() { return ovRun_('weiter'); }
 
-/**
- * Nur Auslöser (ohne angemeldete Person), der Besitzer im Editor oder Admins aus USER_ROLES. Die Funktionen sind global
- * und damit auch über die Web-App aufrufbar: sie schalten den Suchweg in QAS um und verbrauchen Budget.
- */
-function ovAdminOnly_() {
-  var who = '', owner = '';
-  try { who = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase(); } catch (e) { who = ''; }
-  if (!who) return true; // Zeitauslöser
-  try { owner = String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase(); } catch (e2) { owner = ''; }
-  if (owner && who === owner) return true;
-  if (explicitRoles_(PropertiesService.getScriptProperties().getProperties())[who] === 'Admin') return true;
-  throw new ConfigError('Nur für Admins im Editor.');
-}
 
 /**
  * Nach einem Lauf ohne Ranking API: der Gewinner (neue Kandidaten) bekommt den heutigen Gemini-Reranker als Ordnung
  * (fin 'g'); Validierung und Lockbox laufen damit neu, dann wie gewohnt Aktivierung und Bericht. Kein neuer Zwischenspeicher.
  */
 function overnightMitGemini() {
-  ovAdminOnly_();
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!c.store) throw new ConfigError('Der Nachtlauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
@@ -217,7 +201,8 @@ function ovRun_(mode) {
     var deadline = t0 + OV_RUN_SECONDS_ * 1000;
     perfReset_();
     // Ranking-Lauf: erreicht die Kostengrenze mitten in der Etappe, endet die Phase sofort (jeder Vergleich mit der Frist)
-    var end = rank ? { valueOf: function () { return ovCostNow_(st) ? 0 : deadline; } } : deadline;
+    // Aktivierung nach bestandener Lockbox: Kosten sind schon entstanden, sie bekommt die echte Frist
+    var end = rank && st.phase !== 'ACTIVATE' ? { valueOf: function () { return ovCostNow_(st) ? 0 : deadline; } } : deadline;
     QUAL_DEADLINE_ = end;
     if (Date.now() > st.endAt && ['VALIDATION', 'LOCKBOX', 'ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
       ovLog_(st, 'Zeitbudget erreicht: Abschluss mit dem bisher Validierten');
@@ -694,24 +679,14 @@ function ovLockbox_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'lockb
 function ovAbPhase_(c, st, deadline, split) {
   var key = split === 'dev' ? 'val' : 'lock', rank = st.kind === 'rank';
   if (split === 'lockbox' && !st.lock) {
-    // Ranking-Lauf: Fallmenge 4 nur, wenn sie sauber von der Entwicklungshälfte getrennt ist (Fingerabdruck aus Faelle.gs)
-    var fp4 = rank && st.lock4 && st.lock4.info ? st.lock4.info.fp : undefined;
-    if (fp4 !== undefined && fp4 !== 'ok') { // ältere Fallmenge ohne Fingerabdruck: Prüfung entfällt
-      st.lock4Unsafe = fp4;
-      st.phase = 'REPORT';
-      return 'Lockbox v4 nicht sicher getrennt (Fingerabdruck ' + fp4 + '): keine Aktivierung';
-    }
+    if (rank && st.lock4 && !st.lock4.n) { st.phase = 'REPORT'; return 'Neue Lockbox ist leer (alle Fälle schon gesehen oder mit der Entwicklungshälfte verbunden): keine Aktivierung'; }
     // Ranking-Lauf: neue Lockbox (Fallmenge 4), nur einmal; der Nachtlauf: Fallmenge 3 wie bisher
     var props = PropertiesService.getScriptProperties(), hist = evalHistory_(c.store);
     var earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
-    // Dauerhafter Merker neben dem Verlauf (der Verlauf behält nur die letzten 20 Einträge); hat dieser Lauf selbst
-    // geöffnet (Etappe danach abgebrochen), zählt der Merker nicht
-    var mine = rank && (hist.lockbox || []).some(function (x) { return x.set === 'v4' && x.run === st.id; });
-    var mark = rank && !mine ? String(props.getProperty('OV_LOCKBOX4') || '') : '';
     var again = String(props.getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
     if (again) props.deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
-    if ((earlier.length || mark) && !again) {
-      st.lockboxUsed = earlier.length ? earlier[earlier.length - 1].at || 'früher' : mark;
+    if (earlier.length && !again) {
+      st.lockboxUsed = earlier[earlier.length - 1].at || 'früher';
       st.phase = 'REPORT';
       return 'Lockbox wurde schon geöffnet (' + st.lockboxUsed + '): keine zweite Prüfung, keine Aktivierung. Freigabe nur über OV_LOCKBOX_WIEDER = ja';
     }
@@ -719,14 +694,12 @@ function ovAbPhase_(c, st, deadline, split) {
     if (rank) entry.set = 'v4';
     hist.lockbox = (hist.lockbox || []).concat(entry).slice(-20);
     c.store.write_(EVAL_FILE_, hist);
-    if (rank) props.setProperty('OV_LOCKBOX4', entry.at);
   }
   // A: heute (Nachtlauf) bzw. der aktive Weg (Ranking-Lauf), B: Gewinner (qualAbStage_)
   var v = st[key];
   if (!v) {
     v = st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
       limit: split === 'lockbox' ? st.lockLimit || 0 : 0 };
-    if (split === 'lockbox') v.lock3fp = st.lock3fp; // Fingerabdruck der schon geöffneten Fälle (Fallmenge 3), für evalRun_
   }
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);

@@ -470,7 +470,7 @@ function evalRun_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built, opts.lock3fp) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (opts.limit && cases.length > opts.limit) { // gleichmäßig gestreute Auswahl, gleich für beide Arme
     var all0 = cases; cases = [];
     for (var li = 0; li < opts.limit; li++) cases.push(all0[Math.floor(li * all0.length / opts.limit)]);

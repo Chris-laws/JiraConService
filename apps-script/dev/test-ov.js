@@ -30,7 +30,9 @@ const outcome = (st) => JSON.stringify({ phase: st.phase, error: st.error || nul
 const BASE = { w: { lex: 1, vec: 1, card: 0.5, lexW: 2, vecW: 2, vecP: 0.5 }, k: 10, depth: 60, pool: 0, fin: 'g', wr: 1 };
 /** Welt mit aktivem Suchweg wie heute in QAS (Gemini-Reranker über die Fusion), ohne Aufbau. */
 function rankWorld(opts) {
-  const w = world(opts);
+  const w = world(Object.assign({ n: 300 }, opts || {}));
+  // genug Fälle je Schutzkennzahl (mindestens 10 je Hälfte) und eine nicht leere Lockbox v4
+  w.rt.EVAL_V3_ = { wishes: 300, pairs: 60, neu: 40, streams: 40 };
   w.faults.rankDown = true; // wie im Projekt: Ranking API 403
   const store = w.rt.buildContainer().store;
   store.write_('reqalign-ov-active.json', { v: 1, cfg: BASE, name: w.rt.ovCfgName_(BASE), at: '2026-12-09T08:00:00Z', run: 'vorher', prev: null });

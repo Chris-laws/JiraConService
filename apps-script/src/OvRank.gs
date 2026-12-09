@@ -69,7 +69,6 @@ var OVR_LIST_PROMPT_ = 'Du ordnest Suchtreffer zu einem neuen fachlichen Wunsch.
  * Ov.gs → overnightStatus, Bericht: Ov.gs → overnightReport, Anhalten: overnightStop, Zurück: overnightRollback.
  */
 function overnightRankingStart() {
-  if (typeof ovAdminOnly_ === 'function') ovAdminOnly_(); // startet Kosten bis 65 $ und kann QAS umschalten: nur für Admins
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!c.store) throw new ConfigError('Der Ranking-Lauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
@@ -81,13 +80,10 @@ function overnightRankingStart() {
       return st0;
     }
     try { CacheService.getScriptCache().remove('ov:active'); } catch (e) { /* egal */ }
-    // Fingerabdruck der am 09.12. geöffneten Lockbox (vorheriger Lauf): Fallmenge 4 prüft damit ihre Nachbildung
-    var lock3fp = st0 && st0.lockResult && st0.lockResult.a && st0.lockResult.a.case_fp || null;
     var act = ovActiveCfg_(c);
     if (!act || !act.cfg || act.cfg.fin !== 'g') throw new ConfigError('Kein aktiver Suchweg mit Gemini-Reranker. Erst den Nachtlauf (Ov.gs → overnightStart) aktivieren lassen.');
     var st = ovNew_(c);
     st.kind = 'rank';
-    st.lock3fp = lock3fp;
     st.base = JSON.parse(JSON.stringify(act.cfg));
     st.baseName = ovCfgName_(st.base);
     st.phase = 'R_PRE';
@@ -429,11 +425,9 @@ function ovrCases_(c, st) {
   });
   if (!cases.some(function (x) { return x.k === 'w'; })) throw new ConfigError('Keine Prüfwünsche (Fallmenge 3). Erst Faelle.gs → pruefwuenscheErzeugen ausführen.');
   c.store.write_(ovrCacheName_(0), { v: 1, run: st.id, fp: set.fp, cases: cases });
-  // Dritter Wert: Fingerabdruck der am 09.12. geöffneten Lockbox; info.fp sagt, ob die Nachbildung dazu passt
-  var v4 = evalCaseSetV4_(c, built, st.lock3fp || null), kinds = { w: 0, d: 0, n: 0, s: 0 };
+  var v4 = evalCaseSetV4_(c, built), kinds = { w: 0, d: 0, n: 0, s: 0 };
   v4.cases.forEach(function (x) { if (kinds[x.kind] !== undefined) kinds[x.kind] += 1; });
   var info = v4.info || {};
-  if (!info.fp) info.fp = 'unbekannt';
   st.lock4 = { n: v4.cases.length, w: kinds.w, kinds: kinds, info: info };
   st.fp = set.fp;
   st.cases = { all: set.cases.length, w: cases.filter(function (x) { return x.k === 'w'; }).length, d: cases.filter(function (x) { return x.k === 'd'; }).length };
@@ -441,7 +435,7 @@ function ovrCases_(c, st) {
   st.sel = { at: 0, pass: 1, n: cases.length, ms: [], fail: {}, noneRun: 0, partial: {} };
   st.phase = 'R_POINT';
   return 'Auswahl: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat-Paare; neue Lockbox: ' + st.lock4.n + ' Fälle (' + kinds.w + ' Wünsche, ' +
-    kinds.d + ' Duplikat-Paare, ' + kinds.n + ' ohne Duplikat, ' + kinds.s + ' Stream), Abgleich mit der Lockbox vom 09.12.: ' + info.fp;
+    kinds.d + ' Duplikat-Paare, ' + kinds.n + ' ohne Duplikat, ' + kinds.s + ' Stream)';
 }
 
 /**

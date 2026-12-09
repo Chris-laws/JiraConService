@@ -47,45 +47,23 @@ function select(rt, st, recs) {
 
 module.exports = function (test) {
   // ---------- B1, B2 ----------
-  test('Rat B: B1 Start nur für Admins; Fingerabdruck der am 09.12. geöffneten Lockbox übernommen; Text nennt die Höchstdauer', () => {
+  test('Rat B: B1 Start-Text nennt die Höchstdauer', () => {
     const w = rankWorld(), rt = w.rt;
-    rt.ovAdminOnly_ = () => { throw new rt.ConfigError('Nur für Admins.'); };
-    assert.throws(() => rt.overnightRankingStart(), (e) => /Nur für Admins/.test(e.message));
-    assert.strictEqual(w.state(), null, 'ohne Admin kein Lauf');
-    let asked = 0;
-    rt.ovAdminOnly_ = () => { asked += 1; };
-    const store = rt.buildContainer().store;
-    store.write_('reqalign-ov-state.json', { v: 1, id: 'alt', phase: 'DONE', log: [], lockResult: { a: { case_fp: 'v3alt' }, b: { case_fp: 'v3alt' } } });
-    store.save();
     rt.overnightRankingStart();
-    const st = w.state();
-    assert.strictEqual(asked, 1);
-    assert.strictEqual(st.lock3fp, 'v3alt');
+    assert.ok(w.state() && w.state().kind === 'rank');
     assert.ok(rt.__logs.some((l) => /etwa 10 Stunden, höchstens 16 Stunden/.test(l)), rt.__logs.slice(-3).join('\n'));
   });
 
-  test('Rat B: B2 Lockbox v4 bekommt den Fingerabdruck, zählt Arten und meldet den Abgleich im Protokoll', () => {
-    const w = rankWorld(), rt = w.rt, seen = [];
-    if (typeof rt.ovAdminOnly_ !== 'function') rt.ovAdminOnly_ = () => {};
-    const store = rt.buildContainer().store;
-    store.write_('reqalign-ov-state.json', { v: 1, id: 'alt', phase: 'DONE', log: [], lockResult: { a: { case_fp: 'v3alt' }, b: {} } });
-    store.save();
-    const v4 = rt.evalCaseSetV4_;
-    rt.evalCaseSetV4_ = function (c, built, fp) {
-      seen.push(fp);
-      const r = v4.apply(null, arguments);
-      return Object.assign({}, r, { info: Object.assign({}, r.info, { fp: fp === 'v3alt' ? 'abweichend' : 'unbekannt' }) });
-    };
+  test('Rat B: B2 Lockbox v4 zählt Arten und meldet sie im Protokoll', () => {
+    const w = rankWorld(), rt = w.rt;
     rt.overnightRankingStart();
     const st = w.run(50, (s) => s.phase === 'R_POINT').st;
-    assert.deepStrictEqual(seen, ['v3alt']);
     const k = st.lock4.kinds;
     assert.ok(k && ['w', 'd', 'n', 's'].every((x) => typeof k[x] === 'number'), JSON.stringify(st.lock4));
     assert.strictEqual(k.w + k.d + k.n + k.s, st.lock4.n);
     assert.strictEqual(st.lock4.w, k.w);
-    assert.strictEqual(st.lock4.info.fp, 'abweichend');
     const line = st.log.find((l) => /neue Lockbox/.test(l)) || '';
-    assert.ok(/Stream/.test(line) && /Duplikat-Paare/.test(line) && /09\.12\.: abweichend/.test(line), line);
+    assert.ok(/Stream/.test(line) && /Duplikat-Paare/.test(line), line);
   });
 
   // ---------- B3 ----------

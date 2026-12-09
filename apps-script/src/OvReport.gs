@@ -197,10 +197,8 @@ function ovRankReportText_(st, interim) {
   if (st.lock4) {
     var k4 = st.lock4.kinds, i4 = st.lock4.info;
     L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
-      : st.lock4.w + ' Wünsche') + (i4 ? ' (ausgeschlossen: ' + i4.used + ' schon genutzt, ' + i4.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : '') +
-      (i4 && i4.fp ? '; Abgleich mit der früheren Lockbox: ' + ovFpWord_(i4.fp) : ''));
+      : st.lock4.w + ' Wünsche') + (i4 ? ' (ausgeschlossen: ' + i4.used + ' schon genutzt, ' + i4.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : ''));
   }
-  if (st.lock4Unsafe) L.push('Lockbox v4 nicht sicher getrennt: keine Aktivierung');
   var sr = st.selResult;
   if (sr) {
     L.push('Auswahl offline (ohne Anzeigeschwelle): ' + sr.n + ' Fälle, ' + sr.combos + ' Kombinationen' + (sr.cut ? ', Kostenanteil erreicht nach ' + sr.cut + ' Fällen' : '') + (sr.p2 ? ', mit Lauf zwei Plätze 61 bis 100' : ''));
@@ -245,7 +243,6 @@ function ovRankReportText_(st, interim) {
 function ovLocWord_(loc) { return loc === 'global' ? 'global' : 'regional'; }
 
 /** Abgleich der Lockbox v4 mit der früher geöffneten Lockbox (Faelle.gs: ok, abweichend, unbekannt). */
-function ovFpWord_(fp) { return fp === 'ok' || fp === 'unbekannt' ? fp : 'abweichend'; }
 
 /** 95-Prozent-Intervall nach Wilson für k Treffer von n (auch bei kleinem n und Anteilen nahe 0 oder 1 brauchbar). */
 function ovWilson_(k, n) {

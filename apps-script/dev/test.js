@@ -3324,3 +3324,7 @@ test('Annahmeregel Paket 4: nur Wunsch@10 zählt als Gewinn, Kandidaten nie; Sch
 
 // ---------- Nachtlauf (Ov.gs): schwere Testwelt aus dev/ovworld.js ----------
 require('./test-ov')(test);
+require('./test-rat-A')(test);
+require('./test-rat-B')(test);
+require('./test-rat-C')(test);
+require('./test-rat-D')(test);

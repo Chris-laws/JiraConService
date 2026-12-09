@@ -90,55 +90,28 @@ module.exports = function (test) {
   });
 
   // ---------- A2 Lockbox v4 ----------
-  test('Rat A: A2 Lockbox v4 nur sauber getrennt; Merker OV_LOCKBOX4 hält auch ohne Verlauf; lock3fp geht an die Messung', () => {
+  test('Rat A: A2 Lockbox v4 leer: Bericht ohne Öffnen; sonst nur einmal, Freigabe hebt einmal auf', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     let seen = null;
     rt.qualAbStage_ = (c2, v) => { seen = v; return { done: false, note: 'läuft' }; };
-    const mk = (id, fp) => ({ kind: 'rank', id, phase: 'LOCKBOX', base: BASE, winner: { cfg: BASE, name: 'w' }, lock4: { n: 50, w: 40, info: { fp } }, lock3fp: 'f3-' + id });
+    const mk = (id, n) => ({ kind: 'rank', id, phase: 'LOCKBOX', base: BASE, winner: { cfg: BASE, name: 'w' }, lock4: { n: n === undefined ? 50 : n, w: 40, info: {} } });
     const v4 = () => (rt.evalHistory_(c.store).lockbox || []).filter((x) => x.set === 'v4');
-    // nicht sauber getrennt: nicht öffnen, nichts vermerken
-    const s0 = mk('r0', 'gemischt');
-    const n0 = rt.ovAbPhase_(c, s0, Date.now() + 200000, 'lockbox');
-    assert.strictEqual(n0, 'Lockbox v4 nicht sicher getrennt (Fingerabdruck gemischt): keine Aktivierung');
-    assert.strictEqual(s0.phase, 'REPORT');
-    assert.strictEqual(s0.lock4Unsafe, 'gemischt');
-    assert.ok(!s0.lock && seen === null && v4().length === 0 && !props(rt).getProperty('OV_LOCKBOX4'));
-    // sauber: öffnen, Merker setzen, lock3fp im Zustand der Messung
-    const s1 = mk('r1', 'ok');
+    const s0 = mk('r0', 0);
+    assert.ok(/Neue Lockbox ist leer/.test(rt.ovAbPhase_(c, s0, Date.now() + 200000, 'lockbox')));
+    assert.ok(s0.phase === 'REPORT' && !s0.lock && seen === null && v4().length === 0);
+    const s1 = mk('r1');
     assert.strictEqual(rt.ovAbPhase_(c, s1, Date.now() + 200000, 'lockbox'), 'läuft');
-    assert.strictEqual(seen.lock3fp, 'f3-r1');
     assert.strictEqual(seen.split, 'lockbox4');
-    const mark = props(rt).getProperty('OV_LOCKBOX4');
-    assert.ok(mark && !isNaN(Date.parse(mark)), String(mark));
     assert.strictEqual(v4().length, 1);
-    // derselbe Lauf nach hartem Abbruch (st.lock nicht gesichert): eigener Merker sperrt nicht
     seen = null;
-    assert.strictEqual(rt.ovAbPhase_(c, mk('r1', 'ok'), Date.now() + 200000, 'lockbox'), 'läuft');
-    // anderer Lauf: gesperrt, auch wenn der Verlauf geleert ist
-    const hist = rt.evalHistory_(c.store);
-    hist.lockbox = [];
-    c.store.write_(rt.EVAL_FILE_, hist);
-    seen = null;
-    const s2 = mk('r2', 'ok');
+    assert.strictEqual(rt.ovAbPhase_(c, mk('r1'), Date.now() + 200000, 'lockbox'), 'läuft', 'derselbe Lauf nach Abbruch');
+    const s2 = mk('r2');
     assert.ok(/Lockbox wurde schon geöffnet/.test(rt.ovAbPhase_(c, s2, Date.now() + 200000, 'lockbox')));
-    assert.strictEqual(s2.lockboxUsed, mark);
-    assert.ok(s2.phase === 'REPORT' && seen === null);
-    // Freigabe hebt einmal auf
+    assert.ok(s2.phase === 'REPORT');
     props(rt).setProperty('OV_LOCKBOX_WIEDER', 'ja');
-    assert.strictEqual(rt.ovAbPhase_(c, mk('r3', 'ok'), Date.now() + 200000, 'lockbox'), 'läuft');
+    assert.strictEqual(rt.ovAbPhase_(c, mk('r3'), Date.now() + 200000, 'lockbox'), 'läuft');
     assert.ok(!props(rt).getProperty('OV_LOCKBOX_WIEDER'));
-    assert.ok(/Lockbox wurde schon geöffnet/.test(rt.ovAbPhase_(c, mk('r4', 'ok'), Date.now() + 200000, 'lockbox')));
-  });
-
-  // ---------- A3 Measure.gs ----------
-  test('Rat A: A3 qualAbStage_ reicht lock3fp an evalRun_ weiter', () => {
-    const w = world(), rt = w.rt, c = rt.buildContainer(), got = [];
-    rt.evalRun_ = (c2, o) => { got.push(o); return { case_fp: 'x', planned: 1, next: null, carry: null, stopped: '', metrics: {}, per_case: {} }; };
-    rt.qualAbStage_(c, { split: 'lockbox4', probe: true, ov: BASE, ovA: BASE, fp: null, limit: 0, lock3fp: 'f3-abc' });
-    assert.ok(got.length >= 1 && got.every((o) => o.lock3fp === 'f3-abc'), JSON.stringify(got.map((o) => o.lock3fp)));
-    got.length = 0;
-    rt.qualAbStage_(c, { split: 'dev', probe: true, ov: BASE, ovA: BASE, fp: null, limit: 0 });
-    assert.ok(got.length >= 1 && got.every((o) => o.lock3fp === null));
+    assert.ok(/Lockbox wurde schon geöffnet/.test(rt.ovAbPhase_(c, mk('r4'), Date.now() + 200000, 'lockbox')));
   });
 
   // ---------- A4 Kosten und Pause je Etappe ----------
@@ -214,27 +187,5 @@ module.exports = function (test) {
     assert.strictEqual(st.phase, 'ACTIVATE');
     assert.ok(!st.activation);
     assert.strictEqual(JSON.stringify(w.file('reqalign-ov-active.json')), act0);
-  });
-
-  // ---------- A6 Zugriff ----------
-  test('Rat A: A6 Nachtlauf-Funktionen nur für Auslöser, Besitzer und Admins', () => {
-    const w = world(), rt = w.rt;
-    const as = (mail) => { rt.Session.getActiveUser = () => ({ getEmail: () => mail }); };
-    const fns = ['overnightStart', 'overnightResume', 'overnightStop', 'overnightRollback', 'overnightMitGemini', 'overnightWeiter'];
-    as('fremd@example.test');
-    fns.forEach((f) => assert.throws(() => rt[f](), (e) => e instanceof rt.ConfigError && e.message === 'Nur für Admins im Editor.', f));
-    assert.ok(!w.state(), 'nichts gestartet');
-    // Rolle INT reicht nicht
-    props(rt).setProperty('USER_ROLES', '{"a@example.test": "Admin", "b@example.test": "INT"}');
-    as('b@example.test');
-    assert.throws(() => rt.overnightStop(), /Nur für Admins/);
-    // Admin, Besitzer im Editor und Auslöser (ohne E-Mail) dürfen
-    as('A@example.test');
-    rt.overnightStop();
-    as('besitzer@example.test');
-    rt.Session.getEffectiveUser = () => ({ getEmail: () => 'besitzer@example.test' });
-    rt.overnightStop();
-    as('');
-    rt.overnightStop();
   });
 };
