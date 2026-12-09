@@ -32,7 +32,7 @@ var OV_T_ = {
   rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
-    'Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
+    'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
     'fehlt Mischung Anteil Einstellung mit Erster zweiter gemeinsamem gemeinsamen Danach erst echt v Fällen jederzeit aktiven mindestens aktivierte über',
   keys: 'rv rm a n lm ln lb one',
@@ -193,7 +193,16 @@ function ovRankReportText_(st, interim) {
     var t = u.tok[m];
     L.push('  ' + m + ': ' + t[3] + ' Aufrufe, Tokens Eingabe ' + t[0] + ', Ausgabe ' + (t[1] + t[2]));
   });
-  if (st.cases) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
+  // Betriebskosten: Reranker je Anfrage aus gemessenen Tokens, hochgerechnet auf 100 Nutzer mit je 10 Anfragen am Tag
+  if (st.kind === 'rank' && st.base) {
+    var qb = ovrQueryUsd_(st.base, st), qw = st.winner ? ovrQueryUsd_(st.winner.cfg, st) : null;
+    var mon = function (x) { return num(Math.round(x * OVR_LOAD_DAY_ * 30)); }, cent = function (x) { return num(Math.round(x * 10000) / 100); };
+    if (qb !== null) L.push('Betriebskosten Reranker je Anfrage (geschätzt aus gemessenen Tokens): heute ' + cent(qb) + ' Cent' +
+      (qw !== null ? ', Gewinner ' + cent(qw) + ' Cent' : '') + '. Bei ' + OVR_LOAD_DAY_ + ' Anfragen am Tag etwa ' + mon(qb) + ' Dollar im Monat' +
+      (qw !== null ? ' heute, ' + mon(qw) + ' Dollar mit dem Gewinner' : '') + ' (ohne Einbettung und übrige Gemini-Aufrufe der Suche)');
+  }
+  if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
+  if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
   if (st.lock4) {
     var k4 = st.lock4.kinds, i4 = st.lock4.info;
     L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
@@ -207,6 +216,7 @@ function ovRankReportText_(st, interim) {
     sr.top.forEach(function (x, i) { L.push('  ' + (i + 1) + ': ' + ovComboWords_(x.name) + ': wish10 ' + ovP_(x.wish10) + ', wish1 ' + ovP_(x.wish1) + ', dup10 ' + ovP_(x.dup10)); });
     // Der Gewinner ist auf denselben Fällen ausgewählt und gemessen: sein Wert ist nach oben verzerrt, keine erwartete Wirkung
     L.push('  Gewinner der Auswahl: ' + ovComboWords_(sr.win.name) + ': wish10 offline ' + ovP_(sr.win.wish10) + ' (offline, keine erwartete Wirkung)');
+    if (sr.costNote) L.push('  Teurerer Reranker verworfen: weniger als ' + Math.round(OVR_COST_GAIN_ * 100) + ' Prozentpunkte besser als der beste nicht teurere');
     if (sr.listApprox) L.push('  Listen Schritt offline genähert (die zweite Stufe wird erst in der Validierung echt gemessen)');
     if (sr.bound) {
       var reach = function (x) { return typeof x === 'number' ? (x >= 0.85 ? 'erreichbar' : 'nicht erreichbar') : 'kein Wert'; };
@@ -216,7 +226,7 @@ function ovRankReportText_(st, interim) {
     var part = Object.keys(sr.partial || {}).filter(function (k) { return sr.partial[k] > 0; }).sort();
     if (part.length) L.push('  Teilantworten (Gemini bewertete nicht alle Kandidaten): ' + part.map(function (k) { return ovComboWords_(k) + ' ' + sr.partial[k] + ' Fälle'; }).join(', '));
   }
-  if (st.winner) L.push('Gewinner: ' + ovRankWords_(st.winner.cfg));
+  if (st.winner) L.push((st.quick ? 'Variante B: ' : 'Gewinner: ') + ovRankWords_(st.winner.cfg));
   if (st.oneTried) L.push('Erster Versuch mit gemeinsamem Suchweg: ' + st.oneTried.verdict + (st.oneTried.bad && st.oneTried.bad.length ? ' (schlechter: ' +
     st.oneTried.bad.map(function (g) { return String(g).replace(/_/g, ' '); }).join(', ') + ')' : '') +
     '. Danach zweiter Versuch, strengere Schwelle: B ohne gemeinsamen Suchweg, mit den bisherigen Kandidaten für Urteil und Stream');

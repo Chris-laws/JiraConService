@@ -83,4 +83,19 @@ module.exports = function (test) {
     const text = r.ovStatusText_(fullState({ error: 'HTTP 500: interner Text', log: ['x'] }));
     assert.ok(/^ACHTUNG: Dieser Status enthält Roh-Fehlertexte .*Nicht teilen\. Teilbar ist nur der Bericht \(Ov\.gs → overnightReport\)\./.test(text), text);
   });
+  test('Bericht rechnet die Reranker-Kosten je Anfrage hoch (1000 Anfragen am Tag), heute und mit dem Gewinner', () => {
+    const r = runtime(), st = fullState();
+    st.usage.tok = { 'gemini-3.5-flash-lite': [6000000, 200000, 0, 1000], 'gemini-3.8-flash': [12000000, 400000, 0, 1000] };
+    const text = r.ovReportText_(st, false);
+    assert.ok(text.includes('heute 0,54 Cent, Gewinner 3,46 Cent') && text.includes('etwa 162 Dollar im Monat heute, 1037 Dollar mit dem Gewinner'), text);
+    // ohne Messung keine erfundene Zahl
+    assert.ok(!r.ovReportText_(fullState(), false).includes('Betriebskosten'));
+  });
+  test('Bericht nennt einen aus Kostengründen verworfenen teureren Reranker in Worten', () => {
+    const r = runtime(), st = fullState();
+    st.selResult = Object.assign({}, st.selResult, { costNote: 'x' });
+    const text = r.ovReportText_(st, false);
+    assert.ok(text.includes('Teurerer Reranker verworfen: weniger als 3 Prozentpunkte besser als der beste nicht teurere'), text);
+    assert.strictEqual(r.diagSelfCheck_(text).text, text);
+  });
 };

@@ -177,7 +177,9 @@ module.exports = function (test) {
 
   // ---------- B5 ----------
   test('Rat B: B5a unter 1 Prozentpunkt gilt als Gleichstand: das billigere gewinnt', () => {
-    const rt = world().rt, st = selState(rt, BASE);
+    const rt = world().rt;
+    rt.OVR_COST_GAIN_ = 0; // Kostenregel aus: hier geht es um den Gleichstand (Kostenregel: dev/test-kosten.js)
+    const st = selState(rt, BASE);
     select(rt, st, selRecs({ n: 125, g2: 1 })); // g2 nur 0,8 Punkte besser
     assert.strictEqual(st.selResult.win.name, 'g1|a0|n60', JSON.stringify(st.selResult.top.slice(0, 3)));
     const st2 = selState(rt, BASE);
@@ -187,6 +189,7 @@ module.exports = function (test) {
 
   test('Rat B: B5b Liste (Borda-Näherung) gewinnt nur mit mindestens 1 Punkt Vorsprung, listApprox vermerkt', () => {
     const rt = world().rt, L = 'gemini-3.8-flash';
+    rt.OVR_COST_GAIN_ = 0; // Kostenregel aus: hier geht es um die Listennäherung
     const st = selState(rt, BASE, [L]);
     select(rt, st, selRecs({ n: 125, list: 1, listModel: L }));
     assert.ok(st.selResult.lists.includes(L), JSON.stringify(st.selResult));

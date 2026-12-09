@@ -10038,7 +10038,7 @@ var OV_T_ = {
   rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
-    'Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
+    'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
     'fehlt Mischung Anteil Einstellung mit Erster zweiter gemeinsamem gemeinsamen Danach erst echt v Fällen jederzeit aktiven mindestens aktivierte über',
   keys: 'rv rm a n lm ln lb one',
@@ -10199,7 +10199,16 @@ function ovRankReportText_(st, interim) {
     var t = u.tok[m];
     L.push('  ' + m + ': ' + t[3] + ' Aufrufe, Tokens Eingabe ' + t[0] + ', Ausgabe ' + (t[1] + t[2]));
   });
-  if (st.cases) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
+  // Betriebskosten: Reranker je Anfrage aus gemessenen Tokens, hochgerechnet auf 100 Nutzer mit je 10 Anfragen am Tag
+  if (st.kind === 'rank' && st.base) {
+    var qb = ovrQueryUsd_(st.base, st), qw = st.winner ? ovrQueryUsd_(st.winner.cfg, st) : null;
+    var mon = function (x) { return num(Math.round(x * OVR_LOAD_DAY_ * 30)); }, cent = function (x) { return num(Math.round(x * 10000) / 100); };
+    if (qb !== null) L.push('Betriebskosten Reranker je Anfrage (geschätzt aus gemessenen Tokens): heute ' + cent(qb) + ' Cent' +
+      (qw !== null ? ', Gewinner ' + cent(qw) + ' Cent' : '') + '. Bei ' + OVR_LOAD_DAY_ + ' Anfragen am Tag etwa ' + mon(qb) + ' Dollar im Monat' +
+      (qw !== null ? ' heute, ' + mon(qw) + ' Dollar mit dem Gewinner' : '') + ' (ohne Einbettung und übrige Gemini-Aufrufe der Suche)');
+  }
+  if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
+  if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
   if (st.lock4) {
     var k4 = st.lock4.kinds, i4 = st.lock4.info;
     L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
@@ -10213,6 +10222,7 @@ function ovRankReportText_(st, interim) {
     sr.top.forEach(function (x, i) { L.push('  ' + (i + 1) + ': ' + ovComboWords_(x.name) + ': wish10 ' + ovP_(x.wish10) + ', wish1 ' + ovP_(x.wish1) + ', dup10 ' + ovP_(x.dup10)); });
     // Der Gewinner ist auf denselben Fällen ausgewählt und gemessen: sein Wert ist nach oben verzerrt, keine erwartete Wirkung
     L.push('  Gewinner der Auswahl: ' + ovComboWords_(sr.win.name) + ': wish10 offline ' + ovP_(sr.win.wish10) + ' (offline, keine erwartete Wirkung)');
+    if (sr.costNote) L.push('  Teurerer Reranker verworfen: weniger als ' + Math.round(OVR_COST_GAIN_ * 100) + ' Prozentpunkte besser als der beste nicht teurere');
     if (sr.listApprox) L.push('  Listen Schritt offline genähert (die zweite Stufe wird erst in der Validierung echt gemessen)');
     if (sr.bound) {
       var reach = function (x) { return typeof x === 'number' ? (x >= 0.85 ? 'erreichbar' : 'nicht erreichbar') : 'kein Wert'; };
@@ -10222,7 +10232,7 @@ function ovRankReportText_(st, interim) {
     var part = Object.keys(sr.partial || {}).filter(function (k) { return sr.partial[k] > 0; }).sort();
     if (part.length) L.push('  Teilantworten (Gemini bewertete nicht alle Kandidaten): ' + part.map(function (k) { return ovComboWords_(k) + ' ' + sr.partial[k] + ' Fälle'; }).join(', '));
   }
-  if (st.winner) L.push('Gewinner: ' + ovRankWords_(st.winner.cfg));
+  if (st.winner) L.push((st.quick ? 'Variante B: ' : 'Gewinner: ') + ovRankWords_(st.winner.cfg));
   if (st.oneTried) L.push('Erster Versuch mit gemeinsamem Suchweg: ' + st.oneTried.verdict + (st.oneTried.bad && st.oneTried.bad.length ? ' (schlechter: ' +
     st.oneTried.bad.map(function (g) { return String(g).replace(/_/g, ' '); }).join(', ') + ')' : '') +
     '. Danach zweiter Versuch, strengere Schwelle: B ohne gemeinsamen Suchweg, mit den bisherigen Kandidaten für Urteil und Stream');
@@ -10324,6 +10334,7 @@ function ovComboWords_(name) {
  * Ohne Annahme bleibt der aktive Weg. Nichts geht an PROD, Jira und Confluence werden nur gelesen.
  */
 
+var OVR_QUICK_ = { lm: 'gemini-3.8-flash', ln: 30, lb: 0.5, hours: 1.5, llm: 6000, usd: 12 }; // kurzer Test: feste Variante und Grenzen
 var OVR_HOURS_ = 16;                 // Zeitbudget des Laufs (höchstens; erwartet etwa 10 Stunden)
 var OVR_CAP_ = { llm: 30000, usd: 65 }; // harte Grenze: Gemini-Aufrufe und geschätzte Dollar (Listenpreise, vorsichtig)
 var OVR_SEL_SHARE_ = 0.4;            // höchstens dieser Anteil der Dollar-Grenze für die Auswahl; der Rest bleibt für Validierung und Lockbox
@@ -10333,7 +10344,9 @@ var OVR_ALPHAS_ = [0, 0.2, 0.4, 0.6];
 var OVR_BETAS_ = [1, 0.5];
 var OVR_LN_ = 30;                    // so viele ordnet die zweite Stufe
 var OVR_TOP_ = 100;                  // so viele Plätze der Fusion werden je Fall gespeichert
-var OVR_NEAR_ = 0.01;                // so nah am Besten (1 Prozentpunkt) gilt als gleich gut: dann gewinnt schneller, billiger, einfacher
+var OVR_COST_GAIN_ = 0.03;           // so viel Wunsch@10 (offline) muss ein teurerer Reranker als heute mehr bringen als der beste nicht teurere
+var OVR_COST_SAME_ = 1.25;           // bis zum 1,25-Fachen der heutigen Kosten gilt ein Weg als nicht teurer (Schätzung aus Listenpreisen)
+var OVR_NEAR_ = 0.01;                // so nah am Besten (1 Prozentpunkt) gilt als gleich gut: dann gewinnt billiger, schneller, einfacher
 var OVR_LIST_GAIN_ = 0.01;           // Liste (offline nur Borda-Näherung) gewinnt nur mit so viel Vorsprung vor der besten Kombination ohne Liste
 var OVR_NONE_MAX_ = 8;               // so viele Fälle in Folge ohne eine einzige Bewertung: Lauf bricht ab (Gemini kaputt, nicht nur Quote)
 var OVR_PRE_VER_ = 1;                // Version der Prompts für Karte und Zerlegung im Cache-Schlüssel (ovPreFor_)
@@ -10370,7 +10383,16 @@ var OVR_LIST_PROMPT_ = 'Du ordnest Suchtreffer zu einem neuen fachlichen Wunsch.
  * Startet den Ranking-Lauf. Braucht einen aktiven Suchweg mit Gemini-Reranker (vom Nachtlauf aktiviert). Stand:
  * Ov.gs → overnightStatus, Bericht: Ov.gs → overnightReport, Anhalten: overnightStop, Zurück: overnightRollback.
  */
-function overnightRankingStart() {
+function overnightRankingStart() { return ovrStart_(false); }
+
+/**
+ * Kurzer Test (etwa eine Stunde): keine Auswahl, eine feste Variante B = aktiver Weg plus zweite Stufe (Liste mit
+ * OVR_QUICK_.lm über die ersten OVR_QUICK_.ln), gepaart gegen den aktiven Weg auf der neuen Lockbox (Fallmenge 4).
+ * Aktiviert in QAS nur bei bestätigtem Gewinn. Stand: Ov.gs → overnightStatus, Bericht: Ov.gs → overnightReport.
+ */
+function rankingTestStart() { return ovrStart_(true); }
+
+function ovrStart_(quick) {
   var c = buildContainer(), lock = LockService.getScriptLock();
   if (!c.store) throw new ConfigError('Der Ranking-Lauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
   if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
@@ -10389,14 +10411,16 @@ function overnightRankingStart() {
     st.base = JSON.parse(JSON.stringify(act.cfg));
     st.baseName = ovCfgName_(st.base);
     st.phase = 'R_PRE';
-    st.endAt = Date.now() + OVR_HOURS_ * 3600000;
-    st.cap = { llm: OVR_CAP_.llm, usd: OVR_CAP_.usd };
+    st.endAt = Date.now() + (quick ? OVR_QUICK_.hours : OVR_HOURS_) * 3600000;
+    st.cap = quick ? { llm: OVR_QUICK_.llm, usd: OVR_QUICK_.usd } : { llm: OVR_CAP_.llm, usd: OVR_CAP_.usd };
+    if (quick) st.quick = true;
     st.usage.tok = {}; st.usage.usd = 0;
     if (st0) st.prevRun = { id: st0.id, phase: st0.phase };
-    ovLog_(st, 'Ranking-Lauf, Grundlage ' + st.baseName);
+    ovLog_(st, (quick ? 'Kurzer Ranking-Test' : 'Ranking-Lauf') + ', Grundlage ' + st.baseName);
     ovSave_(c.store, st);
   } finally { lock.releaseLock(); }
-  Logger.log('Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden, höchstens ' + OVR_HOURS_ + ' Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+  Logger.log(quick ? 'Kurzer Ranking-Test gestartet (etwa eine Stunde, Kosten höchstens ' + OVR_QUICK_.usd + ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.'
+    : 'Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden, höchstens ' + OVR_HOURS_ + ' Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
   return ovRun_('weiter');
 }
 
@@ -10642,6 +10666,18 @@ function ovrUsd_(tok) {
   Object.keys(tok || {}).forEach(function (m) { var p = OVR_PRICE_[m] || OVR_PRICE_DEFAULT_, t = tok[m]; s += (t[0] * p[0] + (t[1] + t[2]) * p[1]) / 1e6; });
   return s;
 }
+/** Anfragen am Tag für die Hochrechnung im Bericht (100 Nutzer mit je 10 Anfragen). */
+var OVR_LOAD_DAY_ = 1000;
+/** Geschätzte Dollar je Anfrage im Betrieb für den Reranker eines Wegs, aus den im Lauf gemessenen Tokens je Aufruf; null ohne Messung. */
+function ovrQueryUsd_(cfg, st) {
+  var tok = (st.usage && st.usage.tok) || {};
+  var per = function (m) { var t = tok[m], p = OVR_PRICE_[m] || OVR_PRICE_DEFAULT_; return t && t[3] ? (t[0] * p[0] + (t[1] + t[2]) * p[1]) / 1e6 / t[3] : null; };
+  var a = per(cfg.rm || st.ref);
+  if (a === null) return null;
+  var s = Math.ceil((cfg.n || OV_GEMINI_TOP_) / RERANK_BATCH_) * a;
+  if (cfg.lm) { var b = per(cfg.lm); if (b === null) return null; s += b; }
+  return s;
+}
 /** Dollar bisher inklusive der laufenden Etappe. */
 function ovrUsdNow_(st) { return ((st.usage && st.usage.usd) || 0) + ovrUsd_(PERF_.vm); }
 
@@ -10687,7 +10723,7 @@ function ovrPre_(c, st) {
     if (!d) throw new ConfigError('Aufbau-Dateien passen nicht zum Index (Embedding-Version). Nichts geändert.');
   }
   st.ref = c.llm.model;
-  var list = [st.ref].concat(OVR_POINT_MODELS_, OVR_LIST_MODELS_).filter(function (m, i, all) { return m !== 'ref' && all.indexOf(m) === i; });
+  var list = (st.quick ? [st.ref, OVR_QUICK_.lm] : [st.ref].concat(OVR_POINT_MODELS_, OVR_LIST_MODELS_)).filter(function (m, i, all) { return m !== 'ref' && all.indexOf(m) === i; });
   var models = {};
   list.forEach(function (m) {
     // Datenresidenz: Zusatzmodelle laufen über den Endpunkt global, das Modell der App über VERTEX_LOCATION
@@ -10736,6 +10772,15 @@ function ovrCases_(c, st) {
   st.stamp = evalStamp_(c);
   st.sel = { at: 0, pass: 1, n: cases.length, ms: [], fail: {}, noneRun: 0, partial: {} };
   st.phase = 'R_POINT';
+  if (st.quick) {
+    // kurzer Test: keine Auswahl; B = aktiver Weg plus Liste, direkt auf die neue Lockbox
+    var q = st.models && st.models[OVR_QUICK_.lm];
+    if (!q || !q.ok) throw new ConfigError('Listenmodell ' + OVR_QUICK_.lm + ' antwortet nicht: ' + ((q && q.note) || 'ohne Antwort'));
+    var cfg = JSON.parse(JSON.stringify(st.base));
+    cfg.fin = 'g'; cfg.lm = OVR_QUICK_.lm; cfg.ln = OVR_QUICK_.ln; cfg.lb = OVR_QUICK_.lb;
+    st.winner = { cfg: cfg, name: ovCfgName_(cfg), metrics: null };
+    st.phase = 'LOCKBOX';
+  }
   return 'Auswahl: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat-Paare; neue Lockbox: ' + st.lock4.n + ' Fälle (' + kinds.w + ' Wünsche, ' +
     kinds.d + ' Duplikat-Paare, ' + kinds.n + ' ohne Duplikat, ' + kinds.s + ' Stream)';
 }
@@ -10891,7 +10936,7 @@ function ovrComboSpeed_(x, st) {
 
 /**
  * Auswahl offline: alle Kombinationen (Variante × Mischung × Liste × Gewicht × Zahl), Bester nach Wunsch@10; bei
- * Gleichstand Wunsch@1, dann schneller, dann günstiger, dann einfacher. Dazu der Anteil der Ziele unter den ersten
+ * Gleichstand Wunsch@1, dann günstiger, dann schneller, dann einfacher. Dazu der Anteil der Ziele unter den ersten
  * 30/60/100/150 der Fusion. Entscheidet über Lauf 2.
  */
 function ovrSelect_(c, st) {
@@ -10927,16 +10972,26 @@ function ovrSelect_(c, st) {
   var bestOf = function (l) { return l.length ? Math.max.apply(null, l.map(function (x) { return x.m.wish10; })) : -1; };
   var plain = combos.filter(function (x) { return !x.l; });
   var pool = plain.length && bestOf(combos) - bestOf(plain) < OVR_LIST_GAIN_ - 1e-9 ? plain : combos; // 1e-9: Rundung bei Brüchen
-  var bestW = bestOf(pool);
-  var near = pool.filter(function (x) { return bestW - x.m.wish10 <= OVR_NEAR_ + 1e-9; });
-  near.sort(function (x, y) {
-    return (y.m.wish1 - x.m.wish1) || (x.speed - y.speed) || (x.cost - y.cost) || ((x.l ? 1 : 0) - (y.l ? 1 : 0)) || (x.a - y.a) || (x.n - y.n) || ovCmp_(x.name, y.name);
-  });
-  var win = near[0];
+  var pick = function (l) {
+    var bw = bestOf(l), near = l.filter(function (x) { return bw - x.m.wish10 <= OVR_NEAR_ + 1e-9; });
+    near.sort(function (x, y) {
+      return (y.m.wish1 - x.m.wish1) || (x.cost - y.cost) || (x.speed - y.speed) || ((x.l ? 1 : 0) - (y.l ? 1 : 0)) || (x.a - y.a) || (x.n - y.n) || ovCmp_(x.name, y.name);
+    });
+    return near[0];
+  };
+  var win = pick(pool), costNote = '';
+  // Betriebskosten: ein teurerer Weg als heute muss den besten nicht teureren klar schlagen
+  var cheap = ref ? pool.filter(function (x) { return x.cost <= ref.cost * OVR_COST_SAME_ + 1e-9; }) : [];
+  if (ref && win.cost > ref.cost * OVR_COST_SAME_ + 1e-9 && cheap.length && win.m.wish10 - bestOf(cheap) < OVR_COST_GAIN_ - 1e-9) {
+    var dear = win;
+    win = pick(cheap);
+    costNote = 'Teurer als heute und weniger als ' + Math.round(OVR_COST_GAIN_ * 100) + ' Prozentpunkte besser: ' + dear.name + ' verworfen, ' + win.name + ' gewählt';
+    ovLog_(st, costNote);
+  }
   var lean = function (x) { return { name: x.name, wish10: x.m.wish10, wish1: x.m.wish1, dup10: x.m.dup10 }; };
   st.selResult = { n: recs.length, w: w.length, recall: rec, ref: ref ? lean(ref) : null, top: combos.slice().sort(function (x, y) { return (y.m.wish10 - x.m.wish10) || (y.m.wish1 - x.m.wish1); }).slice(0, 8).map(lean),
     win: lean(win), combos: combos.length, variants: variants.map(function (v) { return v.id; }), lists: lists, cut: sel.cut || null, p2: p2,
-    listApprox: !!win.l, refNote: refNote || null, partial: sel.partial || {}, p2NoAnchor: sel.p2NoAnchor || 0,
+    listApprox: !!win.l, refNote: refNote || null, costNote: costNote || null, partial: sel.partial || {}, p2NoAnchor: sel.p2NoAnchor || 0,
     bound: { r60: rec[60], r100: rec[100] } };
   // Obergrenze: ein Ziel außerhalb der bewerteten Kandidaten kann der Reranker nicht nach vorn holen
   ovLog_(st, 'Obergrenze mit diesem Kandidatenkreis: Wunsch@10 höchstens ' + ovPct_(rec[60]) + ' (erste 60 der Fusion), ' + ovPct_(rec[100]) + ' (erste 100)');
