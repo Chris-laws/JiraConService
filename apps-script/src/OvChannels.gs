@@ -15,7 +15,8 @@ var OV_DEPTH_ = 300;          // so viele Plätze je Weg werden gespeichert und 
 var OV_REC_CHARS_ = 1500;     // so viel Originaltext je Datensatz für den Reranker
 var OV_RANK_BATCH_ = 1000;    // Datensätze je Aufruf der Ranking API (PRECHECK prüft; sonst 200)
 var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
-var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit/;
+// Auch die Tageskontingente von Apps Script selbst (UrlFetch-Aufrufe, Bandbreite): warten statt als Messwert zählen
+var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit|Service invoked too many times|too many times for one day|Bandbreite|Bandwidth quota exceeded/;
 var OV_SHOW_ = 30;
 var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
@@ -253,10 +254,13 @@ function ovRetrieve_(c, text, cfg, so, pre) {
     rk = ovRankScores_(c, text, pool, table, ch.no, cfg.batch);
     return rk.scores;
   });
-  var passed = cfg.fin === 'f' ? res.fused : res.pool;
+  // Nur zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss): Fusion und Übergebene ohne Schlüssel außerhalb der Tabelle
+  var inTable = function (k) { return !!table.at[k]; };
+  res.fused = res.fused.filter(inTable);
+  var passed = (cfg.fin === 'f' ? res.fused : res.pool).filter(inTable);
   if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet von Gemini (OvRank.gs → ovRerankG_)
     var g = ovRerankG_(c, text, cfg, res.fused, table, ch, res.f);
-    res.order = g.order; passed = g.passed;
+    res.order = g.order; passed = g.passed.filter(inTable);
     rk = { scores: g.scores, calls: g.calls, failed: g.failed, note: g.note, list: g.list }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
   }
   var rankMs = Date.now() - tr;
@@ -273,6 +277,8 @@ function ovRetrieve_(c, text, cfg, so, pre) {
   var orig = legacy ? base.rows : ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text, cfg.fin === 'g' ? passed.length : OV_GEMINI_TOP_);
   var used = legacy ? base.used : rk && !rk.failed && cfg.fin !== 'f' ? (cfg.fin === 'g' ? 'gemini' : 'ranking') : 'none';
   var note = (rk && rk.failed ? 'Reranker teilweise ohne Antwort. ' : '') + (base && base.note ? base.note : '');
+  // zweite Sicherung wie in Rag.gs: die Tabelle prüft den Zugriff schon, hier noch einmal vor jeder Ausgabe
+  rows = c.access.filter(rows); orig = c.access.filter(orig);
   return { found: found, ch: ch, res: res, rr: { rows: rows, used: used, note: note, orig: orig },
     ms: { legacy: tl, channels: tr - tc, rank: rankMs, rank_calls: rk ? rk.calls : 0, rank_failed: rk ? rk.failed : 0, scored: scored, total: Date.now() - t0 } };
 }

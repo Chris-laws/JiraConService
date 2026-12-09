@@ -213,12 +213,14 @@ function evalCaseTickets_(x) {
  * Fallmenge 4 (Lockbox des Ranking-Laufs, OvRank.gs): die verschlossene Hälfte der Fallmenge 3 ohne die 100 Fälle, die
  * am 09.12. schon geöffnet wurden, und ohne Fälle, deren Tickets mit der Entwicklungshälfte verbunden sind (Gruppen
  * verlinkter Tickets, beide Richtungen; bei sehr großen Gruppen die direkten Nachbarn). Liefert {cases, fp, info}.
- * Hinweis: die geöffneten Fälle werden aus der heutigen Fallmenge 3 nachgebildet; kamen seitdem Tickets dazu, kann
- * die Nachbildung leicht abweichen (dann sind eher zu viele als zu wenige Fälle ausgeschlossen, siehe info).
+ * Ausgeschlossen wird die ganze Gruppe verlinkter Tickets eines geöffneten Falls: ein Duplikat eines gesehenen Tickets
+ * ist auch gesehen. Hat die Lockbox höchstens EVAL_V4_USED_ Fälle, waren alle geöffnet.
+ * expectFp: Fingerabdruck der Fallmenge 3 (Lockbox) beim Öffnen; info.fp sagt, ob die Nachbildung dazu passt
+ * ('ok', 'abweichend', 'unbekannt' ohne Angabe). Kamen seitdem Tickets dazu, kann die Nachbildung abweichen.
  */
-function evalCaseSetV4_(c, built) {
-  var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {}, info = { v3: all.length, used: 0, mixed: 0 };
-  if (all.length > EVAL_V4_USED_) for (var li = 0; li < EVAL_V4_USED_; li++) evalCaseTickets_(all[Math.floor(li * all.length / EVAL_V4_USED_)]).forEach(function (t) { used[t] = true; });
+function evalCaseSetV4_(c, built, expectFp) {
+  var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {};
+  var info = { v3: all.length, opened: 0, used: 0, mixed: 0, fp: !expectFp ? 'unbekannt' : expectFp === v3.fp ? 'ok' : 'abweichend' };
   var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
   var links = evalLinks_(jira, have), parent = {};
@@ -226,11 +228,19 @@ function evalCaseSetV4_(c, built) {
   Object.keys(links).forEach(function (a) { Object.keys(links[a]).forEach(function (b) { if (!parent[a]) parent[a] = a; if (!parent[b]) parent[b] = b; var ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }); });
   var comp = {};
   Object.keys(parent).forEach(function (k) { var r = find(k); (comp[r] = comp[r] || []).push(k); });
+  // Gruppe eines Tickets: alle verlinkten (beide Richtungen); sehr große Gruppen nur das Ticket und seine direkten Nachbarn
+  var group = function (t) {
+    var members = parent[t] ? comp[find(t)] : [t];
+    return members.length > EVAL_V4_COMP_MAX_ ? [t].concat(Object.keys(links[t] || {})) : members;
+  };
+  var opened = [];
+  if (all.length <= EVAL_V4_USED_) opened = all.slice(); // nicht mehr Fälle als geöffnet wurden: alle sind gesehen
+  else for (var li = 0; li < EVAL_V4_USED_; li++) opened.push(all[Math.floor(li * all.length / EVAL_V4_USED_)]);
+  info.opened = opened.length;
+  opened.forEach(function (x) { evalCaseTickets_(x).forEach(function (t) { group(t).forEach(function (m) { used[m] = true; }); }); });
   var ok = function (t) {
     if (evalHalf_(t) !== 'lockbox') return false;
-    var members = parent[t] ? comp[find(t)] : [t];
-    if (members.length > EVAL_V4_COMP_MAX_) members = Object.keys(links[t] || {});
-    return members.every(function (m) { return evalHalf_(m) === 'lockbox'; });
+    return group(t).every(function (m) { return evalHalf_(m) === 'lockbox'; });
   };
   var cases = all.filter(function (x) {
     var ts = evalCaseTickets_(x);
@@ -238,6 +248,7 @@ function evalCaseSetV4_(c, built) {
     if (!ts.every(ok)) { info.mixed += 1; return false; }
     return true;
   });
+  // Fingerabdruck über die ausgewählten Fälle: ändert sich die Auswahl, ändert er sich mit
   var fp = 'v4' + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
   return { cases: cases, fp: fp, info: info };
 }

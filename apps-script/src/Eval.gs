@@ -470,7 +470,7 @@ function evalRun_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built, opts.lock3fp) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (opts.limit && cases.length > opts.limit) { // gleichmäßig gestreute Auswahl, gleich für beide Arme
     var all0 = cases; cases = [];
     for (var li = 0; li < opts.limit; li++) cases.push(all0[Math.floor(li * all0.length / opts.limit)]);
@@ -512,7 +512,7 @@ function evalRun_(c, opts) {
     // Googles sechs Minuten bleibt.
     if (Date.now() > deadline - (withVerdict ? EVAL_VERDICT_RESERVE_MS_ * (probe[cases[i].id] ? 2 : 1) : 0)) break;
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
-    var cs = cases[i], t0 = Date.now();
+    var cs = cases[i], t0 = Date.now(), full0 = fullTimes.length; // full0: erste Wartezeit dieses Falls (für den Stream)
     curRow = {};
     var found, rr, ovr = null;
     // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle nur, wenn der
@@ -570,6 +570,8 @@ function evalRun_(c, opts) {
     // Zerlegung aus der Suche an das Urteil geben, wie in der App (kein zweiter Aufruf)
     var vo = function (o) { if (ovr && ovr.ch.parts && ovr.ch.parts.length) o.parts = ovr.ch.parts; return o; };
     var full = function (tv) { fullTimes.push(times[times.length - 1] + Date.now() - tv); }; // Suche plus Urteil: Wartezeit in der App
+    // Die App zeigt auch den Stream: seine Zeit gehört in jede Wartezeit dieses Falls (End-zu-End)
+    var streamMs = function (ts) { var d = Date.now() - ts; for (var fi = full0; fi < fullTimes.length; fi++) fullTimes[fi] += d; };
     if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
     if (cs.kind === 'n') {
       // Neu-Fall (Fallmenge 3): echtes Ticket, es selbst und alle verlinkten Tickets ausgeblendet. Richtig ist nicht „gibt es schon“.
@@ -629,7 +631,9 @@ function evalRun_(c, opts) {
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).
       if (cs.stream) {
-        var sc = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) }), sv = evalStream_(sc, cs.stream);
+        var tsW = Date.now(), sc = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: [cs.from], own: ownOf(cs.from, cs.stream) });
+        streamMs(tsW);
+        var sv = evalStream_(sc, cs.stream);
         add({ wish_stream1: sv.stream1, wish_stream3: sv.stream3, wish_stream_open: sc.assigned.length ? 0 : 1, wish_stream_wrong: sc.assigned.length && !sv.stream1 ? 1 : 0,
           wish_stream_top: sc.candidates.length && String(sc.candidates[0].id) === cs.stream ? 1 : 0 });
         if (sc.assigned.length) add({ wish_stream_prec: sv.stream1 });
@@ -663,7 +667,9 @@ function evalRun_(c, opts) {
         add(evalRanking_(ranked, cs.gold));
       }
       if (cs.stream) {
-        var scT = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) }), svT = evalStream_(scT, cs.stream);
+        var tsT = Date.now(), scT = streamClassify_(c, found.qvec || null, rr.orig, { emb: found.emb, exclude: cs.hide ? cs.hide.map(function (k) { return k.replace(/^jira:/, ''); }) : [cs.id], own: ownOf(cs.query || cs.id, cs.stream) });
+        streamMs(tsT);
+        var svT = evalStream_(scT, cs.stream);
         add(svT);
         add({ stream_top: scT.candidates.length && String(scT.candidates[0].id) === cs.stream ? 1 : 0, stream_wrong: scT.assigned.length && !svT.stream1 ? 1 : 0 });
         streamsTicket[cs.stream] = (streamsTicket[cs.stream] || 0) + 1;
@@ -694,8 +700,9 @@ function evalRun_(c, opts) {
   if (nT) { sums.stream_major_t = topT; counts.stream_major_t = nT; }
   var metrics = {};
   EVAL_KEYS_.forEach(function (k) { metrics[k] = counts[k] ? Math.round(1000 * sums[k] / counts[k]) / 1000 : null; });
-  metrics.ms_p50 = evalQuantile_(times, 0.5);
-  metrics.ms_p95 = evalQuantile_(times, 0.95);
+  // Ohne gemessenen Fall keine Laufzeit (0 ms sähe aus wie ein bestandener Schutzwert)
+  metrics.ms_p50 = times.length ? evalQuantile_(times, 0.5) : null;
+  metrics.ms_p95 = times.length ? evalQuantile_(times, 0.95) : null;
   if (fullTimes.length) { metrics.ms_full_p50 = evalQuantile_(fullTimes, 0.5); metrics.ms_full_p95 = evalQuantile_(fullTimes, 0.95); }
   var vx = {};
   Object.keys(PERF_.vx).forEach(function (k) { vx[k] = PERF_.vx[k] - (vx0[k] || 0) + (carry && carry.vx ? carry.vx[k] || 0 : 0); });

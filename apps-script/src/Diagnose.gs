@@ -59,7 +59,9 @@ function evalFunnel_(found, rows, hits, target, cs, built) {
  */
 function evalFunnelOv_(found, rows, hits, target, cs, built) {
   var f = evalFunnel_(found, rows, hits, target, cs, built), ov = found.ov;
-  var fr = ov.fused.indexOf(target) + 1, passed = ov.passed.indexOf(target) >= 0, scored = !!(ov.scores && ov.scores.has && ov.scores.has(target));
+  var fr = ov.fused.indexOf(target) + 1, passed = ov.passed.indexOf(target) >= 0;
+  // Ohne Bewertungen (fin 'f': nur Fusion) fehlt keine Bewertung: ein übergebener Kandidat zählt als bewertet
+  var scored = ov.scores ? !!(ov.scores.has && ov.scores.has(target)) : passed;
   f.fr = fr;
   f.st = !fr ? 'W' : !passed ? 'K' : !scored ? 'M' : !(f.r && f.r <= 10) ? 'R' : !(f.s && f.s <= 10) ? 'S' : 'ok';
   return f;
