@@ -223,10 +223,10 @@ module.exports = function (test) {
     st = w.run(600).st;
     assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
     assert.strictEqual(st.winner.cfg.fin, 'g');
-    assert.ok(st.valResult, 'Validierung gelaufen: ' + JSON.stringify(st.log.slice(-6)));
+    assert.ok(st.lockResult, 'Lockbox gelaufen: ' + JSON.stringify(st.log.slice(-6)));
+    assert.ok(st.lockResult.b.n <= 100 || st.lockResult.b.cases <= 100, 'höchstens 100 Fälle');
     assert.strictEqual(w.log.rank, rank0, 'keine Ranking-Aufrufe');
     assert.ok(st.usage.llm > 0 && st.usageBefore);
-    if (st.valResult.accept) assert.ok(st.lockResult, 'Lockbox nach Annahme');
     if (st.activation && st.activation.ok) {
       const out = w.rt.ragAnalyse_(w.rt.buildContainer(), 'Bitte den Lieferschein in Polen anpassen', 'pruefen', {});
       assert.ok(out.hits.length >= 0 && out.search.ov === st.winner.name);

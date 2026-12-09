@@ -98,17 +98,20 @@ function overnightMitGemini() {
     var cfg = JSON.parse(JSON.stringify(st.winner.cfg));
     cfg.fin = 'g';
     st.winner = { cfg: cfg, name: ovCfgName_(cfg), metrics: st.winner.metrics };
+    st.valFusion = st.valResult || null; // Validierung der Fusion (ohne Reranker) bleibt zum Nachlesen
     ['val', 'valResult', 'valPer', 'lock', 'lockResult', 'activation', 'failedAt', 'lockboxUsed'].forEach(function (k) { delete st[k]; });
     st.usageBefore = st.usage;
     st.usage = { rank: 0, rq: 0, llm: 0, emb: 0, ms: {} }; // neuer Kostenrahmen nur für diesen Teil
     st.costStop = false; st.stopped = false; st.error = null; st.stoppedAt = null; st.stall = 0; st.quota = 0; st.runs = 0;
     st.endAt = Date.now() + 8 * 3600000;
-    st.phase = 'VALIDATION';
+    // Kurzfassung (Wunsch 09.12.): Entwicklungshälfte ist schon gemessen, nur die Lockbox mit 100 gestreuten Fällen entscheidet
+    st.lockLimit = 100;
+    st.phase = 'LOCKBOX';
     ovPause_(true);
-    ovLog_(st, 'Gemini-Reranker auf die neuen Kandidaten: Validierung und Lockbox laufen neu (' + st.winner.name + ')');
+    ovLog_(st, 'Gemini-Reranker auf die neuen Kandidaten: Lockbox mit ' + st.lockLimit + ' Fällen (' + st.winner.name + ')');
     ovSave_(c.store, st);
     ovNext_(true, 60000);
-    Logger.log('Gestartet: Validierung und Lockbox mit Gemini-Reranker. Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+    Logger.log('Gestartet: Lockbox mit 100 Fällen und Gemini-Reranker (etwa 40 Minuten). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
     return st;
   } finally { lock.releaseLock(); }
 }
@@ -638,7 +641,7 @@ function ovAbPhase_(c, st, deadline, split) {
     hist.lockbox = (hist.lockbox || []).concat({ at: new Date().toISOString(), ov: true, cfg: st.winner.name, run: st.id }).slice(-20);
     c.store.write_(EVAL_FILE_, hist);
   }
-  var v = st[key] || (st[key] = { split: split, probe: false, ov: st.winner.cfg, fp: null }); // A heute, B Gewinner (qualAbStage_)
+  var v = st[key] || (st[key] = { split: split, probe: false, ov: st.winner.cfg, fp: null, limit: split === 'lockbox' ? st.lockLimit || 0 : 0 }); // A heute, B Gewinner (qualAbStage_)
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;
