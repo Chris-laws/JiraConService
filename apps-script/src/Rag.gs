@@ -237,7 +237,7 @@ function ragAnalyse_(c, text, modus, opts) {
     var fresh = out.points.items.filter(function (it) { return it.status !== 'exists'; });
     var onlyNew = fresh.length > 0 && fresh.length < out.points.items.length;
     // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
-    var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).join(' ') : text;
+    var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).concat((out.points.missing || []).map(function (m) { return String(m).replace(/[.!?]*$/, '.'); })).join(' ') : text;
     var extra = String(opts.details || '').trim().slice(0, 2000);
     var written = extra ? base.replace(/[.!?]*$/, '.') + ' ' + extra : base;
     var tDraft = Date.now();
@@ -250,7 +250,7 @@ function ragAnalyse_(c, text, modus, opts) {
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       story: qualityStory_(draft), criteria: criteria, issues: issues, quality: qualityState_(issues, criteria),
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
-      markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points) };
+      markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points, onlyNew) };
   }
   out.search.ms = Date.now() - started;
   timing.rest = Math.max(0, out.search.ms - (timing.build || 0) - (timing.embed || 0) - (timing.score || 0) - timing.expand - timing.rerank);

@@ -235,4 +235,31 @@ module.exports = function (test) {
     assert.ok(!phases(st).includes('ACTIVATE'));
     assert.strictEqual(JSON.stringify(w.file('reqalign-ov-active.json')), act0);
   });
+
+  test('Urteil v2: ein einzelnes Fachwort ist kein Beleg (höchstens teilweise, Satz aus dem Ticket, als solcher markiert)', () => {
+    const rt = rankWorld().rt, seen = [];
+    const ans = (p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Store' }] });
+    const out = rt.rqMatchLlm_(fakeC(ans, seen), [PARTS[0]], [[ROW1]], { rq: 2, wish: PARTS[0].text });
+    assert.strictEqual(out[0].verdict, 'teilweise', JSON.stringify(out[0]));
+    assert.ok(out[0].auto && out[0].quote.length > 10, out[0].quote);
+    const ok = rt.rqMatchLlm_(fakeC((p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Safety Stock' }] }), []), [PARTS[0]], [[ROW1]], { rq: 2, wish: PARTS[0].text });
+    assert.strictEqual(ok[0].verdict, 'identisch', 'zwei Wörter reichen');
+  });
+
+  test('Bezugsteil: „dies …“ immer, „Es soll möglich sein, den Bestellvorschlag …“ mit eigenem Gegenstand nicht', () => {
+    const rt = rankWorld().rt;
+    assert.strictEqual(rt.rqIsRef_({ text: 'Dies soll für alle Länder gelten', fields: { object: 'Länder' } }), true);
+    assert.strictEqual(rt.rqIsRef_({ text: 'Es soll für alle Länder gelten', fields: {} }), true);
+    assert.strictEqual(rt.rqIsRef_({ text: 'Es soll möglich sein, den Bestellvorschlag zu sperren', fields: { object: 'Bestellvorschlag' } }), false);
+    assert.strictEqual(rt.rqIsRef_({ text: 'Sicherheitsbestand pflegen', fields: {} }), false);
+  });
+
+  test('Entwurf: Abgrenzung nur bei „nur das Neue“, sonst Bezug; Widerspruch eigener Abschnitt', () => {
+    const rt = rankWorld().rt;
+    const ref = { id: 'ADFCR-1', url: '', title: 'T' };
+    const pts = { items: [{ text: 'A', status: 'exists', verdict: 'identisch', ref }, { text: 'B', status: 'new', verdict: 'widerspruechlich', ref: { id: 'ADFCR-2', url: '', title: 'U' } }] };
+    assert.ok(/Abgrenzung \(gibt es schon\)/.test(rt.scopeMarkup_(pts, true)));
+    assert.ok(/Bezug \(dazu gibt es schon\)/.test(rt.scopeMarkup_(pts, false)));
+    assert.ok(/Widerspruch, vor der Umsetzung klären\n\* B: widerspricht ADFCR-2/.test(rt.scopeMarkup_(pts, true)));
+  });
 };

@@ -29,6 +29,14 @@ var RQ_GLOBAL_ = 3;             // dazu die besten Kandidaten der Suche über de
 var RQ_ROW_CHARS_ = 450;        // Text je Kandidat im Prompt
 var RQ_FULL_CHARS_ = 1500;      // Urteil v2 (rq 2): so viel vom ganzen Ticket (alle Abschnitte) je Kandidat
 var RQ_REF_RX_ = /^(?:dies|diese[smnr]?|dafür|dazu|hierfür|hierbei|dabei|(?:das|es|sie)\s+(?:soll|sollen|muss|müssen|gilt|gelten)|this|these|that\s+(?:should|must))\b/i; // Teil ohne eigenen Gegenstand
+var RQ_REF_HARD_ = /^(?:dies|diese[smnr]?|dafür|dazu|hierfür|hierbei|dabei|this|these)\b/i; // immer Bezug, auch mit Gegenstand
+/** Bezugsteil ohne eigenen Gegenstand. „Es soll möglich sein, den Bestellvorschlag zu sperren“ nennt seinen Gegenstand selbst. */
+function rqIsRef_(p) {
+  var text = String(p && p.text || ''), obj = String(p && p.fields && p.fields.object || '').trim().toLowerCase();
+  if (!RQ_REF_RX_.test(text)) return false;
+  if (RQ_REF_HARD_.test(text) || !obj || obj === '-') return true;
+  return text.toLowerCase().indexOf(obj.slice(0, Math.max(4, Math.min(obj.length, 6)))) < 0;
+}
 var RQ_WISH_CHARS_ = 6000;      // Urteil v2: so viel vom Wunsch als Bezug der Teilanforderungen
 var POINT_CUT_ = /(?:[.!?;]+(?=\s|$)\s*|\n+|:\s+|,?\s+(?:außerdem|zusätzlich|sowie|ferner|darüber hinaus)\s+)/i;
 var POINT_TAIL_ = /^(?:damit|weil|denn|sodass|so dass|um)\b/i;
@@ -241,7 +249,7 @@ function rqChunksText_(chs, lead, max) {
   var keep = {};
   if (max) {
     var used = 0, take = function (ch, must) {
-      var len = String(ch[2] || '').length;
+      var len = String(ch[2] || '').length + (ch[1] ? String(ch[1]).length + 3 : 0); // Überschrift zählt mit (sonst schneidet slice den gefundenen Abschnitt)
       if (keep[ch[0]] || (must ? used >= max : used + len > max)) return; // gefundene zuerst, übrige nur, wenn sie ganz passen
       keep[ch[0]] = true; used += len;
     };
@@ -321,11 +329,12 @@ function rqMatchLlm_(c, parts, cands, opts) {
       var seen = opts.rq === 2 ? function (x) { return redact(x); } : function (x) { return x; };
       // Zitat muss wörtlich im Kandidaten stehen (v2: im ganzen Ticket); sonst der passendste Satz, ohne den bleibt das Urteil offen
       var verbatim = !!quote && seen(body).indexOf(seen(quote).replace(/^(?:…|\.{3})\s*/, '').replace(/\s*(?:…|\.{3})$/, '')) >= 0; // Auslassung vorn oder hinten
+      if (verbatim && opts.rq === 2 && distinct_(tokens(quote)).length < 2) verbatim = false; // ein einzelnes Fachwort ist kein Beleg
       if (!verbatim) quote = quoteFor_(parts[i].text, opts.rq === 2 ? { text: rqPlain_(whole || ref.row.text) } : ref.row);
       // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
       if (!verbatim && v === 'identisch') v = 'teilweise';
       if (!quote) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' }; return; }
-      out[i] = { verdict: v, row: ref.row, quote: quote, same: (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }) };
+      out[i] = { verdict: v, row: ref.row, quote: quote, auto: !verbatim, same: (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }) };
     } else {
       out[i] = { verdict: v, row: null, quote: '', same: [] };
     }
@@ -335,9 +344,10 @@ function rqMatchLlm_(c, parts, cands, opts) {
   // Tickets. „Identisch“ nur, wenn dasselbe Ticket auch einen Teil mit eigenem Gegenstand identisch abdeckt (fest).
   if (opts.rq === 2) {
     var key = function (x) { return x.row ? x.row.source + ':' + x.row.doc_id : ''; };
+    var isRef = function (p) { return rqIsRef_(p); };
     out.forEach(function (x, i) {
-      if (x.verdict !== 'identisch' || !RQ_REF_RX_.test(parts[i].text)) return;
-      var anchored = out.some(function (y, j) { return j !== i && !RQ_REF_RX_.test(parts[j].text) && y.verdict === 'identisch' && key(y) === key(x); });
+      if (x.verdict !== 'identisch' || !isRef(parts[i])) return;
+      var anchored = out.some(function (y, j) { return j !== i && !isRef(parts[j]) && y.verdict === 'identisch' && key(y) === key(x); });
       if (!anchored) { x.verdict = 'teilweise'; x.why = 'Bezugsteil nicht im selben Ticket'; }
     });
     // weitere Anforderungen des Wunsches außerhalb der Teile (langer Wunsch, mehr als POINTS_MAX_ Teile); null = nicht beantwortet
@@ -435,6 +445,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   var items = parts.map(function (p, i) {
     var m = matches[i], ref = m.row ? pointRef_(m.row, m.quote) : null;
     if (ref) {
+      if (m.auto) ref.auto = true; // Beleg nicht von der KI zitiert, sondern der passendste Satz im Ticket
       ref.hit = -1;
       hits.forEach(function (h, k) { if (ref.hit < 0 && h.id === ref.id && h.source === ref.source) ref.hit = k; });
     }
@@ -513,7 +524,10 @@ function streamSplitPlan_(c, text, sc, points, rows) {
   }).join('\n');
   var nonce = promptNonce_('S');
   try {
-    var data = JSON.parse(c.llm.generate(fill_(SPLIT_PROMPT_, { streams: redact(list), text: redact(String(text)).slice(0, 3000), nonce: redact(nonce) }), true, { fast: true }));
+    // Teile, die es schon gibt, gehören in kein neues Ticket: Gemini teilt nur, was noch offen ist
+    var open = points.items.filter(function (it) { return it.status !== 'exists'; });
+    var asked = open.length && open.length < points.items.length ? open.map(function (it) { return String(it.text || '').replace(/[.!?]*$/, '.'); }).join(' ') : text;
+    var data = JSON.parse(c.llm.generate(fill_(SPLIT_PROMPT_, { streams: redact(list), text: redact(String(asked)).slice(0, 3000), nonce: redact(nonce) }), true, { fast: true }));
     var byName = {}, groups = {}, order = [];
     cands.forEach(function (st) { byName[String(st.id).toLowerCase()] = st; });
     (data && Array.isArray(data.tickets) ? data.tickets : []).forEach(function (tk) {
@@ -532,12 +546,18 @@ function streamSplitPlan_(c, text, sc, points, rows) {
 }
 
 /** Abgrenzung für den Ticket-Entwurf: was es schon gibt, mit Verweis. */
-function scopeMarkup_(points) {
+function scopeMarkup_(points, onlyNew) {
+  var link = function (it) { return it.ref.url ? '[' + it.ref.id + '|' + it.ref.url + ']' : it.ref.id; };
   var known = points.items.filter(function (it) { return it.ref && (it.status === 'exists' || it.status === 'partial'); });
-  if (!known.length) return '';
-  return '\n\nh3. Abgrenzung (gibt es schon)\n' + known.map(function (it) {
-    var link = it.ref.url ? '[' + it.ref.id + '|' + it.ref.url + ']' : it.ref.id;
-    return '* ' + it.text + ': ' + (it.status === 'exists' ? 'vorhanden in ' : 'teilweise in ') + link + ' (' + it.ref.title + ')' +
+  var against = points.items.filter(function (it) { return it.ref && it.verdict === 'widerspruechlich'; });
+  var out = '';
+  // Steht der ganze Wunsch im Entwurf, ist es ein Bezug, keine Abgrenzung
+  if (known.length) out += '\n\nh3. ' + (onlyNew === false ? 'Bezug (dazu gibt es schon)' : 'Abgrenzung (gibt es schon)') + '\n' + known.map(function (it) {
+    return '* ' + it.text + ': ' + (it.status === 'exists' ? 'vorhanden in ' : 'teilweise in ') + link(it) + ' (' + it.ref.title + ')' +
       (it.impl ? ', ' + it.impl.label : '');
   }).join('\n');
+  if (against.length) out += '\n\nh3. Widerspruch, vor der Umsetzung klären\n' + against.map(function (it) {
+    return '* ' + it.text + ': widerspricht ' + link(it) + ' (' + it.ref.title + ')';
+  }).join('\n');
+  return out;
 }

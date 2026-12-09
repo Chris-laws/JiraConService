@@ -45,7 +45,7 @@
       step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen werden sortiert', step3: 'Das Ergebnis wird zusammengestellt',
       duplicate: 'Duplikat', similar: 'Sehr ähnlich', related: 'Verwandt', fresh_lvl: 'Neu',
       pts_title: 'Was ist wirklich neu?',
-      pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen',
+      pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen', pt_proof_auto: 'Passendsten Satz im Ticket zeigen', why_src: 'Quelle gehört nicht zu dieser Teilanforderung', why_noproof: 'kein Beleg im Ticket', why_noai: 'ohne Urteil der KI', why_short: 'zu kurz für ein Urteil', why_ref: 'gilt nur zusammen mit dem Gegenstand, und der steht nicht im selben Ticket', lvl_note: 'ähnlich, aber nicht als identischer Teilpunkt belegt',
       pt_identisch: 'Gibt es schon', pt_teilweise: 'Teilweise da', pt_verwandt: 'Nur verwandt', pt_widerspruechlich: 'Widerspricht', pt_kein_treffer: 'Neu', pt_unklar: 'Unklar',
       pt_near: 'nahe an', pt_against: 'zu', impl_umgesetzt: 'umgesetzt', impl_in_umsetzung: 'in Umsetzung', impl_geplant: 'geplant, noch offen', impl_abgelehnt: 'abgelehnt',
       impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
@@ -127,7 +127,7 @@
       step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passages', step3: 'Putting the result together',
       duplicate: 'Duplicate', similar: 'Very similar', related: 'Related', fresh_lvl: 'New',
       pts_title: 'What is really new?',
-      pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence',
+      pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence', pt_proof_auto: 'Show best matching sentence in the ticket', why_src: 'the source does not belong to this sub-requirement', why_noproof: 'no evidence in the ticket', why_noai: 'no verdict from the AI', why_short: 'too short for a verdict', why_ref: 'only counts together with its subject, which is not in the same ticket', lvl_note: 'similar, but not confirmed as an identical sub-point',
       pt_identisch: 'Exists', pt_teilweise: 'Partly there', pt_verwandt: 'Only related', pt_widerspruechlich: 'Contradicts', pt_kein_treffer: 'New', pt_unklar: 'Unclear',
       pt_near: 'close to', pt_against: 'with', impl_umgesetzt: 'implemented', impl_in_umsetzung: 'in progress', impl_geplant: 'planned, still open', impl_abgelehnt: 'rejected',
       impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
@@ -477,6 +477,10 @@
     }).join('');
   }
 
+  var WHY = { 'Quelle gehört nicht zu dieser Teilanforderung': 'why_src', 'kein Beleg im Kandidaten': 'why_noproof', 'ohne Urteil der KI': 'why_noai',
+    'zu kurz für ein Urteil': 'why_short', 'Bezugsteil nicht im selben Ticket': 'why_ref' };
+  /** Begründung des Servers in der Sprache der Oberfläche; Unbekanntes nur auf Deutsch. */
+  function whyText(w) { return !w ? '' : WHY[w] ? t(WHY[w]) : S.lang === 'en' ? '' : w; }
   function pointHtml(turn, it, n) {
     var v = it.verdict || '';
     var st = v === 'widerspruechlich' ? 'partial' : it.status === 'exists' || it.status === 'partial' ? it.status : 'new';
@@ -491,8 +495,9 @@
         : url ? '<a class="pt-ref" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + tip + '>' + label + '</a>' : '<span class="pt-ref"' + tip + '>' + label + '</span>';
       // Umsetzungsstand getrennt vom Urteil: „gibt es schon“ heißt nicht „ist schon live“.
       line = t(via) + ' ' + link + (ref.title ? ' „' + esc(ref.title) + '“' : '') + (it.impl && it.impl.state ? ', ' + esc(t('impl_' + it.impl.state) + (it.impl.status ? ' (' + calm(it.impl.status) + ')' : '')) : '');
-    } else line = v === 'unklar' ? esc(it.why || t('pt_unklar')) : esc(t(turn.result.modus === 'wunsch' ? 'pt_to_draft' : 'pt_none_found'));
-    var proof = ref && ref.quote ? '<details class="pt-proof"><summary>' + icon('chevron') + t('pt_proof') + '</summary><blockquote class="pt-quote">' + markQuote(ref.quote, it.text) + '</blockquote></details>' : '';
+      if (whyText(it.why)) line += ' · ' + esc(whyText(it.why));
+    } else line = v === 'unklar' ? esc(whyText(it.why) || t('pt_unklar')) : esc(t(turn.result.modus === 'wunsch' ? 'pt_to_draft' : 'pt_none_found'));
+    var proof = ref && ref.quote ? '<details class="pt-proof"><summary>' + icon('chevron') + t(ref.auto ? 'pt_proof_auto' : 'pt_proof') + '</summary><blockquote class="pt-quote">' + markQuote(ref.quote, it.text) + '</blockquote></details>' : '';
     return '<li class="hit tp is-' + st + '"><div class="hit-main is-static"><span class="hit-no" aria-hidden="true">' + n + '</span>' +
       '<span class="hit-top">' + icon('check') + '<span>' + t('subpoint') + '</span></span><span class="hit-title">' + esc(it.text) + '</span>' +
       '<span class="hit-text">' + line + '</span><span class="hit-score">' + '<span class="lvl-chip lvl-' + chip[0] + '"><span class="dot" aria-hidden="true"></span>' + t(chip[1]) + '</span></span>' + proof + '</div></li>';
@@ -514,7 +519,7 @@
       '<button type="button" class="hit-main" data-turn="' + turn.id + '" data-hit="' + i + '" aria-expanded="' + !!open + '"><span class="hit-no" aria-hidden="true">' + (i + 1) + '</span>' +
       '<span class="hit-top">' + icon(h.source === 'confluence' ? 'confluence' : 'jira') + bits + '</span>' +
       '<span class="hit-title">' + esc(h.title) + '</span><span class="hit-text">' + esc(text) + '</span>' +
-      '<span class="hit-score">' + lvlChip(h.level) + '<b class="num">' + num(h.score) + ' % ' + t('match_word') + '</b></span></button>' +
+      '<span class="hit-score">' + (h.level_note ? lvlChip(h.level).replace('<span class="lvl-chip', '<span title="' + esc(t('lvl_note')) + '" class="lvl-chip') : lvlChip(h.level)) + '<b class="num">' + num(h.score) + ' % ' + t('match_word') + '</b></span></button>' +
       (url ? '<a class="hit-out" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" aria-label="' + esc(t('open_in', { s: srcName(h.source) }) + ': ' + h.id) + '">' + icon('out') + '</a>' : '') + '</li>';
   }
 
