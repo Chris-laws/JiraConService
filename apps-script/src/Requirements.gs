@@ -153,8 +153,12 @@ function rqCandidates_(c, parts, globalRows, sources, exclude) {
     try { c.embedder.embed(parts.map(function (p) { return p.text; }), EMB_TASK_QUERY_); } catch (exc) { if (!(exc instanceof LlmUnavailable)) throw exc; }
   }
   return parts.map(function (p) {
-    var f = parts.length > 1 ? c.retriever.search(p.text, { sources: sources, exclude: exclude || [] }) : null;
-    var own = f ? c.access.filter(f.rows) : globalRows;
+    // Suche je Teil schon im Suchweg des Nachtlaufs gemacht (OvChannels.gs, p._found): nicht noch einmal suchen
+    var f = parts.length > 1 ? p._found || c.retriever.search(p.text, { sources: sources, exclude: exclude || [] }) : null;
+    var ex = {};
+    (exclude || []).forEach(function (k) { ex[k] = true; });
+    // Suche je Teil aus dem Suchweg lief mit dem Ausschluss der Suche: hier den des Urteils nachziehen (kein eigenes Ticket)
+    var own = f ? c.access.filter(f.rows).filter(function (r) { return !ex[r.source + ':' + r.doc_id]; }) : globalRows;
     // Je Teil die Reihenfolge der Ranking API (ein schneller Aufruf, nie Gemini): bessere Kandidaten für das Urteil und
     // eine Stream-Zuordnung je Teil, die sich auf den Reranker stützt statt auf die rohe Ähnlichkeit.
     if (f && own.length) own = rerank_(c, p.text, own, { rankingOnly: true }).rows;

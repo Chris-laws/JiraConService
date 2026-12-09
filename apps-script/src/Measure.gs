@@ -412,7 +412,7 @@ function qualAbStage_(c, state) {
   var stopped = '', planned = null;
   var step = function (arm, other, isB, to, deadline) {
     var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, limit: state.limit || 0, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
-      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : undefined, strict: true, label: 'Nachtlauf ' + (isB ? 'B neu' : 'A heute') });
+      set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : state.ovA, strict: true, label: 'Nachtlauf ' + (isB ? 'B neu' : state.ovA ? 'A aktiv' : 'A heute') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
     arm.from = run.stopped ? run.resume : run.next === null ? run.planned : run.next; arm.carry = run.carry; arm.run = qualLean_(run, []); // Zwischenstand nur einmal
@@ -546,8 +546,13 @@ function qualPaired3_(ra, rb) {
   var mu = qualP4Count_(pa, pb, 'w', 'wish_mut_all', true); g('wish_mut_all', mu, worse(mu) || (mu.n && mu.b > QUAL_P4_RATE_MAX_));
   var dr = qualP4Count_(pa, pb, 'd', 'dup_recall10', false); g('dup_recall10', dr, dr.worse - dr.better > 2);
   var nv = qualP4Count_(pa, pb, 'n', 'new_vec_dup', true); g('new_vec_dup', nv, worse(nv)); // Neu-Fall: erster Treffer als Duplikat eingestuft
+  // Ranking-Lauf (OvRank.gs): Stream der Wünsche, Erkennung vorhandener Teilanforderungen (Urteil zitiert das eigene Ticket)
+  var ws = qualP4Count_(pa, pb, 'w', 'wish_stream_wrong', true); g('wish_stream_wrong', ws, worse(ws));
+  var oc = qualP4Count_(pa, pb, 'w', 'wish_own_cited', false); g('wish_own_cited', oc, worse(oc));
   var pA = ra && ra.metrics ? ra.metrics.ms_p95 : null, pB = rb && rb.metrics ? rb.metrics.ms_p95 : null;
   guards.push({ name: 'ms_p95', a: pA, b: pB, bad: typeof pA === 'number' && typeof pB === 'number' && pB > pA * 1.2 + 500 });
+  var fA = ra && ra.metrics ? ra.metrics.ms_full_p95 : null, fB = rb && rb.metrics ? rb.metrics.ms_full_p95 : null;
+  guards.push({ name: 'ms_full_p95', a: fA, b: fB, bad: typeof fA === 'number' && typeof fB === 'number' && fB > fA * 1.2 + 500 });
   // Gegenprobe: unterstes Drittel der Überlappung und Wünsche von Menschen
   var ovs = Object.keys(pa).filter(function (id) { return pa[id]._k === 'w' && typeof pa[id]._o === 'number'; }).map(function (id) { return pa[id]._o; }).sort(function (x, y) { return x - y; });
   var cut = ovs.length >= 9 ? ovs[Math.floor(ovs.length / 3) - 1] : null;
@@ -558,6 +563,6 @@ function qualPaired3_(ra, rb) {
   var verdict = gain && !guardBad && consistent ? 'angenommen' : guardBad ? 'abgelehnt: Schutzkennzahl schlechter' :
     gain ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)' :
     main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
-  var rows = [main, w1, sw, nf, mu, dr, nv].concat(low ? [low] : []);
+  var rows = [main, w1, sw, nf, mu, dr, nv, ws, oc].concat(low ? [low] : []);
   return { rows: rows, main: main, guards: guards, low: low, human: hum, cut: cut, skipped: skipped, accept: verdict === 'angenommen', guardBad: guardBad, verdict: verdict };
 }

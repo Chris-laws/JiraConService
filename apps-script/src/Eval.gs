@@ -470,7 +470,7 @@ function evalRun_(c, opts) {
   if (!c.store) throw new ConfigError('Die Bewertung braucht den Drive-Speicher (STORE_FOLDER_ID) mit abgeglichenen Daten.');
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
-  var set = opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
   if (opts.limit && cases.length > opts.limit) { // gleichmäßig gestreute Auswahl, gleich für beide Arme
     var all0 = cases; cases = [];
     for (var li = 0; li < opts.limit; li++) cases.push(all0[Math.floor(li * all0.length / opts.limit)]);
@@ -514,10 +514,19 @@ function evalRun_(c, opts) {
     if (i && i % 10 === 0) Logger.log('Fall ' + i + ' von ' + cases.length + ' bewertet'); // bricht Google ab, sieht man, wie weit es kam
     var cs = cases[i], t0 = Date.now();
     curRow = {};
-    var found, rr;
+    var found, rr, ovr = null;
+    // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle nur, wenn der
+    // alte Weg ganz entfällt (cfg.one): sonst nutzt ihre Kennzahl die heutigen Kandidaten, und die liefert ovRetrieve_ unverändert.
+    var useOv = !!(opts.ov && mode === 'neu' && opts.rerank !== false && (cs.kind !== 's' || opts.ov.one));
     try {
       var so = { sources: RAG_SOURCES_, exclude: cs.hide || (cs.wish ? [] : ['jira:' + cs.id]), exact: mode === 'exakt', legacy: mode === 'baseline', trace: mode === 'exakt' || !!opts.funnel };
-      found = c.retriever.search(cs.text, so);
+      if (useOv) {
+        // Karte und Zerlegung einmal je Text für beide Arme (Cache); ihre gemessene Zeit zählt trotzdem zur Laufzeit
+        var pre = ovPreFor_(c, cs.text, opts.ov);
+        t0 = Date.now() - (pre.ms || 0);
+        ovr = ovRetrieve_(c, cs.text, opts.ov, so, pre);
+        found = ovr.found;
+      } else found = c.retriever.search(cs.text, so);
       if (loadMs === null) loadMs = (found.timing || {}).build || 0;
       if (mode === 'exakt') {
         var approx = c.retriever.search(cs.text, { sources: RAG_SOURCES_, exclude: so.exclude, trace: true });
@@ -532,13 +541,10 @@ function evalRun_(c, opts) {
       if (t.ivf && t.ivf.budget) budgetHits += 1;
       stage('build', t.build); stage('embed', t.embed); stage('lexical', t.lexical); stage('dense', t.dense);
       var tRr = Date.now();
-      if (opts.ov && mode === 'neu' && opts.rerank !== false && cs.kind !== 's') {
-        // Nachtlauf: derselbe Suchweg wie in der App mit aktiver Einstellung (ovRetrieve_). Reine Stream-Fälle bleiben
-        // beim heutigen Weg: ihre Kennzahl nutzt nur die heutigen Kandidaten (rr.orig), und die liefert ovRetrieve_ unverändert.
-        var ovr = ovRetrieve_(c, cs.text, opts.ov, so);
-        // Ranking ohne Antwort (Quote): kein gültiger Messwert, Fall nicht zählen und später wiederholen
-        if (ovr.ms.rank_failed) throw new LlmUnavailable('Ranking API ohne Antwort: ' + (ovr.rr.note || ''));
-        found = ovr.found; rr = ovr.rr;
+      if (ovr) {
+        // Reranker ohne Antwort (Quote): kein gültiger Messwert, Fall nicht zählen und später wiederholen
+        if (ovr.ms.rank_failed) throw new LlmUnavailable('Reranker ohne Antwort: ' + (ovr.rr.note || ''));
+        rr = ovr.rr;
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
         rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
@@ -561,15 +567,18 @@ function evalRun_(c, opts) {
     lastFound = found;
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; }), cand = found.candidates || [];
+    // Zerlegung aus der Suche an das Urteil geben, wie in der App (kein zweiter Aufruf)
+    var vo = function (o) { if (ovr && ovr.ch.parts && ovr.ch.parts.length) o.parts = ovr.ch.parts; return o; };
+    var full = function (tv) { fullTimes.push(times[times.length - 1] + Date.now() - tv); }; // Suche plus Urteil: Wartezeit in der App
     if (cs.stream) streamsSeen[cs.stream] = (streamsSeen[cs.stream] || 0) + 1;
     if (cs.kind === 'n') {
       // Neu-Fall (Fallmenge 3): echtes Ticket, es selbst und alle verlinkten Tickets ausgeblendet. Richtig ist nicht „gibt es schon“.
       add({ new_vec_dup: hits.length && hits[0].level === 'duplicate' ? 1 : 0 });
       if (withVerdict) {
         try {
-          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, { exclude: cs.hide });
+          var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({ exclude: cs.hide }));
           add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0 });
-          stage('verdict', Date.now() - tn);
+          stage('verdict', Date.now() - tn); full(tn);
         } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
       }
     } else if (cs.wish && !cs.from) {
@@ -593,7 +602,7 @@ function evalRun_(c, opts) {
         if (opts.verdict !== false && mode === 'neu' && opts.set !== 3) { // Fallmenge 3: Schutz über die Neu-Fälle und die Gegenprobe
           var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
           try {
-            var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, { exclude: ['jira:' + cs.from] }), st = pts.overall.state;
+            var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, vo({ exclude: ['jira:' + cs.from] })), st = pts.overall.state;
             add({ wish_false_dup_app: st === 'abgedeckt' ? 1 : 0 });
             // Verteilung des Urteils (die Summe der fünf Zustände ist 1) und wie es entstand
             add({ wish_app_teilweise: st === 'teilweise' ? 1 : 0, wish_app_neu: st === 'neu' ? 1 : 0, wish_app_unklar: st === 'unklar' ? 1 : 0,
@@ -602,7 +611,7 @@ function evalRun_(c, opts) {
             if (st === 'teilweise' && partialCases.length < 20) partialCases.push(cs.from + (pts.overall.covering[0] ? ' → ' + pts.overall.covering[0].id : ''));
             stage('verdict', Date.now() - tv);
             Object.keys(pts.timing || {}).forEach(function (k) { stage('verdict_' + k, pts.timing[k]); });
-            fullTimes.push(times[times.length - 1] + Date.now() - tv); // Suche plus Urteil: näher an der Wartezeit in der App
+            full(tv);
           } catch (exc3) { if (!(exc3 instanceof LlmUnavailable)) throw exc3; }
         }
       }
@@ -610,7 +619,8 @@ function evalRun_(c, opts) {
       // erfundene neue Teilanforderung dazukommt? Dieselben Treffer der Suche, keine weitere Anfrage an den Index.
       if (probe[cs.id] === 'w') {
         try {
-          var own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, {}), ownSt = own.overall.state;
+          var to = Date.now(), own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({})), ownSt = own.overall.state;
+          full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
           add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
           var mut = requirementsAnalyse_(c, evalMutate_(cs), rr.orig, hits, RAG_SOURCES_, {});
@@ -643,7 +653,8 @@ function evalRun_(c, opts) {
           // Nur auf Fallmenge 3 (Ticketnummern maskiert), sonst verrät die Nummer den Partner.
           if (probe[cs.id] === 'd') {
             try {
-              var dp = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, { exclude: cs.hide || ['jira:' + cs.id] }), dSt = dp.overall.state;
+              var td = Date.now(), dp = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({ exclude: cs.hide || ['jira:' + cs.id] })), dSt = dp.overall.state;
+              full(td);
               var linked = dp.overall.covering.some(function (x) { return x.source === 'jira' && cs.gold['jira:' + x.id] === 2; });
               add({ dup_app_link: (dSt === 'abgedeckt' || dSt === 'teilweise') && linked ? 1 : 0, dup_app_all: dSt === 'abgedeckt' ? 1 : 0 });
             } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }
@@ -660,8 +671,8 @@ function evalRun_(c, opts) {
     }
     // Rang des erwarteten Tickets vor dem Reranker (Reihenfolge der Suche, RRF) und danach (0 = nicht dabei)
     var target = cs.wish ? (cs.from ? 'jira:' + cs.from : null) : (cs.gold ? Object.keys(cs.gold).filter(function (k) { return cs.gold[k] === 2; })[0] || null : null);
-    if (target) curRow._r = [evalDocRank_(found.rows, target), evalDocRank_(rr.rows, target), (found.candidates || []).indexOf(target) >= 0 ? 1 : 0];
-    if (target && opts.funnel) curRow._f = evalFunnel_(found, rr.rows, hits, target, cs, built);
+    if (target) curRow._r = [found.ov ? found.ov.fused.indexOf(target) + 1 : evalDocRank_(found.rows, target), evalDocRank_(rr.rows, target), (found.candidates || []).indexOf(target) >= 0 ? 1 : 0];
+    if (target && opts.funnel) curRow._f = found.ov ? evalFunnelOv_(found, rr.rows, hits, target, cs, built) : evalFunnel_(found, rr.rows, hits, target, cs, built);
     curRow._k = cs.kind || (cs.wish ? 'w' : cs.gold ? 'd' : 's');
     if (cs.human) curRow._h = 1;
     if (typeof cs.ov === 'number') curRow._o = cs.ov;

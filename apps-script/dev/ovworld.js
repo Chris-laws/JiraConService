@@ -128,10 +128,20 @@ function rankScore(query, rec) {
   return Math.min(1, s) * 0.95 + (hash(rec.id + query) % 1000) / 1e6;
 }
 
+/** Wie rankScore, aber mit allen Alltagswörtern der Anfrage (ein „besseres“ Modell). */
+function fullScore(query, rec) {
+  const q = concepts(query), d = concepts(rec.title + '\n' + rec.content);
+  let s = 0;
+  q.forEach((x) => { if (d.has(x)) s += x[0] === 'o' ? 0.5 : x[0] === 'c' ? 0.3 : 0.2; });
+  return Math.min(1, s) * 0.95 + (hash(rec.id + query) % 1000) / 1e6;
+}
+const modelOf = (url) => (/models\/([^:/]+):generateContent/.exec(url) || [])[1] || '';
+
 const between = (prompt) => { const m = /<<<(\S+)\n([\s\S]*)\n\1>>>/.exec(prompt); return m ? m[2] : ''; };
 
 /** Gemini: Antworten je Aufgabe (erkannt am Wortlaut der Aufforderung). Liefert das JSON-Objekt oder einen String. */
-function gemini(prompt) {
+function gemini(prompt, model, opts) {
+  opts = opts || {};
   if (/Antworte nur mit JSON: \{"ok": true\}/.test(prompt)) return { ok: true };
   if (/Unten stehen Tickets aus einem IT-Projekt/.test(prompt)) {
     const list = between(prompt), out = [];
@@ -154,10 +164,27 @@ function gemini(prompt) {
   if (/fachliche Teilanforderungen/.test(prompt)) {
     return { items: between(prompt).split(/\s*Und außerdem\s*/).filter(Boolean).map((t) => ({ text: t })) };
   }
+  if (/Du bewertest Suchtreffer/.test(prompt) && opts.v1Noise) { // schwacher alter Reranker: Bewertung fast zufällig
+    const scores = {};
+    between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) scores[m[1]] = hash(m[2]) % 100; });
+    return { scores };
+  }
   if (/Du bewertest Suchtreffer/.test(prompt)) { // Gemini als Reranker: kennt alle Alltagswörter (anders als die Ranking API)
     const q = (/Anfrage:\n"""([\s\S]*?)"""/.exec(prompt) || [])[1] || '', scores = {};
     between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) scores[m[1]] = Math.round(100 * rankScore(q, { id: m[1], title: '', content: m[2] })); });
     return { scores };
+  }
+  // Neuer Reranker (OvRank.gs): 3.8 kennt alle Alltagswörter, die anderen nur die Hälfte (wie der alte)
+  if (/Du prüfst für einen neuen fachlichen Wunsch/.test(prompt)) {
+    const q = (/Wunsch:\n"""([\s\S]*?)"""/.exec(prompt) || [])[1] || '', scores = {};
+    const f = /3\.8/.test(model || '') ? fullScore : rankScore;
+    between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) scores[m[1]] = Math.round(100 * f(q, { id: m[1], title: '', content: m[2] })); });
+    return { scores };
+  }
+  if (/Du ordnest Suchtreffer/.test(prompt)) {
+    const q = (/Wunsch:\n"""([\s\S]*?)"""/.exec(prompt) || [])[1] || '', sc = [];
+    between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) sc.push([+m[1], fullScore(q, { id: m[1], title: '', content: m[2] })]); });
+    return { order: sc.sort((a, b) => b[1] - a[1]).map((x) => x[0]) };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
   return {};
@@ -212,10 +239,12 @@ function ovWorld(opts) {
     if (/:generateContent$/.test(url)) {
       log.llm += 1;
       if (faults.llmDown) return { code: 503, text: '{}' };
+      if (faults.modelDown && modelOf(url) === faults.modelDown) return { code: 404, text: '{"error":{"status":"NOT_FOUND"}}' };
       const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
       log.prompts.push(prompt);
+      (log.models = log.models || {})[modelOf(url)] = (log.models[modelOf(url)] || 0) + 1;
       if (faults.llmBad && !/\{"ok": true\}/.test(prompt)) return reply('das ist kein JSON');
-      return reply(gemini(prompt));
+      return reply(gemini(prompt, modelOf(url), { v1Noise: faults.v1Noise }));
     }
     return { code: 404, text: '{}' };
   };

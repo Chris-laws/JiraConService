@@ -75,6 +75,12 @@ function ovChannels_(c, text, so, need, pre) {
   pre = pre || {};
   var soft = function (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; };
   var t0 = Date.now(), base = ovSearch_(c, text, so), ms = { base: Date.now() - t0 };
+  // App: Wunsch-Karte und Zerlegung in einem gemeinsamen Aufruf statt nacheinander (spart Wartezeit)
+  if (need.W && need.P && pre.card === undefined && pre.parts === undefined && c.llm.available) {
+    var tg = Date.now();
+    try { pre = ovPreCalls_(c, text, true, true); } catch (exc0) { soft(exc0); pre = { card: '', parts: null }; }
+    ms.G = Date.now() - tg;
+  }
   var out = { found: base.found, lists: base.lists, no: base.no, qv: base.found.qvec || null, qw: null, parts: null, card: '', ms: ms };
   if (need.W && c.llm.available) {
     var tw = Date.now();
@@ -98,6 +104,11 @@ function ovChannels_(c, text, so, need, pre) {
         try {
           var s = ovSearch_(c, p.text, so);
           per.lex.push(s.lists.lex); per.vec.push(s.lists.vec); per.card.push(s.lists.card);
+          // für das Urteil (rqCandidates_): dieselbe Suche je Teil, nur zugelassene Treffer, nicht im Text gespeichert
+          var fp = {};
+          Object.keys(s.found).forEach(function (k) { fp[k] = s.found[k]; });
+          fp.rows = c.access.filter(s.found.rows || []);
+          Object.defineProperty(p, '_found', { value: fp, enumerable: false, configurable: true, writable: true });
         } catch (exc5) { if (!(exc5 instanceof LlmUnavailable)) throw exc5; }
       });
       if (per.lex.length) { out.lists.lexP = ovMergeBest_(per.lex); out.lists.vecP = ovMergeBest_(per.vec); out.lists.cardP = ovMergeBest_(per.card); }
@@ -222,40 +233,48 @@ function ovRows_(table, order, ch, scores, fused, text, limit) {
 
 /**
  * Der Suchweg einer Einstellung, gleich in App und Messung. so: {sources, exclude}. Liefert
- * {found, rr, ch, res, ms}: found und rr.orig sind die heutige Suche mit Reranker (Grundlage für Urteil und Stream,
- * unverändert), rr.rows die neue Reihenfolge für die Treffer.
+ * {found, rr, ch, res, ms}: rr.rows ist die neue Reihenfolge für die Treffer. rr.orig sind die Kandidaten für Urteil und
+ * Stream: ohne cfg.one die heutige Suche mit eigenem Reranker (unverändert), mit cfg.one die neue Reihenfolge (ein
+ * Suchweg, ein Reranker). found.candidates sind genau die Tickets/Seiten, die der Reranker bekam (bei 'f' die Fusion);
+ * found.ov trägt Fusion, Übergebene und Bewertete für den Trichter (Eval.gs, Diagnose.gs → evalFunnelOv_).
  */
 function ovRetrieve_(c, text, cfg, so, pre) {
-  var t0 = Date.now(), need = ovNeeds_(cfg);
+  var t0 = Date.now(), need = ovNeeds_(cfg), legacy = null, base = null, tl = 0;
   need.build = cfg.build || null;
-  var legacy = c.retriever.search(text, { sources: so.sources || RAG_SOURCES_, exclude: so.exclude || [] });
-  legacy.rows = c.access.filter(legacy.rows);
-  var base = rerank_(c, text, legacy.rows);
-  var tl = Date.now() - t0, ch = ovChannels_(c, text, so, need, pre), table = ovDocTable_(c, so), rk = null;
+  if (!cfg.one) {
+    legacy = c.retriever.search(text, { sources: so.sources || RAG_SOURCES_, exclude: so.exclude || [] });
+    legacy.rows = c.access.filter(legacy.rows);
+    base = rerank_(c, text, legacy.rows);
+    tl = Date.now() - t0;
+  }
+  var tc = Date.now(), ch = ovChannels_(c, text, so, need, pre), table = ovDocTable_(c, so), rk = null;
   var tr = Date.now();
   var res = ovOrder_(cfg, ch.lists, table.keys, function (pool) {
     rk = ovRankScores_(c, text, pool, table, ch.no, cfg.batch);
     return rk.scores;
   });
-  if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet vom heutigen Gemini-Reranker auf dem Originaltext
-    var top = res.order.slice(0, OV_GEMINI_TOP_), leads = ovRows_(table, top, ch, null, res.f, text, OV_GEMINI_TOP_);
-    var g = geminiRerank_(c, text, leads), gs = new Map(), at = {};
-    leads.forEach(function (r) { var k = r.chunk_id.split('#')[0], v = g.scores[r.source + ':' + r.doc_id]; if (typeof v === 'number') gs.set(k, v); });
-    top.forEach(function (k, n) { at[k] = n; });
-    var gv = function (k) { return gs.has(k) ? gs.get(k) : -1; };
-    res.order = top.slice().sort(function (a, b) { return (gv(b) - gv(a)) || (at[a] - at[b]); }).concat(res.order.slice(OV_GEMINI_TOP_));
-    rk = { scores: gs, calls: g.batches || 0, failed: gs.size ? 0 : 1, note: g.note || '' }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
+  var passed = cfg.fin === 'f' ? res.fused : res.pool;
+  if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet von Gemini (OvRank.gs → ovRerankG_)
+    var g = ovRerankG_(c, text, cfg, res.fused, table, ch, res.f);
+    res.order = g.order; passed = g.passed;
+    rk = { scores: g.scores, calls: g.calls, failed: g.failed, note: g.note, list: g.list }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
   }
   var rankMs = Date.now() - tr;
   var rows = ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text);
-  var found = {};
-  Object.keys(legacy).forEach(function (k) { found[k] = legacy[k]; });
-  found.candidates = res.pool.slice(0, Math.max(cfg.pool || 0, 0) || res.pool.length);
+  var src = legacy || ch.found, found = {};
+  Object.keys(src).forEach(function (k) { found[k] = src[k]; });
+  if (!legacy) found.rows = c.access.filter(ch.found.rows || []);
+  found.candidates = passed.slice();
   found.trace = ch.found.trace;
-  found.timing = legacy.timing;
-  return { found: found, ch: ch, res: res,
-    rr: { rows: rows, used: base.used, note: (rk && rk.failed ? 'Reranker teilweise ohne Antwort. ' : '') + (base.note || ''), orig: base.rows },
-    ms: { legacy: tl, channels: Date.now() - t0 - tl - rankMs, rank: rankMs, rank_calls: rk ? rk.calls : 0, rank_failed: rk ? rk.failed : 0, total: Date.now() - t0 } };
+  found.timing = src.timing || {};
+  var scored = 0;
+  if (rk && rk.scores) passed.forEach(function (k) { if (rk.scores.has(k)) scored += 1; });
+  found.ov = { fused: res.fused, passed: passed, scores: rk ? rk.scores : null, lists: ch.lists, w: cfg.w };
+  var orig = legacy ? base.rows : ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text, cfg.fin === 'g' ? passed.length : OV_GEMINI_TOP_);
+  var used = legacy ? base.used : rk && !rk.failed && cfg.fin !== 'f' ? (cfg.fin === 'g' ? 'gemini' : 'ranking') : 'none';
+  var note = (rk && rk.failed ? 'Reranker teilweise ohne Antwort. ' : '') + (base && base.note ? base.note : '');
+  return { found: found, ch: ch, res: res, rr: { rows: rows, used: used, note: note, orig: orig },
+    ms: { legacy: tl, channels: tr - tc, rank: rankMs, rank_calls: rk ? rk.calls : 0, rank_failed: rk ? rk.failed : 0, scored: scored, total: Date.now() - t0 } };
 }
 
 /** Taugt die gespeicherte Einstellung für die Suche? (Gewichte bekannter Wege, Zahlen in den erlaubten Grenzen) */
@@ -265,6 +284,7 @@ function ovCfgValid_(cfg) {
   if (!ws.length || ws.some(function (k) { return OV_CHANNELS_.indexOf(k) < 0 || !(cfg.w[k] >= 0 && cfg.w[k] <= 10); })) return false;
   if (!(cfg.k > 0 && cfg.k <= 1000) || !(cfg.depth > 0 && cfg.depth <= 1000) || !(cfg.pool >= 0 && cfg.pool <= OV_ALL_MAX_)) return false;
   if (['f', 'r', 'm', 'g'].indexOf(cfg.fin) < 0 || !(cfg.wr >= 0 && cfg.wr <= 100)) return false;
+  if (!ovRankCfgValid_(cfg)) return false; // Felder des Gemini-Rerankers (OvRank.gs)
   return !cfg.build || (typeof cfg.build.id === 'string' && /^[a-z0-9]{6}$/.test(cfg.build.id) && cfg.build.files > 0 && cfg.build.files <= 99);
 }
 

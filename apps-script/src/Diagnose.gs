@@ -10,12 +10,13 @@
  * Stufen des Trichters je Fall (erwartetes Ticket):
  *   W  kein Suchweg (Stichwörter, Abschnitte, Karten) hat es überhaupt gesehen
  *   K  ein Weg hat es gesehen, aber es kam nicht unter die Kandidaten für den Reranker
+ *   M  an den Reranker übergeben, aber ohne Bewertung zurück (nur Suchweg des Nachtlaufs)
  *   R  Kandidat, aber nach dem Reranker nicht unter den ersten 10
  *   S  nach dem Reranker unter den ersten 10, aber die Anzeige-Schwelle blendet es aus
  *   ok unter den ersten 10 angezeigten Treffern
  */
 
-var DIAG_STAGES_ = ['W', 'K', 'R', 'S', 'ok'];
+var DIAG_STAGES_ = ['W', 'K', 'M', 'R', 'S', 'ok'];
 var DIAG_MISSES_ = 25; // so viele verfehlte Fälle zeigt der Bericht einzeln (pseudonym)
 
 /** Sprache einer Anfrage, grob: de, en oder ?. */
@@ -51,6 +52,19 @@ function evalFunnel_(found, rows, hits, target, cs, built) {
     o: other && cs.stream ? (other.st === cs.stream ? 1 : 0) : null };
 }
 
+/**
+ * Trichter auf dem Suchweg des Nachtlaufs (found.ov): W keiner der gewichteten Wege sah das Ziel (nicht in der Fusion),
+ * K in der Fusion, aber nicht an den Reranker übergeben, M übergeben, aber ohne Bewertung, R bewertet, aber nach der
+ * Ordnung hinter Platz 10, S von der Anzeige-Schwelle ausgeblendet. fr: Platz in der Fusion (0 = nicht dabei).
+ */
+function evalFunnelOv_(found, rows, hits, target, cs, built) {
+  var f = evalFunnel_(found, rows, hits, target, cs, built), ov = found.ov;
+  var fr = ov.fused.indexOf(target) + 1, passed = ov.passed.indexOf(target) >= 0, scored = !!(ov.scores && ov.scores.has && ov.scores.has(target));
+  f.fr = fr;
+  f.st = !fr ? 'W' : !passed ? 'K' : !scored ? 'M' : !(f.r && f.r <= 10) ? 'R' : !(f.s && f.s <= 10) ? 'S' : 'ok';
+  return f;
+}
+
 /** Pseudonym eines Falls: aus dem geheimen Salz, ohne das Salz nicht umkehrbar. */
 function diagPseudo_(salt, id) { return 'P-' + textHash_(salt + ':' + id).replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toLowerCase(); }
 
@@ -65,7 +79,8 @@ var DIAG_T_ = {
   head: 'Diagnose der Messung (teilbar: keine Titel, Texte, Ticketnummern oder Stream-Namen)',
   arm: 'Arm', armA: 'A Stand vorher', armB: 'B Stand neu', none: 'Noch keine Messung mit Trichter. Den Trichter des Nachtlaufs zeigt overnightReport in Ov.gs.',
   kinds: { w: 'Wünsche', d: 'Duplikat-Paare' },
-  stages: 'Trichter (wo das richtige Ticket verloren geht): W kein Suchweg sah es, K nicht unter den Kandidaten, R vom Reranker hinter Platz 10, S von der Anzeige-Schwelle ausgeblendet, ok gefunden',
+  stages: 'Trichter (wo das richtige Ticket verloren geht): W kein Suchweg sah es, K nicht unter den Kandidaten, M an den Reranker übergeben aber ohne Bewertung, R vom Reranker hinter Platz 10, S von der Anzeige-Schwelle ausgeblendet, ok gefunden',
+  recall: 'Ziel unter den ersten der Fusion (Kandidaten vor dem Reranker)',
   routes: 'Ziel unter den ersten 100 je Suchweg: Stichwörter, Abschnitte, Karten, nur ein einziger Weg',
   strata: 'Wunsch unter den ersten 10 je Bedingung', len: 'Anfrage kurz bis 120 Zeichen, mittel bis 400, lang darüber',
   lang: 'Sprache der Anfrage de en unklar', human: 'Wünsche von Menschen gegen Wünsche von Gemini',
@@ -112,6 +127,9 @@ function diagReport_(pa, pb, salt) {
       rows.forEach(function (r) { cnt[r._f.st] = (cnt[r._f.st] || 0) + 1; });
       L.push('', (arm[0] ? DIAG_T_.arm + ' ' + arm[0] + ', ' : '') + DIAG_T_.kinds[kind] + ' (' + rows.length + ' Fälle)');
       L.push(DIAG_T_.stages + ': ' + DIAG_STAGES_.map(function (s) { return s + ' ' + (cnt[s] || 0); }).join(', '));
+      if (rows.some(function (r) { return typeof r._f.fr === 'number'; })) {
+        L.push(DIAG_T_.recall + ': ' + [30, 60, 100, 150].map(function (k) { return k + ' ' + diagPct_(rows.filter(function (r) { return r._f.fr && r._f.fr <= k; }).length, rows.length); }).join(', '));
+      }
       var r100 = function (k) { return rows.filter(function (r) { return r._f[k] && r._f[k] <= 100; }).length; };
       var single = rows.filter(function (r) { return ['l', 'v', 'c'].filter(function (k) { return r._f[k] && r._f[k] <= 100; }).length === 1; }).length;
       L.push(DIAG_T_.routes + ': ' + [r100('l'), r100('v'), r100('c'), single].map(function (x) { return diagPct_(x, rows.length); }).join(', '));

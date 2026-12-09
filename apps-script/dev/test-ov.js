@@ -367,4 +367,125 @@ module.exports = function (test) {
     assert.ok(st.lockResult, 'mit Freigabe ein zweites Mal');
     assert.strictEqual(w.file('reqalign-eval.json').lockbox.filter((x) => x.ov).length, 2);
   });
+  // ---------- Ranking-Lauf (OvRank.gs) ----------
+  const BASE = { w: { lex: 1, vec: 1, card: 0.5, lexW: 2, vecW: 2, vecP: 0.5 }, k: 10, depth: 60, pool: 0, fin: 'g', wr: 1 };
+  /** Welt mit aktivem Suchweg wie heute in QAS (Gemini-Reranker über die Fusion), ohne Aufbau. */
+  function rankWorld(opts) {
+    const w = world(opts);
+    w.faults.rankDown = true; // wie im Projekt: Ranking API 403
+    const store = w.rt.buildContainer().store;
+    store.write_('reqalign-ov-active.json', { v: 1, cfg: BASE, name: w.rt.ovCfgName_(BASE), at: '2026-12-09T08:00:00Z', run: 'vorher', prev: null });
+    store.save();
+    w.rt.CacheService.getScriptCache().remove('ov:active');
+    return w;
+  }
+  let rankRef = null;
+  const rankRefWorld = () => {
+    if (!rankRef) { const w = rankWorld(); w.faults.v1Noise = true; w.rt.overnightRankingStart(); rankRef = { w, r: w.run(800) }; }
+    return rankRef;
+  };
+
+  test('Ranking-Lauf: Kette bis DONE (Vorprüfung, Auswahl, Validierung, Lockbox v4), wählt das bessere Modell, Ranking API gesperrt (403)', () => {
+    const { w, r } = rankRefWorld(), st = r.st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-8)));
+    assert.ok(!st.error, st.error);
+    assert.strictEqual(st.kind, 'rank');
+    const ph = phases(st);
+    ['R_PRE', 'R_CASES', 'R_POINT', 'R_SEL', 'VALIDATION', 'REPORT'].forEach((p) => assert.ok(ph.includes(p), 'Phase ' + p + ' fehlt: ' + ph.join(' ')));
+    assert.ok(!ph.includes('BUILD') && !ph.includes('RETRIEVAL_CACHE'), 'kein Neuaufbau');
+    assert.ok(Object.keys(st.models).length >= 2 && Object.values(st.models).every((m) => m.ok), JSON.stringify(st.models));
+    const sel = st.selResult;
+    assert.ok(sel && sel.win && sel.ref && sel.n >= 10, JSON.stringify(sel));
+    assert.ok(sel.win.wish10 >= sel.ref.wish10, 'Gewinner nicht schlechter als die heutige Einstellung');
+    assert.ok(st.winner.cfg.rm === 'gemini-3.8-flash' || st.winner.cfg.lm === 'gemini-3.8-flash', 'in der Testwelt ist 3.8 klar besser: ' + st.winner.name);
+    assert.strictEqual(st.winner.cfg.one, true, 'alter zweiter Reranker entfällt');
+    assert.ok((w.log.models['gemini-3.8-flash'] || 0) > 0 && (w.log.models['gemini-3.5-flash-lite'] || 0) > 0, JSON.stringify(w.log.models));
+    assert.ok(st.usage.usd > 0 && st.usage.usd < st.cap.usd, 'Kosten gezählt: ' + st.usage.usd);
+    // Validierung: alle Pflicht-Schutzkennzahlen gemessen (fehlend wäre abgelehnt)
+    assert.ok(st.valResult, JSON.stringify(st.log.slice(-6)));
+    if (process.env.OV_SHOW) console.log(st.log.join('\n') + '\n' + JSON.stringify({ sel: sel.top, win: sel.win, ref: sel.ref, val: st.valResult.verdict, lock: st.lockResult && st.lockResult.verdict, act: st.activation, usd: st.usage.usd, llm: st.usage.llm }));
+    assert.deepStrictEqual(st.valResult.missing || [], [], 'Schutzkennzahl fehlt: ' + st.valResult.verdict);
+    assert.ok(st.lockResult && st.activation && st.activation.ok, 'schwacher alter Reranker: neuer Weg gewinnt und wird aktiviert: ' + JSON.stringify(st.log.slice(-4)));
+    assert.ok(w.file('reqalign-eval.json').lockbox.some((x) => x.set === 'v4'), 'Lockbox v4 im Verlauf');
+    assert.ok(w.log.writes.length === 0, 'nichts an Jira oder Confluence geschrieben');
+  });
+
+  test('Ranking-Lauf: Kandidaten sind genau die an Gemini übergebenen Tickets; Trichter K und M', () => {
+    const { w } = rankRefWorld(), rt = w.rt, c = rt.buildContainer();
+    const cfg = Object.assign({}, BASE, { rv: 2, n: 20, one: true });
+    const wish = w.data.wishes[0];
+    const out = rt.ovRetrieve_(c, wish.query, cfg, { sources: rt.RAG_SOURCES_, exclude: [] });
+    assert.strictEqual(out.found.candidates.length, 20);
+    assert.deepStrictEqual(out.found.candidates, out.found.ov.passed);
+    assert.deepStrictEqual(out.found.candidates, out.found.ov.fused.slice(0, 20));
+    assert.strictEqual(out.ms.legacy, 0, 'kein zweiter Reranker');
+    // Trichter: Ziel auf Rang 30 der Fusion → K; übergeben ohne Bewertung → M
+    const ov = out.found.ov, keep = rt.evalFunnel_;
+    rt.evalFunnel_ = () => ({ r: 0, s: 0 });
+    try {
+      const k = rt.evalFunnelOv_({ ov }, [], [], ov.fused[29], {}, null);
+      assert.strictEqual(k.st, 'K'); assert.strictEqual(k.fr, 30);
+      const sc = new Map(ov.scores); sc.delete(ov.passed[3]);
+      assert.strictEqual(rt.evalFunnelOv_({ ov: Object.assign({}, ov, { scores: sc }) }, [], [], ov.passed[3], {}, null).st, 'M');
+      assert.strictEqual(rt.evalFunnelOv_({ ov }, [], [], 'jira:GIBTSNICHT', {}, null).st, 'W');
+    } finally { rt.evalFunnel_ = keep; }
+  });
+
+  test('Ranking-Lauf: fehlende Schutzkennzahl zählt als nicht bestanden', () => {
+    const rt = world().rt;
+    const cmp = { guards: [{ name: 'wish1', a: 0.5, b: 0.6, bad: false }], main: { better: 20, worse: 2, p: 0.001 } };
+    const res = rt.ovAccept_(cmp, 'dev', ['wish1', 'ms_full_p95']);
+    assert.strictEqual(res.accept, false);
+    assert.deepStrictEqual(res.missing, ['ms_full_p95']);
+    assert.ok(/nicht gemessen/.test(res.verdict));
+    assert.strictEqual(rt.ovAccept_(cmp, 'dev', ['wish1']).accept, true);
+  });
+
+  test('Ranking-Lauf: Modell nicht erreichbar (404) wird übersprungen, HTTP-Code im Protokoll, Lauf geht weiter', () => {
+    const w = rankWorld();
+    w.faults.modelDown = 'gemini-3.5-flash-lite';
+    w.rt.overnightRankingStart();
+    const st = w.run(800, (s) => s.phase === 'R_SEL' || s.phase === 'VALIDATION').st;
+    assert.ok(!st.error, st.error);
+    assert.strictEqual(st.models['gemini-3.5-flash-lite'].ok, false);
+    assert.ok(/HTTP 404/.test(st.models['gemini-3.5-flash-lite'].note), st.models['gemini-3.5-flash-lite'].note);
+    assert.ok(st.models['gemini-3.8-flash'].ok);
+  });
+
+  test('Ranking-Lauf: harte Kostengrenze beendet ohne Aktivierung; heutiger Suchweg bleibt aktiv', () => {
+    const w = rankWorld();
+    w.rt.OVR_CAP_ = { llm: 120, usd: 65 };
+    w.rt.overnightRankingStart();
+    const st = w.run(800).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.ok(st.costStop, 'Kostengrenze gemeldet: ' + JSON.stringify(st.log.slice(-4)));
+    assert.ok(!(st.activation && st.activation.ok));
+    assert.deepStrictEqual(w.file('reqalign-ov-active.json').cfg, BASE);
+  });
+
+  test('Ranking-Lauf: Bericht teilbar (Selbstprüfung ohne Ersetzung); nach Aktivierung führt overnightRollback zurück auf den Stand vorher', () => {
+    const { w } = rankRefWorld(), st = w.state();
+    const text = w.rt.overnightReport();
+    assert.strictEqual(w.rt.diagSelfCheck_(text).text, text, 'Selbstprüfung ändert nichts');
+    assert.ok(/Ranking|Reranker/.test(text), text.slice(0, 300));
+    w.data.wishes.forEach((x) => assert.ok(text.indexOf(x.query.slice(0, 30)) < 0, 'kein Wunsch'));
+    if (st.activation && st.activation.ok) {
+      assert.strictEqual(w.file('reqalign-ov-active.json').name, st.winner.name);
+      w.rt.overnightRollback();
+      assert.deepStrictEqual(w.file('reqalign-ov-active.json').cfg, BASE, 'zurück auf den aktiven Stand vor dem Lauf');
+    } else assert.deepStrictEqual(w.file('reqalign-ov-active.json').cfg, BASE, 'nicht aktiviert: Stand vorher bleibt');
+  });
+  test('Ranking-Lauf: Lockbox v4 nur einmal; zweiter Ranking-Lauf endet vor der Lockbox ohne Aktivierung', () => {
+    const { w } = rankRefWorld();
+    const store = w.rt.buildContainer().store;
+    store.write_('reqalign-ov-active.json', { v: 1, cfg: BASE, name: w.rt.ovCfgName_(BASE), at: '2026-12-09T08:00:00Z', prev: null });
+    store.save();
+    w.rt.CacheService.getScriptCache().remove('ov:active');
+    w.rt.Utilities.getUuid = () => 'fest-0009';
+    w.rt.overnightRankingStart();
+    const st = w.run(800).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-5)));
+    assert.ok(st.lockboxUsed && !st.lockResult && !(st.activation && st.activation.ok), JSON.stringify(st.log.slice(-5)));
+    assert.deepStrictEqual(w.file('reqalign-ov-active.json').cfg, BASE);
+  });
 };

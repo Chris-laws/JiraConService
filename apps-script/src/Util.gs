@@ -219,7 +219,8 @@ function upper(s) { return String(s || '').toUpperCase(); }
 // Zähler einer Ausführung. vx: Vertex-Aufrufe und Tokens (Gemini laut usageMetadata, Embedding laut statistics).
 function perfNew_() {
   return { fetches: 0, fetchMs: 0, cacheHits: 0, cacheMisses: 0, driveMs: 0, driveFiles: 0, driveBytes: 0,
-    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, rank_q: 0, retries: 0, retry_ok: 0 } };
+    vx: { llm_calls: 0, llm_in: 0, llm_out: 0, llm_think: 0, emb_calls: 0, emb_texts: 0, emb_tokens: 0, rank_calls: 0, rank_records: 0, rank_q: 0, retries: 0, retry_ok: 0 },
+    vm: {} }; // vm: Token je Gemini-Modell {Modell: [ein, aus, Nachdenken, Aufrufe]} für die Kostenschätzung
 }
 var PERF_ = perfNew_();
 function perfReset_() { PERF_ = perfNew_(); }

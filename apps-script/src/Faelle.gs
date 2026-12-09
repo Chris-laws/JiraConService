@@ -32,6 +32,8 @@ var GOLD3_PROMPT_ = 'Du bist {persona} in einem Land. Das Ticket unten kennst du
   'Antworte als JSON: {"wunsch": "..."}\n\nTicket:\n{text}';
 
 var EVAL_V3_ = { wishes: 300, pairs: 30, neu: 40, streams: 100 }; // Fälle je Hälfte
+var EVAL_V4_USED_ = 100;     // 09.12.2026: overnightMitGemini öffnete die Lockbox der Fallmenge 3 mit so vielen gestreuten Fällen
+var EVAL_V4_COMP_MAX_ = 40;  // größere Gruppen verlinkter Tickets: nur die direkten Nachbarn müssen in der verschlossenen Hälfte liegen
 
 function gold3Read_(store) {
   var g = store.read_(GOLD3_FILE_);
@@ -195,4 +197,47 @@ function evalCaseSetV3_(c, built, split) {
   }
   var fp = 'v3' + split.charAt(0) + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
   return { cases: cases, fp: fp };
+}
+
+/** Alle Tickets, die ein Fall berührt: Anfrage, Ziel, Partner, ausgeblendete und erwartete Tickets (ohne „jira:“). */
+function evalCaseTickets_(x) {
+  var out = {}, add = function (k) { if (k) out[String(k).replace(/^jira:/, '')] = true; };
+  add(x.from); add(x.query); add(x.partner);
+  if (x.kind === 'n' || x.kind === 's') add(x.id);
+  (x.hide || []).forEach(add);
+  Object.keys(x.gold || {}).forEach(add);
+  return Object.keys(out);
+}
+
+/**
+ * Fallmenge 4 (Lockbox des Ranking-Laufs, OvRank.gs): die verschlossene Hälfte der Fallmenge 3 ohne die 100 Fälle, die
+ * am 09.12. schon geöffnet wurden, und ohne Fälle, deren Tickets mit der Entwicklungshälfte verbunden sind (Gruppen
+ * verlinkter Tickets, beide Richtungen; bei sehr großen Gruppen die direkten Nachbarn). Liefert {cases, fp, info}.
+ * Hinweis: die geöffneten Fälle werden aus der heutigen Fallmenge 3 nachgebildet; kamen seitdem Tickets dazu, kann
+ * die Nachbildung leicht abweichen (dann sind eher zu viele als zu wenige Fälle ausgeschlossen, siehe info).
+ */
+function evalCaseSetV4_(c, built) {
+  var v3 = evalCaseSetV3_(c, built, 'lockbox'), all = v3.cases, used = {}, info = { v3: all.length, used: 0, mixed: 0 };
+  if (all.length > EVAL_V4_USED_) for (var li = 0; li < EVAL_V4_USED_; li++) evalCaseTickets_(all[Math.floor(li * all.length / EVAL_V4_USED_)]).forEach(function (t) { used[t] = true; });
+  var meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
+  built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = true; });
+  var links = evalLinks_(jira, have), parent = {};
+  var find = function (k) { while (parent[k] && parent[k] !== k) { parent[k] = parent[parent[k]] || parent[k]; k = parent[k]; } return k; };
+  Object.keys(links).forEach(function (a) { Object.keys(links[a]).forEach(function (b) { if (!parent[a]) parent[a] = a; if (!parent[b]) parent[b] = b; var ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }); });
+  var comp = {};
+  Object.keys(parent).forEach(function (k) { var r = find(k); (comp[r] = comp[r] || []).push(k); });
+  var ok = function (t) {
+    if (evalHalf_(t) !== 'lockbox') return false;
+    var members = parent[t] ? comp[find(t)] : [t];
+    if (members.length > EVAL_V4_COMP_MAX_) members = Object.keys(links[t] || {});
+    return members.every(function (m) { return evalHalf_(m) === 'lockbox'; });
+  };
+  var cases = all.filter(function (x) {
+    var ts = evalCaseTickets_(x);
+    if (ts.some(function (t) { return used[t]; })) { info.used += 1; return false; }
+    if (!ts.every(ok)) { info.mixed += 1; return false; }
+    return true;
+  });
+  var fp = 'v4' + storeHash_(cases.map(function (x) { return x.id + '|' + x.text.length + '|' + Object.keys(x.gold || {}).sort().join(','); }).join('\n')).toString(36);
+  return { cases: cases, fp: fp, info: info };
 }

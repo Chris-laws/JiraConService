@@ -29,12 +29,15 @@ function generateBody(prompt, jsonMode, fast) {
   return { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: config };
 }
 
-function parseGeminiText(data) {
+function parseGeminiText(data, model) {
   var u = (data && data.usageMetadata) || {};
+  var i = Number(u.promptTokenCount) || 0, o = Number(u.candidatesTokenCount) || 0, th = Number(u.thoughtsTokenCount) || 0;
   PERF_.vx.llm_calls += 1;
-  PERF_.vx.llm_in += Number(u.promptTokenCount) || 0;
-  PERF_.vx.llm_out += Number(u.candidatesTokenCount) || 0;
-  PERF_.vx.llm_think += Number(u.thoughtsTokenCount) || 0;
+  PERF_.vx.llm_in += i;
+  PERF_.vx.llm_out += o;
+  PERF_.vx.llm_think += th;
+  var m = PERF_.vm[model || '?'] || (PERF_.vm[model || '?'] = [0, 0, 0, 0]);
+  m[0] += i; m[1] += o; m[2] += th; m[3] += 1;
   try {
     return data.candidates[0].content.parts[0].text;
   } catch (e) {
@@ -56,7 +59,7 @@ VertexLlm.prototype.generate = function (prompt, jsonMode, opts) {
   var call = function (fast) {
     return parseGeminiText(requestJson('POST', vertexModelUrl(self.project, self.location, self.model, 'generateContent'), {
       headers: vertexHeaders(self.project), json: generateBody(prompt, !!jsonMode, fast), error: LlmUnavailable, quickRetry: true
-    }));
+    }), self.model);
   };
   if (!(opts && opts.fast) || cache.get(key)) return call(false);
   try {
@@ -84,10 +87,19 @@ VertexLlm.prototype.generateAll = function (prompts, jsonMode, opts) {
     return prompts.map(function () { return exc; }); // Tageslimit: die Aufrufer rechnen ohne KI weiter
   }
   var url = vertexModelUrl(this.project, this.location, this.model, 'generateContent');
-  return requestJsonAll('POST', prompts.map(function (p) { return { url: url, json: generateBody(p, !!jsonMode, fast) }; }),
-    { headers: vertexHeaders(this.project), error: LlmUnavailable, settle: true, quickRetry: true }).map(function (data) {
+  var send = function (quick) {
+    return requestJsonAll('POST', prompts.map(function (p) { return { url: url, json: generateBody(p, !!jsonMode, quick) }; }),
+      { headers: vertexHeaders(self.project), error: LlmUnavailable, settle: true, quickRetry: true });
+  };
+  var out = send(fast);
+  // Modell nimmt „ohne Nachdenken“ nicht an (HTTP 400 bei allen): merken und normal wiederholen, wie generate
+  if (fast && out.every(function (d) { return d instanceof LlmUnavailable && /HTTP 400/.test(d.message); })) {
+    try { CacheService.getScriptCache().put('llm:nofast:' + String(this.model).replace(/[^\w.-]/g, ''), '1', 21600); } catch (e) { /* egal */ }
+    out = send(false);
+  }
+  return out.map(function (data) {
     if (data instanceof LlmUnavailable) return data;
-    try { return parseGeminiText(data); } catch (exc) { return exc; }
+    try { return parseGeminiText(data, self.model); } catch (exc) { return exc; }
   });
 };
 

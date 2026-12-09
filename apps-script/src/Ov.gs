@@ -198,7 +198,7 @@ function ovRun_(mode) {
       st.phase = 'REPORT';
     }
     if (ovCostHit_(st) && ['ACTIVATE', 'REPORT', 'DONE'].indexOf(st.phase) < 0) {
-      ovLog_(st, 'Kostengrenze erreicht (' + (st.usage.rq || 0) + ' Ranking-Abfragen, ' + st.usage.llm + ' Gemini-Aufrufe): Abschluss ohne weitere Aufrufe');
+      ovLog_(st, 'Kostengrenze erreicht (' + (st.usage.rq || 0) + ' Ranking-Abfragen, ' + st.usage.llm + ' Gemini-Aufrufe, geschätzt ' + (st.usage.usd || 0) + ' Dollar): Abschluss ohne weitere Aufrufe');
       st.costStop = true; st.phase = 'REPORT';
     }
     var before = ovProgress_(st), phase = st.phase, note = '';
@@ -235,7 +235,7 @@ function ovRun_(mode) {
 function ovProgress_(st) {
   var o = st.opt || {}, v = st.val || {}, a = v.armA || {}, b = v.armB || {}, l = st.lock || {}, la = l.armA || {}, lb = l.armB || {};
   return [st.phase, (st.cache || {}).at, (st.build || {}).at, (st.buildRanks || {}).at, o.round, o.at, a.from, b.from, la.from, lb.from,
-    st.prechecked ? 1 : 0].join('|');
+    st.prechecked ? 1 : 0, (st.sel || {}).at, (st.sel || {}).pass].join('|');
 }
 
 /** Phase scheitert dauerhaft: optionale Phasen werden übersprungen, sonst Abschluss mit Bericht. */
@@ -246,6 +246,7 @@ function ovGiveUp_(st) {
   if (p === 'BUILD' || p === 'BUILD_RANKS') { st.buildFailed = true; st.phase = 'FINALISTS'; return; }
   if ((p === 'SCREENING' || p === 'OPTIMIZATION') && st.round === 'B' && st.keepA) { st.best = st.keepA; st.buildFailed = true; st.phase = 'FINALISTS'; return; }
   if (p === 'REPORT') { st.phase = 'DONE'; ovPause_(false); return; }
+  if (p === 'R_POINT' && st.sel && st.sel.pass === 2) { st.sel.pass2Failed = true; st.sel.pass = 1; st.sel.best = null; st.phase = 'R_SEL'; return; } // Lauf 2 ist nur eine Zugabe
   st.failedAt = p;
   st.phase = 'REPORT';
 }
@@ -266,21 +267,32 @@ function ovNew_(c) {
 }
 
 function ovUsage_(st) {
-  var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), vx = PERF_.vx || {};
+  var u = st.usage || (st.usage = { rank: 0, llm: 0, emb: 0, ms: {} }), vx = PERF_.vx || {}, vm = PERF_.vm || {};
   u.rank += vx.rank_calls || 0; u.rq = (u.rq || 0) + (vx.rank_q || 0); u.llm += vx.llm_calls || 0; u.emb += vx.emb_calls || 0;
+  u.tok = u.tok || {};
+  Object.keys(vm).forEach(function (m) { var t = u.tok[m] || (u.tok[m] = [0, 0, 0, 0]); for (var i = 0; i < 4; i++) t[i] += vm[m][i] || 0; });
+  u.usd = Math.round(ovrUsd_(u.tok) * 100) / 100; // geschätzt (OvRank.gs → OVR_PRICE_)
+  PERF_.vm = {};
 }
 
 /** Aufbau nur, wenn danach noch genug Kostenrahmen für Validierung und Lockbox bleibt. */
 function ovOverBudget_(st) { return (st.usage.rq || 0) > OV_COST_MAX_.rq / 2 || st.usage.llm > OV_COST_MAX_.llm / 2; }
 /** Harte Kostengrenze für den ganzen Lauf (Listenpreis grob: 1.000 Ranking-Abfragen ≈ 1 Dollar). */
-function ovCostHit_(st) { var u = st.usage || {}; return (u.rq || 0) >= OV_COST_MAX_.rq || (u.llm || 0) >= OV_COST_MAX_.llm; }
+function ovCostHit_(st) {
+  var u = st.usage || {};
+  if (st.cap) return (u.llm || 0) >= st.cap.llm || (u.usd || 0) >= st.cap.usd; // Ranking-Lauf: eigene Grenze in Aufrufen und Dollar
+  return (u.rq || 0) >= OV_COST_MAX_.rq || (u.llm || 0) >= OV_COST_MAX_.llm;
+}
 
 // ---------- Phasen ----------
 
 var OV_STEPS_ = {
   PRECHECK: ovPrecheck_, BASELINE: ovBaseline_, RETRIEVAL_CACHE: ovCacheStep_, SCREENING: ovOptStep_, OPTIMIZATION: ovOptStep_,
   BUILD: ovBuildStep_, BUILD_RANKS: ovBuildRanksStep_, FINALISTS: ovFinalists_, VALIDATION: ovValidate_, LOCKBOX: ovLockbox_,
-  ACTIVATE: ovActivate_, REPORT: ovReportStep_, DONE: function () { return ''; }
+  ACTIVATE: ovActivate_, REPORT: ovReportStep_, DONE: function () { return ''; },
+  // Ranking-Lauf (OvRank.gs; als Hülle, weil die Reihenfolge der Dateien beim Laden offen ist)
+  R_PRE: function (c, st, d) { return ovrPre_(c, st, d); }, R_CASES: function (c, st, d) { return ovrCases_(c, st, d); },
+  R_POINT: function (c, st, d) { return ovrPoint_(c, st, d); }, R_SEL: function (c, st, d) { return ovrSelect_(c, st, d); }
 };
 
 /** Prüft, was der Lauf braucht, misst den Bestand und legt die nutzbaren Wege fest. */
@@ -628,9 +640,10 @@ function ovValidate_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'dev'
 function ovLockbox_(c, st, deadline) { return ovAbPhase_(c, st, deadline, 'lockbox'); }
 
 function ovAbPhase_(c, st, deadline, split) {
-  var key = split === 'dev' ? 'val' : 'lock';
+  var key = split === 'dev' ? 'val' : 'lock', rank = st.kind === 'rank';
   if (split === 'lockbox' && !st.lock) {
-    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return (x.ov || x.paket4) && x.run !== st.id; });
+    // Ranking-Lauf: neue Lockbox (Fallmenge 4), nur einmal; der Nachtlauf: Fallmenge 3 wie bisher
+    var hist = evalHistory_(c.store), earlier = (hist.lockbox || []).filter(function (x) { return (rank ? x.set === 'v4' : x.ov || x.paket4) && x.run !== st.id; });
     var again = String(PropertiesService.getScriptProperties().getProperty('OV_LOCKBOX_WIEDER') || '') === 'ja';
     if (again) PropertiesService.getScriptProperties().deleteProperty('OV_LOCKBOX_WIEDER'); // gilt nur einmal
     if (earlier.length && !again) {
@@ -638,18 +651,32 @@ function ovAbPhase_(c, st, deadline, split) {
       st.phase = 'REPORT';
       return 'Lockbox wurde schon geöffnet (' + st.lockboxUsed + '): keine zweite Prüfung, keine Aktivierung. Freigabe nur über OV_LOCKBOX_WIEDER = ja';
     }
-    hist.lockbox = (hist.lockbox || []).concat({ at: new Date().toISOString(), ov: true, cfg: st.winner.name, run: st.id }).slice(-20);
+    var entry = { at: new Date().toISOString(), ov: true, cfg: st.winner.name, run: st.id };
+    if (rank) entry.set = 'v4';
+    hist.lockbox = (hist.lockbox || []).concat(entry).slice(-20);
     c.store.write_(EVAL_FILE_, hist);
   }
-  var v = st[key] || (st[key] = { split: split, probe: false, ov: st.winner.cfg, fp: null, limit: split === 'lockbox' ? st.lockLimit || 0 : 0 }); // A heute, B Gewinner (qualAbStage_)
+  // A: heute (Nachtlauf) bzw. der aktive Weg (Ranking-Lauf), B: Gewinner (qualAbStage_)
+  var v = st[key] || (st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
+    limit: split === 'lockbox' ? st.lockLimit || 0 : 0 });
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;
   var cmp = qualPaired3_(v.armA.run, v.armB.run);
-  var acc = ovAccept_(cmp, split);
+  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null);
+  if (rank && split === 'dev' && !acc.accept && acc.gain && st.winner.cfg.one && acc.bad.length && acc.bad.every(function (g) { return OVR_ONE_GUARDS_.indexOf(g) >= 0; })) {
+    // Gewinn hält, aber Urteil oder Stream werden mit den neuen Kandidaten schlechter: B noch einmal mit den bisherigen
+    // Kandidaten für Urteil und Stream (gleiche Fälle, Arm A bleibt)
+    var cfg2 = JSON.parse(JSON.stringify(st.winner.cfg));
+    delete cfg2.one;
+    st.oneTried = { verdict: acc.verdict, bad: acc.bad, b: v.armB.run.metrics };
+    st.winner = { cfg: cfg2, name: ovCfgName_(cfg2), metrics: st.winner.metrics };
+    st.val = { split: v.split, probe: v.probe, ov: cfg2, ovA: v.ovA, fp: v.fp, limit: v.limit, armA: v.armA, armB: { from: 0, carry: null, run: null } };
+    return 'Validierung: ' + acc.verdict + '. Noch ein Versuch mit den bisherigen Kandidaten für Urteil und Stream';
+  }
   var lean = function (run) { return { metrics: run.metrics, n: run.n, cases: run.cases, stage_ms: run.stage_ms, case_fp: run.case_fp }; };
   st[key + 'Result'] = { verdict: acc.verdict, accept: acc.accept, main: cmp.main, guards: cmp.guards.map(function (g) { return { name: g.name, bad: g.bad, row: g.row, a: g.a, b: g.b }; }),
-    low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
+    missing: acc.missing, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
   if (split === 'dev') st.valPer = { a: v.armA.run.per_case, b: v.armB.run.per_case };
   st[key] = { done: true };
   if (split === 'dev') st.phase = acc.accept ? 'LOCKBOX' : 'REPORT';
@@ -660,23 +687,29 @@ function ovAbPhase_(c, st, deadline, split) {
 /**
  * Annahme: Paket-4-Regel (qualPaired3_) mit Laufzeit-Schutz nach dem Wunsch „Laufzeit egal“: p95 höchstens
  * OV_P95_MAX_ oder wie bisher. Lockbox: Richtung muss halten (B besser als A in mehr Fällen), keine Schutzkennzahl schlechter.
+ * required: Schutzkennzahlen, die gemessen sein müssen (Ranking-Lauf); fehlt eine, ist die Prüfung nicht bestanden.
  */
-function ovAccept_(cmp, split) {
+function ovAccept_(cmp, split, required) {
   var bad = cmp.guards.filter(function (g) {
     if (g.name !== 'ms_p95') return g.bad;
     return g.b > Math.max(OV_P95_MAX_, (g.a || 0) * 1.2 + 500);
+  }).map(function (g) { return g.name; });
+  var missing = (required || []).filter(function (name) {
+    var g = cmp.guards.filter(function (x) { return x.name === name; })[0];
+    return !g || (g.row ? !g.row.n : typeof g.a !== 'number' || typeof g.b !== 'number');
   });
   var main = cmp.main, gain = split === 'dev' ? main.better > main.worse && main.p < 0.05 : main.better > main.worse;
   var consistent = (!cmp.low || cmp.low.better >= cmp.low.worse) && (!cmp.human || cmp.human.n < 10 || cmp.human.better >= cmp.human.worse);
-  var verdict = bad.length ? 'abgelehnt: Schutzkennzahl schlechter (' + bad.map(function (g) { return g.name; }).join(', ') + ')'
+  var verdict = bad.length ? 'abgelehnt: Schutzkennzahl schlechter (' + bad.join(', ') + ')'
+    : missing.length ? 'abgelehnt: Schutzkennzahl nicht gemessen (' + missing.join(', ') + ')'
     : gain && !consistent ? 'abgelehnt: Gewinn hält in der Gegenprobe nicht (Echo des Generators)'
     : gain ? 'angenommen' : main.better + main.worse < 8 ? 'nicht entscheidbar: zu wenige Fälle mit Unterschied' : 'kein gesicherter Gewinn';
-  return { accept: !bad.length && gain && consistent, verdict: verdict };
+  return { accept: !bad.length && !missing.length && gain && consistent, verdict: verdict, gain: gain && consistent, bad: bad, missing: missing };
 }
 
 function ovFunnelCounts_(pa, pb) {
   var count = function (per) {
-    var c = { W: 0, K: 0, R: 0, S: 0, ok: 0 };
+    var c = { W: 0, K: 0, M: 0, R: 0, S: 0, ok: 0 };
     Object.keys(per || {}).forEach(function (id) { var f = per[id]._f; if (f && per[id]._k === 'w' && c[f.st] !== undefined) c[f.st] += 1; });
     return c;
   };
@@ -685,7 +718,7 @@ function ovFunnelCounts_(pa, pb) {
 
 /** Integrationstest, Aktivierung (atomar über eine Datei), Rauchtest mit automatischem Zurückschalten. */
 function ovActivate_(c, st) {
-  var head = c.store.read_(ovCacheName_(0)), texts = head.cases.filter(function (x) { return x.k === 'w'; }).slice(0, 3).map(function (x) { return x.text; });
+  var head = c.store.read_(st.kind === 'rank' ? ovrCacheName_(0) : ovCacheName_(0)), texts = head.cases.filter(function (x) { return x.k === 'w'; }).slice(0, 3).map(function (x) { return x.text; });
   var cfg = st.winner.cfg, name = ovCfgName_(cfg);
   if (!ovCfgValid_(cfg)) { st.activation = { ok: false, note: 'Einstellung ungültig, nicht aktiviert' }; st.phase = 'REPORT'; return 'Einstellung ungültig: nicht aktiviert'; }
   // Integrationstest: die App mit der neuen Einstellung, noch nicht aktiv
