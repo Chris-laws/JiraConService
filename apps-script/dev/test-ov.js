@@ -27,6 +27,18 @@ const phases = (st) => st.log.map((l) => / ([A-Z_]+): /.exec(l)[1]);
 const outcome = (st) => JSON.stringify({ phase: st.phase, error: st.error || null, winner: st.winner && st.winner.name, val: st.valResult && [st.valResult.verdict, st.valResult.b.metrics.wish10],
   lock: st.lockResult && st.lockResult.verdict, act: st.activation && [st.activation.ok, st.activation.name], build: st.build && [st.build.at, st.build.made] });
 
+const BASE = { w: { lex: 1, vec: 1, card: 0.5, lexW: 2, vecW: 2, vecP: 0.5 }, k: 10, depth: 60, pool: 0, fin: 'g', wr: 1 };
+/** Welt mit aktivem Suchweg wie heute in QAS (Gemini-Reranker über die Fusion), ohne Aufbau. */
+function rankWorld(opts) {
+  const w = world(opts);
+  w.faults.rankDown = true; // wie im Projekt: Ranking API 403
+  const store = w.rt.buildContainer().store;
+  store.write_('reqalign-ov-active.json', { v: 1, cfg: BASE, name: w.rt.ovCfgName_(BASE), at: '2026-12-09T08:00:00Z', run: 'vorher', prev: null });
+  store.save();
+  w.rt.CacheService.getScriptCache().remove('ov:active');
+  return w;
+}
+
 module.exports = function (test) {
   let ref = null; // Referenzlauf (ganze Kette mit Aufbau), von mehreren Tests genutzt
   const refWorld = () => {
@@ -368,17 +380,6 @@ module.exports = function (test) {
     assert.strictEqual(w.file('reqalign-eval.json').lockbox.filter((x) => x.ov).length, 2);
   });
   // ---------- Ranking-Lauf (OvRank.gs) ----------
-  const BASE = { w: { lex: 1, vec: 1, card: 0.5, lexW: 2, vecW: 2, vecP: 0.5 }, k: 10, depth: 60, pool: 0, fin: 'g', wr: 1 };
-  /** Welt mit aktivem Suchweg wie heute in QAS (Gemini-Reranker über die Fusion), ohne Aufbau. */
-  function rankWorld(opts) {
-    const w = world(opts);
-    w.faults.rankDown = true; // wie im Projekt: Ranking API 403
-    const store = w.rt.buildContainer().store;
-    store.write_('reqalign-ov-active.json', { v: 1, cfg: BASE, name: w.rt.ovCfgName_(BASE), at: '2026-12-09T08:00:00Z', run: 'vorher', prev: null });
-    store.save();
-    w.rt.CacheService.getScriptCache().remove('ov:active');
-    return w;
-  }
   let rankRef = null;
   const rankRefWorld = () => {
     if (!rankRef) { const w = rankWorld(); w.faults.v1Noise = true; w.rt.overnightRankingStart(); rankRef = { w, r: w.run(800) }; }
@@ -489,3 +490,8 @@ module.exports = function (test) {
     assert.deepStrictEqual(w.file('reqalign-ov-active.json').cfg, BASE);
   });
 };
+
+module.exports.world = world;
+module.exports.rankWorld = rankWorld;
+module.exports.BASE = BASE;
+module.exports.phases = phases;
