@@ -538,7 +538,7 @@ function evalRun_(c, opts) {
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
         rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
-        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück)
+        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück); gesperrte API (403) ist keine Quote
         if (opts.strict && rr.note && OV_QUOTA_RX_.test(rr.note)) throw new LlmUnavailable('Reranker ohne Antwort: ' + rr.note.slice(-200));
         rr.orig = rr.rows.slice();
       }

@@ -16,7 +16,8 @@ var OV_REC_CHARS_ = 1500;     // so viel Originaltext je Datensatz für den Rera
 var OV_RANK_BATCH_ = 1000;    // Datensätze je Aufruf der Ranking API (PRECHECK prüft; sonst 200)
 var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
 var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit/;
-var OV_SHOW_ = 30;            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
+var OV_SHOW_ = 30;
+var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
 
 /** Zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss, verdeckt), nach Schlüssel sortiert. */
@@ -194,8 +195,8 @@ function ovRankScores_(c, query, keys, table, no, batch) {
 }
 
 /** Abschnitte für die Anzeige: Originaltext, beste Stelle nach Bedeutung, Werte aus der exakten Suche. */
-function ovRows_(table, order, ch, scores, fused, text) {
-  var keys = order.slice(0, OV_SHOW_), t = ch.found.trace || {}, rows = [];
+function ovRows_(table, order, ch, scores, fused, text, limit) {
+  var keys = order.slice(0, limit || OV_SHOW_), t = ch.found.trace || {}, rows = [];
   var named = distinct_(String(text).match(RAG_KEY_) || []);
   var bySeg = new Map(), content = {};
   keys.forEach(function (k) { var a = table.at[k]; if (!a) return; if (!bySeg.has(a.seg)) bySeg.set(a.seg, []); bySeg.get(a.seg).push(k); });
@@ -236,6 +237,15 @@ function ovRetrieve_(c, text, cfg, so, pre) {
     rk = ovRankScores_(c, text, pool, table, ch.no, cfg.batch);
     return rk.scores;
   });
+  if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet vom heutigen Gemini-Reranker auf dem Originaltext
+    var top = res.order.slice(0, OV_GEMINI_TOP_), leads = ovRows_(table, top, ch, null, res.f, text, OV_GEMINI_TOP_);
+    var g = geminiRerank_(c, text, leads), gs = new Map(), at = {};
+    leads.forEach(function (r) { var k = r.chunk_id.split('#')[0], v = g.scores[r.source + ':' + r.doc_id]; if (typeof v === 'number') gs.set(k, v); });
+    top.forEach(function (k, n) { at[k] = n; });
+    var gv = function (k) { return gs.has(k) ? gs.get(k) : -1; };
+    res.order = top.slice().sort(function (a, b) { return (gv(b) - gv(a)) || (at[a] - at[b]); }).concat(res.order.slice(OV_GEMINI_TOP_));
+    rk = { scores: gs, calls: g.batches || 0, failed: gs.size ? 0 : 1, note: g.note || '' }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
+  }
   var rankMs = Date.now() - tr;
   var rows = ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text);
   var found = {};
@@ -254,7 +264,7 @@ function ovCfgValid_(cfg) {
   var ws = Object.keys(cfg.w);
   if (!ws.length || ws.some(function (k) { return OV_CHANNELS_.indexOf(k) < 0 || !(cfg.w[k] >= 0 && cfg.w[k] <= 10); })) return false;
   if (!(cfg.k > 0 && cfg.k <= 1000) || !(cfg.depth > 0 && cfg.depth <= 1000) || !(cfg.pool >= 0 && cfg.pool <= OV_ALL_MAX_)) return false;
-  if (['f', 'r', 'm'].indexOf(cfg.fin) < 0 || !(cfg.wr >= 0 && cfg.wr <= 100)) return false;
+  if (['f', 'r', 'm', 'g'].indexOf(cfg.fin) < 0 || !(cfg.wr >= 0 && cfg.wr <= 100)) return false;
   return !cfg.build || (typeof cfg.build.id === 'string' && /^[a-z0-9]{6}$/.test(cfg.build.id) && cfg.build.files > 0 && cfg.build.files <= 99);
 }
 

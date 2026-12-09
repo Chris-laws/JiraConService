@@ -154,6 +154,11 @@ function gemini(prompt) {
   if (/fachliche Teilanforderungen/.test(prompt)) {
     return { items: between(prompt).split(/\s*Und außerdem\s*/).filter(Boolean).map((t) => ({ text: t })) };
   }
+  if (/Du bewertest Suchtreffer/.test(prompt)) { // Gemini als Reranker: kennt alle Alltagswörter (anders als die Ranking API)
+    const q = (/Anfrage:\n"""([\s\S]*?)"""/.exec(prompt) || [])[1] || '', scores = {};
+    between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) scores[m[1]] = Math.round(100 * rankScore(q, { id: m[1], title: '', content: m[2] })); });
+    return { scores };
+  }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
   return {};
 }
@@ -194,7 +199,7 @@ function ovWorld(opts) {
     }
     if (url.startsWith('https://discoveryengine.googleapis.com/')) {
       const body = JSON.parse(req.payload);
-      if (faults.rankDown) return { code: 503, text: '{}' };
+      if (faults.rankDown) return { code: 403, text: '{"error":{"status":"PERMISSION_DENIED"}}' }; // wie im Projekt ohne Discovery Engine
       if (faults.rank429 > 0) { faults.rank429 -= 1; return { code: 429, text: '{"error":{"status":"RESOURCE_EXHAUSTED"}}' }; }
       if (body.records.length > (opts.rankMax || 200)) return { code: 400, text: '{"error":{"message":"too many records"}}' };
       log.rank += 1; log.rankRecords += body.records.length;

@@ -84,6 +84,35 @@ function overnightReport() {
 /** Zeitauslöser: nächste Etappe. Nicht umbenennen (der Auslöser ruft diesen Namen). */
 function overnightWeiter() { return ovRun_('weiter'); }
 
+/**
+ * Nach einem Lauf ohne Ranking API: der Gewinner (neue Kandidaten) bekommt den heutigen Gemini-Reranker als Ordnung
+ * (fin 'g'); Validierung und Lockbox laufen damit neu, dann wie gewohnt Aktivierung und Bericht. Kein neuer Zwischenspeicher.
+ */
+function overnightMitGemini() {
+  var c = buildContainer(), lock = LockService.getScriptLock();
+  if (!c.store) throw new ConfigError('Der Nachtlauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
+  try {
+    var st = ovState_(c.store);
+    if (!st || !st.winner || !st.winner.cfg) { Logger.log('Kein Gewinner aus einem Nachtlauf vorhanden. Erst Ov.gs → overnightStart.'); return null; }
+    var cfg = JSON.parse(JSON.stringify(st.winner.cfg));
+    cfg.fin = 'g';
+    st.winner = { cfg: cfg, name: ovCfgName_(cfg), metrics: st.winner.metrics };
+    ['val', 'valResult', 'valPer', 'lock', 'lockResult', 'activation', 'failedAt', 'lockboxUsed'].forEach(function (k) { delete st[k]; });
+    st.usageBefore = st.usage;
+    st.usage = { rank: 0, rq: 0, llm: 0, emb: 0, ms: {} }; // neuer Kostenrahmen nur für diesen Teil
+    st.costStop = false; st.stopped = false; st.error = null; st.stoppedAt = null; st.stall = 0; st.quota = 0; st.runs = 0;
+    st.endAt = Date.now() + 8 * 3600000;
+    st.phase = 'VALIDATION';
+    ovPause_(true);
+    ovLog_(st, 'Gemini-Reranker auf die neuen Kandidaten: Validierung und Lockbox laufen neu (' + st.winner.name + ')');
+    ovSave_(c.store, st);
+    ovNext_(true, 60000);
+    Logger.log('Gestartet: Validierung und Lockbox mit Gemini-Reranker. Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+    return st;
+  } finally { lock.releaseLock(); }
+}
+
 // ---------- Stand ----------
 
 function ovState_(store) { var s = store.read_(OV_STATE_FILE_); return s && s.v === 1 ? s : null; }

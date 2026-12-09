@@ -57,7 +57,7 @@ function ovByFusion_(f) {
 function ovOrder_(cfg, lists, all, rank) {
   var f = ovFuse_(cfg, lists), fused = ovByFusion_(f);
   var pool = cfg.pool ? fused.slice(0, cfg.pool) : all.slice();
-  if (cfg.fin === 'f' || !rank) return { order: cfg.pool ? pool : fused, fused: fused, pool: pool, f: f };
+  if (cfg.fin === 'f' || cfg.fin === 'g' || !rank) return { order: cfg.pool ? pool : fused, fused: fused, pool: pool, f: f };
   var got = rank(pool), fv = function (id) { return f.get(id) || 0; }, byR;
   if (got && got.order) {
     // Zwischenspeicher: Reihenfolge des Rerankers liegt schon sortiert vor (Wert absteigend, Id aufsteigend); Ids ohne
@@ -80,7 +80,8 @@ function ovOrder_(cfg, lists, all, rank) {
 /** Welche teuren Bausteine eine Einstellung braucht. */
 function ovNeeds_(cfg) {
   var on = function (list) { return list.some(function (ch) { return (cfg.w[ch] || 0) > 0; }); };
-  return { W: on(OV_CH_W_), P: on(OV_CH_P_), B: on(OV_CH_B_), R: cfg.fin !== 'f', all: cfg.fin !== 'f' && !cfg.pool };
+  var R = cfg.fin === 'r' || cfg.fin === 'm'; // 'g' ordnet mit Gemini, braucht die Ranking API nicht
+  return { W: on(OV_CH_W_), P: on(OV_CH_P_), B: on(OV_CH_B_), R: R, all: R && !cfg.pool };
 }
 
 function ovCost_(cfg) {

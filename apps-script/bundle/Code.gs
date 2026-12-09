@@ -7124,7 +7124,7 @@ function evalRun_(c, opts) {
         stage('ov_channels', ovr.ms.channels); stage('ov_rank', ovr.ms.rank);
       } else {
         rr = opts.rerank === false ? { rows: found.rows, used: 'none', note: '' } : rerank_(c, cs.text, found.rows);
-        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück)
+        // Nachtlauf: Quote beim Reranker ist kein Messwert (Arm A fiele sonst still auf Gemini zurück); gesperrte API (403) ist keine Quote
         if (opts.strict && rr.note && OV_QUOTA_RX_.test(rr.note)) throw new LlmUnavailable('Reranker ohne Antwort: ' + rr.note.slice(-200));
         rr.orig = rr.rows.slice();
       }
@@ -8424,7 +8424,7 @@ function ovByFusion_(f) {
 function ovOrder_(cfg, lists, all, rank) {
   var f = ovFuse_(cfg, lists), fused = ovByFusion_(f);
   var pool = cfg.pool ? fused.slice(0, cfg.pool) : all.slice();
-  if (cfg.fin === 'f' || !rank) return { order: cfg.pool ? pool : fused, fused: fused, pool: pool, f: f };
+  if (cfg.fin === 'f' || cfg.fin === 'g' || !rank) return { order: cfg.pool ? pool : fused, fused: fused, pool: pool, f: f };
   var got = rank(pool), fv = function (id) { return f.get(id) || 0; }, byR;
   if (got && got.order) {
     // Zwischenspeicher: Reihenfolge des Rerankers liegt schon sortiert vor (Wert absteigend, Id aufsteigend); Ids ohne
@@ -8447,7 +8447,8 @@ function ovOrder_(cfg, lists, all, rank) {
 /** Welche teuren Bausteine eine Einstellung braucht. */
 function ovNeeds_(cfg) {
   var on = function (list) { return list.some(function (ch) { return (cfg.w[ch] || 0) > 0; }); };
-  return { W: on(OV_CH_W_), P: on(OV_CH_P_), B: on(OV_CH_B_), R: cfg.fin !== 'f', all: cfg.fin !== 'f' && !cfg.pool };
+  var R = cfg.fin === 'r' || cfg.fin === 'm'; // 'g' ordnet mit Gemini, braucht die Ranking API nicht
+  return { W: on(OV_CH_W_), P: on(OV_CH_P_), B: on(OV_CH_B_), R: R, all: R && !cfg.pool };
 }
 
 function ovCost_(cfg) {
@@ -8610,7 +8611,8 @@ var OV_REC_CHARS_ = 1500;     // so viel Originaltext je Datensatz für den Rera
 var OV_RANK_BATCH_ = 1000;    // Datensätze je Aufruf der Ranking API (PRECHECK prüft; sonst 200)
 var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
 var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit/;
-var OV_SHOW_ = 30;            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
+var OV_SHOW_ = 30;
+var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
 
 /** Zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss, verdeckt), nach Schlüssel sortiert. */
@@ -8788,8 +8790,8 @@ function ovRankScores_(c, query, keys, table, no, batch) {
 }
 
 /** Abschnitte für die Anzeige: Originaltext, beste Stelle nach Bedeutung, Werte aus der exakten Suche. */
-function ovRows_(table, order, ch, scores, fused, text) {
-  var keys = order.slice(0, OV_SHOW_), t = ch.found.trace || {}, rows = [];
+function ovRows_(table, order, ch, scores, fused, text, limit) {
+  var keys = order.slice(0, limit || OV_SHOW_), t = ch.found.trace || {}, rows = [];
   var named = distinct_(String(text).match(RAG_KEY_) || []);
   var bySeg = new Map(), content = {};
   keys.forEach(function (k) { var a = table.at[k]; if (!a) return; if (!bySeg.has(a.seg)) bySeg.set(a.seg, []); bySeg.get(a.seg).push(k); });
@@ -8830,6 +8832,15 @@ function ovRetrieve_(c, text, cfg, so, pre) {
     rk = ovRankScores_(c, text, pool, table, ch.no, cfg.batch);
     return rk.scores;
   });
+  if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet vom heutigen Gemini-Reranker auf dem Originaltext
+    var top = res.order.slice(0, OV_GEMINI_TOP_), leads = ovRows_(table, top, ch, null, res.f, text, OV_GEMINI_TOP_);
+    var g = geminiRerank_(c, text, leads), gs = new Map(), at = {};
+    leads.forEach(function (r) { var k = r.chunk_id.split('#')[0], v = g.scores[r.source + ':' + r.doc_id]; if (typeof v === 'number') gs.set(k, v); });
+    top.forEach(function (k, n) { at[k] = n; });
+    var gv = function (k) { return gs.has(k) ? gs.get(k) : -1; };
+    res.order = top.slice().sort(function (a, b) { return (gv(b) - gv(a)) || (at[a] - at[b]); }).concat(res.order.slice(OV_GEMINI_TOP_));
+    rk = { scores: gs, calls: g.batches || 0, failed: gs.size ? 0 : 1, note: g.note || '' }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
+  }
   var rankMs = Date.now() - tr;
   var rows = ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text);
   var found = {};
@@ -8848,7 +8859,7 @@ function ovCfgValid_(cfg) {
   var ws = Object.keys(cfg.w);
   if (!ws.length || ws.some(function (k) { return OV_CHANNELS_.indexOf(k) < 0 || !(cfg.w[k] >= 0 && cfg.w[k] <= 10); })) return false;
   if (!(cfg.k > 0 && cfg.k <= 1000) || !(cfg.depth > 0 && cfg.depth <= 1000) || !(cfg.pool >= 0 && cfg.pool <= OV_ALL_MAX_)) return false;
-  if (['f', 'r', 'm'].indexOf(cfg.fin) < 0 || !(cfg.wr >= 0 && cfg.wr <= 100)) return false;
+  if (['f', 'r', 'm', 'g'].indexOf(cfg.fin) < 0 || !(cfg.wr >= 0 && cfg.wr <= 100)) return false;
   return !cfg.build || (typeof cfg.build.id === 'string' && /^[a-z0-9]{6}$/.test(cfg.build.id) && cfg.build.files > 0 && cfg.build.files <= 99);
 }
 
@@ -9062,6 +9073,35 @@ function overnightReport() {
 }
 /** Zeitauslöser: nächste Etappe. Nicht umbenennen (der Auslöser ruft diesen Namen). */
 function overnightWeiter() { return ovRun_('weiter'); }
+
+/**
+ * Nach einem Lauf ohne Ranking API: der Gewinner (neue Kandidaten) bekommt den heutigen Gemini-Reranker als Ordnung
+ * (fin 'g'); Validierung und Lockbox laufen damit neu, dann wie gewohnt Aktivierung und Bericht. Kein neuer Zwischenspeicher.
+ */
+function overnightMitGemini() {
+  var c = buildContainer(), lock = LockService.getScriptLock();
+  if (!c.store) throw new ConfigError('Der Nachtlauf braucht den Drive-Speicher (STORE_FOLDER_ID).');
+  if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe oder der Abgleich. Bitte in fünf Minuten noch einmal.'); return null; }
+  try {
+    var st = ovState_(c.store);
+    if (!st || !st.winner || !st.winner.cfg) { Logger.log('Kein Gewinner aus einem Nachtlauf vorhanden. Erst Ov.gs → overnightStart.'); return null; }
+    var cfg = JSON.parse(JSON.stringify(st.winner.cfg));
+    cfg.fin = 'g';
+    st.winner = { cfg: cfg, name: ovCfgName_(cfg), metrics: st.winner.metrics };
+    ['val', 'valResult', 'valPer', 'lock', 'lockResult', 'activation', 'failedAt', 'lockboxUsed'].forEach(function (k) { delete st[k]; });
+    st.usageBefore = st.usage;
+    st.usage = { rank: 0, rq: 0, llm: 0, emb: 0, ms: {} }; // neuer Kostenrahmen nur für diesen Teil
+    st.costStop = false; st.stopped = false; st.error = null; st.stoppedAt = null; st.stall = 0; st.quota = 0; st.runs = 0;
+    st.endAt = Date.now() + 8 * 3600000;
+    st.phase = 'VALIDATION';
+    ovPause_(true);
+    ovLog_(st, 'Gemini-Reranker auf die neuen Kandidaten: Validierung und Lockbox laufen neu (' + st.winner.name + ')');
+    ovSave_(c.store, st);
+    ovNext_(true, 60000);
+    Logger.log('Gestartet: Validierung und Lockbox mit Gemini-Reranker. Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+    return st;
+  } finally { lock.releaseLock(); }
+}
 
 // ---------- Stand ----------
 

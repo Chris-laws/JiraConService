@@ -211,6 +211,28 @@ module.exports = function (test) {
     assert.ok(st.log.some((l) => /HTTP \d{3}/.test(l)), 'HTTP-Code sichtbar: ' + st.log[0]);
   });
 
+  test('Nachtlauf: ohne Ranking API, danach overnightMitGemini: Gewinner mit Gemini-Reranker validiert, Lockbox, Aktivierung, keine Ranking-Aufrufe', () => {
+    const w = world();
+    w.faults.rankDown = true;
+    w.rt.overnightStart();
+    let st = w.run(600).st;
+    assert.strictEqual(st.phase, 'DONE');
+    assert.ok(st.winner, JSON.stringify(st.log.slice(-6)));
+    const rank0 = w.log.rank;
+    w.rt.overnightMitGemini();
+    st = w.run(600).st;
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.strictEqual(st.winner.cfg.fin, 'g');
+    assert.ok(st.valResult, 'Validierung gelaufen: ' + JSON.stringify(st.log.slice(-6)));
+    assert.strictEqual(w.log.rank, rank0, 'keine Ranking-Aufrufe');
+    assert.ok(st.usage.llm > 0 && st.usageBefore);
+    if (st.valResult.accept) assert.ok(st.lockResult, 'Lockbox nach Annahme');
+    if (st.activation && st.activation.ok) {
+      const out = w.rt.ragAnalyse_(w.rt.buildContainer(), 'Bitte den Lieferschein in Polen anpassen', 'pruefen', {});
+      assert.ok(out.hits.length >= 0 && out.search.ov === st.winner.name);
+    }
+  });
+
   test('Nachtlauf: Gemini liefert kein JSON: Lauf endet sauber ohne Wunsch-Karte und Aufbau, App unverändert nutzbar', () => {
     const w = world();
     w.rt.OV_TARGET_ = 1.01;
