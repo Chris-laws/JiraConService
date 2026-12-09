@@ -10398,7 +10398,8 @@ function rankingTestStart() { return ovrStart_(true); }
  */
 function rankingTestVerlaengern() {
   var c = buildContainer(), lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) { Logger.log('Gerade läuft eine Etappe. In einer Minute noch einmal rankingTestVerlaengern ausführen.'); return null; }
+  // wartet bis zu 5,5 Minuten, bis die laufende Etappe (höchstens 270 s) fertig ist
+  if (!lock.tryLock(330000)) { Logger.log('Gerade läuft eine Etappe. Gleich noch einmal rankingTestVerlaengern ausführen.'); return null; }
   try {
     var st = ovState_(c.store);
     if (!st || st.kind !== 'rank' || st.phase === 'DONE' || st.phase === 'REPORT') { Logger.log('Kein laufender Ranking-Test.'); return null; }
