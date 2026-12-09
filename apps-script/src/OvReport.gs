@@ -32,7 +32,7 @@ var OV_T_ = {
   rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
-    'Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
+    'live Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
     'Schritte ganze Teile je Fall länger dreitausend Zeichen eigenes Kandidaten Teil belegt Leitplanke gekappt Anforderung außerhalb Platz eins alle gibt es mit neuer fälschlich als ' +
     'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
@@ -81,7 +81,7 @@ function ovStatusText_(st) {
       : 'Kosten bisher: ' + ((st.usage || {}).rq || 0) + ' von höchstens ' + OV_COST_MAX_.rq + ' Ranking-Abfragen, ' + ((st.usage || {}).llm || 0) + ' von ' + OV_COST_MAX_.llm + ' Gemini-Aufrufen'];
   if (st.cache) L.push('Zwischenspeicher: ' + st.cache.at + ' von ' + ((st.cases && st.cases.w) || 0) + ' + ' + ((st.cases && st.cases.d) || 0) + ' Fällen, ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' s je Fall');
   if (st.opt && st.opt.cand) L.push('Optimierung Runde ' + st.opt.round + ': ' + st.opt.at + ' von ' + st.opt.cand.length);
-  if (st.sel) L.push('Auswahl' + (st.sel.pass === 2 ? ' Lauf 2' : '') + ': ' + Math.min(st.sel.at, st.sel.n) + ' von ' + st.sel.n + ' Fällen, ' + Math.round(ovMed_(st.sel.ms) / 100) / 10 + ' s je Fall');
+  if (st.sel && st.quick !== 'urteil') L.push('Auswahl' + (st.sel.pass === 2 ? ' Lauf 2' : '') + ': ' + Math.min(st.sel.at, st.sel.n) + ' von ' + st.sel.n + ' Fällen, ' + Math.round(ovMed_(st.sel.ms) / 100) / 10 + ' s je Fall');
   if (st.build) L.push('Aufbau: ' + st.build.at + ' Tickets, ' + st.build.made + ' mit Ergebnis');
   if (st.best) L.push('Bester bisher: Wunsch@10 ' + ovP_(st.best.metrics.wish10) + ' (Zwischenspeicher)');
   ['val', 'lock'].forEach(function (k) {
@@ -221,7 +221,7 @@ function ovRankReportText_(st, interim) {
   if (st.quick === 'urteil') L.push('Urteilstest: feste Variante, ohne Auswahl, gepaart auf der Entwicklungshälfte, Haupt Kennzahl Gegenprobe abgedeckt mit eigenem Ticket, für Wünsche und ganze Tickets als Wunsch');
   else if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
   if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
-  if (st.lock4) {
+  if (st.lock4 && st.quick !== 'urteil') { // Urteilstest öffnet keine Lockbox
     var k4 = st.lock4.kinds, i4 = st.lock4.info;
     L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
       : st.lock4.w + ' Wünsche') + (i4 ? ' (ausgeschlossen: ' + i4.used + ' schon genutzt, ' + i4.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : ''));
@@ -257,7 +257,7 @@ function ovRankReportText_(st, interim) {
     L.push(act && act.ok ? 'Aktivierung: aktiviert in QAS. Rückfall jederzeit mit overnightRollback auf den bisherigen aktiven Weg.' :
       act ? 'Aktivierung: nein, zurückgeschaltet' : 'Aktivierung: nein, der aktive Weg bleibt');
     var fin = st.lockResult && st.lockResult.b ? st.lockResult.b.metrics : st.valResult && st.valResult.b ? st.valResult.b.metrics : null;
-    if (fin) L.push('Ziel wish10 mindestens 85 Prozent: ' + (fin.wish10 >= 0.85 ? 'erreicht' : 'nicht erreicht') + ' (' + ovP_(fin.wish10) + ')');
+    if (fin && st.quick !== 'urteil') L.push('Ziel wish10 mindestens 85 Prozent: ' + (fin.wish10 >= 0.85 ? 'erreicht' : 'nicht erreicht') + ' (' + ovP_(fin.wish10) + ')');
     ovHandover_(L, st);
   }
   L.push('Hinweis: Werte der Auswahl sind offline und ohne Anzeigeschwelle; maßgeblich sind Validierung und Lockbox. PROD wird nie berührt.');

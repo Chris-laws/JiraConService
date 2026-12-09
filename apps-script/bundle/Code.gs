@@ -2753,7 +2753,7 @@ function indexBuild_(c, opts) {
   }
   var docs = ixStoreDocs_(c, emb, deadline);
   var res = { state: '', docs: docs.list.length, waiting: docs.waiting, cards: docs.cardsMade, cards_open: docs.cardsOpen, written: 0, trashed: 0, ms: 0 };
-  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; res.repaired = store.ixRepaired || 0; if (docs.cardsMade) store.save(); return res; };
+  var done = function (state, note) { res.state = state; res.note = note || ''; res.ms = Date.now() - t0; res.written = store.ixWritten || 0; res.repaired = store.ixRepaired || 0; if (docs.cardsMade || res.streams !== undefined) store.save(); return res; }; // auch neue Stream-Profile speichern
   if (cur && cur.main.ver !== ver && docs.waiting > 0) {
     return done('wartet', 'Neue Einstellung: ' + docs.waiting + ' von ' + docs.total + ' Tickets/Seiten werden noch eingebettet, bis dahin bleibt der alte Index aktiv');
   }
@@ -4375,7 +4375,8 @@ function rqMatchLlm_(c, parts, cands, opts) {
     cands.forEach(function (list) { list.forEach(function (r) { all.push(r); }); });
     var chunks = rqFullTexts_(c, all), lead = {};
     all.forEach(function (r) { var k = r.source + ':' + r.doc_id; (lead[k] = lead[k] || {})[r.chunk_no] = true; });
-    Object.keys(chunks).forEach(function (k) { full[k] = rqChunksText_(chunks[k], {}, 0); }); // ganzer Text: Prüfung des Belegs
+    // ganzer Text: Prüfung des Belegs, je Abschnitt bereinigt wie im Prompt (Platzhalter wie <storeId> bleiben)
+    Object.keys(chunks).forEach(function (k) { full[k] = rqChunksText_(chunks[k].map(function (ch) { return [ch[0], ch[1], rqPlain_(ch[2])]; }), {}, 0); });
     var noOf = {}, rowsTxt = [], partsTxt;
     all.forEach(function (r) {
       var k = r.source + ':' + r.doc_id;
@@ -4424,7 +4425,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       // v2: die KI sah den Text nach redact (Nummern, Personen): gleich geschwärzt vergleichen
       var seen = opts.rq === 2 ? function (x) { return redact(x); } : function (x) { return x; };
       // Zitat muss wörtlich im Kandidaten stehen (v2: im ganzen Ticket); sonst der passendste Satz, ohne den bleibt das Urteil offen
-      var verbatim = !!quote && seen(body).indexOf(seen(quote).replace(/…$/, '')) >= 0;
+      var verbatim = !!quote && seen(body).indexOf(seen(quote).replace(/^(?:…|\.{3})\s*/, '').replace(/\s*(?:…|\.{3})$/, '')) >= 0; // Auslassung vorn oder hinten
       if (!verbatim) quote = quoteFor_(parts[i].text, opts.rq === 2 ? { text: rqPlain_(whole || ref.row.text) } : ref.row);
       // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
       if (!verbatim && v === 'identisch') v = 'teilweise';
@@ -4445,7 +4446,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       if (!anchored) { x.verdict = 'teilweise'; x.why = 'Bezugsteil nicht im selben Ticket'; }
     });
     // weitere Anforderungen des Wunsches außerhalb der Teile (langer Wunsch, mehr als POINTS_MAX_ Teile); null = nicht beantwortet
-    out.missing = Array.isArray(data.missing) ? data.missing.map(function (m) { return cleanPoint_(m).slice(0, 200); }).filter(Boolean) : null;
+    out.missing = Array.isArray(data.missing) ? data.missing.map(function (m) { return cleanPoint_(typeof m === 'string' ? m : (m && (m.text || m.anforderung || m.requirement)) || JSON.stringify(m)).slice(0, 200); }).filter(Boolean) : null;
   }
   return out;
 }
@@ -5432,7 +5433,7 @@ function edaReport_(c) {
     sources.push(counts);
     samples[src] = docs.slice(0, EDA_SAMPLE_[src] * 4);
     var mine = built.chunks.filter(function (ch) { return ch.doc.source === src; });
-    if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.length,
+    if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.filter(function (ch) { return ch.vec; }).length,
       len_p50: quantiles_(mine.map(function (ch) { return ch.text.length; })).p50 });
   });
   var tally = function (kind, list, key) {
@@ -7485,7 +7486,8 @@ function evalRun_(c, opts) {
           var to = Date.now(), own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({})), ownSt = own.overall.state;
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
-          add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          if (cs.kind !== 'l') add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0 }); // wie die Schutzkennzahl: nur Wünsche
           add(evalSteps_(own, cs.from, cs.kind === 'l' ? 'l' : 'w'));
           if (cs.kind === 'l') add({ l_long: String(cs.text).length > 3000 ? 1 : 0 });
           if (cs.kind === 'l') add({ live_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
@@ -8596,7 +8598,7 @@ function qualAbStage_(c, state) {
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
-  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, Math.min(+QUAL_DEADLINE_, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2 + 2 * EVAL_VERDICT_RESERVE_MS_));
+  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, (Math.min(+QUAL_DEADLINE_, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2 + 2 * EVAL_VERDICT_RESERVE_MS_) || 1) /* 0 = Kostengrenze: sofort halten */);
   if (!stopped && B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
@@ -10298,7 +10300,7 @@ var OV_T_ = {
   rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
-    'Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
+    'live Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
     'Schritte ganze Teile je Fall länger dreitausend Zeichen eigenes Kandidaten Teil belegt Leitplanke gekappt Anforderung außerhalb Platz eins alle gibt es mit neuer fälschlich als ' +
     'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
@@ -10347,7 +10349,7 @@ function ovStatusText_(st) {
       : 'Kosten bisher: ' + ((st.usage || {}).rq || 0) + ' von höchstens ' + OV_COST_MAX_.rq + ' Ranking-Abfragen, ' + ((st.usage || {}).llm || 0) + ' von ' + OV_COST_MAX_.llm + ' Gemini-Aufrufen'];
   if (st.cache) L.push('Zwischenspeicher: ' + st.cache.at + ' von ' + ((st.cases && st.cases.w) || 0) + ' + ' + ((st.cases && st.cases.d) || 0) + ' Fällen, ' + Math.round(ovMed_(st.cache.ms) / 100) / 10 + ' s je Fall');
   if (st.opt && st.opt.cand) L.push('Optimierung Runde ' + st.opt.round + ': ' + st.opt.at + ' von ' + st.opt.cand.length);
-  if (st.sel) L.push('Auswahl' + (st.sel.pass === 2 ? ' Lauf 2' : '') + ': ' + Math.min(st.sel.at, st.sel.n) + ' von ' + st.sel.n + ' Fällen, ' + Math.round(ovMed_(st.sel.ms) / 100) / 10 + ' s je Fall');
+  if (st.sel && st.quick !== 'urteil') L.push('Auswahl' + (st.sel.pass === 2 ? ' Lauf 2' : '') + ': ' + Math.min(st.sel.at, st.sel.n) + ' von ' + st.sel.n + ' Fällen, ' + Math.round(ovMed_(st.sel.ms) / 100) / 10 + ' s je Fall');
   if (st.build) L.push('Aufbau: ' + st.build.at + ' Tickets, ' + st.build.made + ' mit Ergebnis');
   if (st.best) L.push('Bester bisher: Wunsch@10 ' + ovP_(st.best.metrics.wish10) + ' (Zwischenspeicher)');
   ['val', 'lock'].forEach(function (k) {
@@ -10487,7 +10489,7 @@ function ovRankReportText_(st, interim) {
   if (st.quick === 'urteil') L.push('Urteilstest: feste Variante, ohne Auswahl, gepaart auf der Entwicklungshälfte, Haupt Kennzahl Gegenprobe abgedeckt mit eigenem Ticket, für Wünsche und ganze Tickets als Wunsch');
   else if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
   if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
-  if (st.lock4) {
+  if (st.lock4 && st.quick !== 'urteil') { // Urteilstest öffnet keine Lockbox
     var k4 = st.lock4.kinds, i4 = st.lock4.info;
     L.push('Neue Lockbox Fallmenge vier: ' + st.lock4.n + ' Fälle, ' + (k4 ? (k4.w || 0) + ' Wünsche, ' + (k4.d || 0) + ' Duplikat Paare, ' + (k4.n || 0) + ' ohne Duplikat, ' + (k4.s || 0) + ' Stream'
       : st.lock4.w + ' Wünsche') + (i4 ? ' (ausgeschlossen: ' + i4.used + ' schon genutzt, ' + i4.mixed + ' zusammenhängend mit der Entwicklungshälfte)' : ''));
@@ -10523,7 +10525,7 @@ function ovRankReportText_(st, interim) {
     L.push(act && act.ok ? 'Aktivierung: aktiviert in QAS. Rückfall jederzeit mit overnightRollback auf den bisherigen aktiven Weg.' :
       act ? 'Aktivierung: nein, zurückgeschaltet' : 'Aktivierung: nein, der aktive Weg bleibt');
     var fin = st.lockResult && st.lockResult.b ? st.lockResult.b.metrics : st.valResult && st.valResult.b ? st.valResult.b.metrics : null;
-    if (fin) L.push('Ziel wish10 mindestens 85 Prozent: ' + (fin.wish10 >= 0.85 ? 'erreicht' : 'nicht erreicht') + ' (' + ovP_(fin.wish10) + ')');
+    if (fin && st.quick !== 'urteil') L.push('Ziel wish10 mindestens 85 Prozent: ' + (fin.wish10 >= 0.85 ? 'erreicht' : 'nicht erreicht') + ' (' + ovP_(fin.wish10) + ')');
     ovHandover_(L, st);
   }
   L.push('Hinweis: Werte der Auswahl sind offline und ohne Anzeigeschwelle; maßgeblich sind Validierung und Lockbox. PROD wird nie berührt.');
@@ -10694,7 +10696,7 @@ function rankingTestVerlaengern() {
   try {
     var st = ovState_(c.store);
     if (!st || st.kind !== 'rank' || st.phase === 'DONE' || st.phase === 'REPORT') { Logger.log('Kein laufender Ranking-Test.'); return null; }
-    st.endAt = Date.now() + OVR_EXTEND_H_ * 3600000;
+    st.endAt = Math.max(st.endAt || 0, Date.now() + OVR_EXTEND_H_ * 3600000); // nie verkürzen
     ovLog_(st, 'Zeitbudget verlängert um ' + OVR_EXTEND_H_ + ' Stunden');
     ovSave_(c.store, st);
     Logger.log('Verlängert. Neue Grenze: ' + new Date(st.endAt + 2 * 3600000).toISOString().slice(11, 16) + ' Uhr UTC (Abbruch der Messung erst danach). Phase ' + st.phase + '.');
@@ -10717,6 +10719,7 @@ function ovrStart_(quick) {
     try { CacheService.getScriptCache().remove('ov:active'); } catch (e) { /* egal */ }
     var act = ovActiveCfg_(c);
     if (!act || !act.cfg || act.cfg.fin !== 'g') throw new ConfigError('Kein aktiver Suchweg mit Gemini-Reranker. Erst den Nachtlauf (Ov.gs → overnightStart) aktivieren lassen.');
+    if (quick === 'urteil' && act.cfg.rq === 2) { Logger.log('Urteil v2 ist schon aktiv: der Urteilstest hätte nichts zu vergleichen. Zum Wiederholen erst Ov.gs → overnightRollback, dann neu starten.'); return null; }
     var st = ovNew_(c);
     st.kind = 'rank';
     st.base = JSON.parse(JSON.stringify(act.cfg));

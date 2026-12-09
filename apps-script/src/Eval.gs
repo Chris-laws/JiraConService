@@ -717,7 +717,8 @@ function evalRun_(c, opts) {
           var to = Date.now(), own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({})), ownSt = own.overall.state;
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
-          add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
+          if (cs.kind !== 'l') add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0 }); // wie die Schutzkennzahl: nur Wünsche
           add(evalSteps_(own, cs.from, cs.kind === 'l' ? 'l' : 'w'));
           if (cs.kind === 'l') add({ l_long: String(cs.text).length > 3000 ? 1 : 0 });
           if (cs.kind === 'l') add({ live_own_all: ownSt === 'abgedeckt' ? 1 : 0 });

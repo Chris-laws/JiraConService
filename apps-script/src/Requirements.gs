@@ -270,7 +270,8 @@ function rqMatchLlm_(c, parts, cands, opts) {
     cands.forEach(function (list) { list.forEach(function (r) { all.push(r); }); });
     var chunks = rqFullTexts_(c, all), lead = {};
     all.forEach(function (r) { var k = r.source + ':' + r.doc_id; (lead[k] = lead[k] || {})[r.chunk_no] = true; });
-    Object.keys(chunks).forEach(function (k) { full[k] = rqChunksText_(chunks[k], {}, 0); }); // ganzer Text: Prüfung des Belegs
+    // ganzer Text: Prüfung des Belegs, je Abschnitt bereinigt wie im Prompt (Platzhalter wie <storeId> bleiben)
+    Object.keys(chunks).forEach(function (k) { full[k] = rqChunksText_(chunks[k].map(function (ch) { return [ch[0], ch[1], rqPlain_(ch[2])]; }), {}, 0); });
     var noOf = {}, rowsTxt = [], partsTxt;
     all.forEach(function (r) {
       var k = r.source + ':' + r.doc_id;
@@ -319,7 +320,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       // v2: die KI sah den Text nach redact (Nummern, Personen): gleich geschwärzt vergleichen
       var seen = opts.rq === 2 ? function (x) { return redact(x); } : function (x) { return x; };
       // Zitat muss wörtlich im Kandidaten stehen (v2: im ganzen Ticket); sonst der passendste Satz, ohne den bleibt das Urteil offen
-      var verbatim = !!quote && seen(body).indexOf(seen(quote).replace(/…$/, '')) >= 0;
+      var verbatim = !!quote && seen(body).indexOf(seen(quote).replace(/^(?:…|\.{3})\s*/, '').replace(/\s*(?:…|\.{3})$/, '')) >= 0; // Auslassung vorn oder hinten
       if (!verbatim) quote = quoteFor_(parts[i].text, opts.rq === 2 ? { text: rqPlain_(whole || ref.row.text) } : ref.row);
       // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
       if (!verbatim && v === 'identisch') v = 'teilweise';
@@ -340,7 +341,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       if (!anchored) { x.verdict = 'teilweise'; x.why = 'Bezugsteil nicht im selben Ticket'; }
     });
     // weitere Anforderungen des Wunsches außerhalb der Teile (langer Wunsch, mehr als POINTS_MAX_ Teile); null = nicht beantwortet
-    out.missing = Array.isArray(data.missing) ? data.missing.map(function (m) { return cleanPoint_(m).slice(0, 200); }).filter(Boolean) : null;
+    out.missing = Array.isArray(data.missing) ? data.missing.map(function (m) { return cleanPoint_(typeof m === 'string' ? m : (m && (m.text || m.anforderung || m.requirement)) || JSON.stringify(m)).slice(0, 200); }).filter(Boolean) : null;
   }
   return out;
 }

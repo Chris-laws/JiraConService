@@ -118,6 +118,19 @@ module.exports = function (test) {
     assert.strictEqual(v1.missing, undefined, 'v1 unverändert');
   });
 
+  test('Urteil: Zitat mit Auslassung vorn oder hinten gilt als wörtlich; missing als Objekte wird lesbar', () => {
+    const rt = rankWorld().rt;
+    ['… am Automaten zählen.', 'Leergut am Automaten...'].forEach((q) => {
+      const out = rt.rqMatchLlm_(fakeC((p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-2'), quote: q }], missing: [{ text: 'Export als CSV' }] }), []),
+        [{ text: 'Leergut zählen', fields: {} }], [[ROW2]], { rq: 2, wish: 'w' });
+      assert.strictEqual(out[0].verdict, 'identisch', q);
+      assert.strictEqual(JSON.stringify(out.missing), '["Export als CSV"]');
+    });
+    const bad = rt.rqMatchLlm_(fakeC((p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-2'), quote: 'Leergut … zählen.' }] }), []),
+      [{ text: 'Leergut zählen', fields: {} }], [[ROW2]], { rq: 2, wish: 'w' });
+    assert.strictEqual(bad[0].verdict, 'teilweise', 'Auslassung in der Mitte bleibt kein wörtliches Zitat');
+  });
+
   test('Belege ohne HTML: als Text kodierte Tags (Jira) verschwinden aus Beleg und Prompt', () => {
     const rt = rankWorld().rt, seen = [];
     const row = { source: 'jira', doc_id: 'ADFCR-3', title: 'T', heading: '', text: '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag.&lt;/p&gt;' };

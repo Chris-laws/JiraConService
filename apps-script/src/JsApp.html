@@ -52,7 +52,7 @@
       v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
       v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres Urteil. Beschreibe sie genauer.',
       stream_open: 'Kein Stream liegt klar vorn. Am ehesten {name} ({n} %), bitte selbst entscheiden.',
-      v_mixed: ['{k} von {n} Punkten gibt es schon.', '{k} von {n} Punkten gibt es schon.'], v_all_known: 'Alle {n} Punkte gibt es schon.',
+      v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.',
       pts_wish: 'Nur das Neue als Anforderung formulieren',
       draft_scope: ['Enthält nur den neuen Punkt. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} neuen Punkte. {k} bestehende stehen unter „Abgrenzung“ mit Verweis.'],
       draft_all_known: 'Alle Punkte gibt es schon. Ergänze lieber das vorhandene Ticket, statt ein neues anzulegen.',
@@ -133,7 +133,7 @@
       v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
       v_unclear: 'For most parts the basis is not enough for a reliable verdict. Describe them in more detail.',
       stream_open: 'No stream is clearly ahead. Most likely {name} ({n} %), please decide yourself.',
-      v_mixed: ['{k} of {n} points already exists.', '{k} of {n} points already exist.'], v_all_known: 'All {n} points already exist.',
+      v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.',
       pts_wish: 'Turn only the new part into a requirement',
       draft_scope: ['Contains only the new point. {k} existing ones are listed under “Abgrenzung” with a link.', 'Contains only the {n} new points. {k} existing ones are listed under “Abgrenzung” with a link.'],
       draft_all_known: 'All points already exist. Better extend the existing ticket than create a new one.',
@@ -342,10 +342,12 @@
   }
   /** Ist der Wunsch zerlegt, sagt die Überschrift, wie viel davon es schon gibt. */
   function headline(r) {
-    var pc = ptCounts(r);
-    if (pc && pc.known && pc.fresh) return pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
-    if (pc && pc.known && !pc.fresh) return t('v_all_known', { n: num(pc.total) });
-    return t('v_' + lvl(r.verdict.level));
+    var pc = ptCounts(r), lv = lvl(r.verdict.level);
+    if (r.verdict.state === 'unklar') return t('chip_unclear') + '.';
+    // „Alle gibt es schon“ nur, wenn das Gesamturteil es sagt (Leitplanke kann auf teilweise senken)
+    if (pc && pc.exists === pc.total && lv === 'duplicate') return t('v_all_known', { n: num(pc.total) });
+    if (pc && pc.known && (pc.fresh || pc.exists < pc.total)) return pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
+    return t('v_' + lv);
   }
   function proseHtml(turn) {
     var r = turn.result, v = r.verdict, hits = r.hits || [];
@@ -1249,7 +1251,7 @@
       if (turn.result) remember(turn);
       setBusy(false);
       drawHist();
-      say(turn.result ? t('v_' + lvl(turn.result.verdict.level)) : t('failed') + ': ' + turn.error);
+      say(turn.result ? headline(turn.result) : t('failed') + ': ' + turn.error);
       revealAnswer(turn);
       setPlaceholder();
     });

@@ -99,7 +99,7 @@ function edaReport_(c) {
     sources.push(counts);
     samples[src] = docs.slice(0, EDA_SAMPLE_[src] * 4);
     var mine = built.chunks.filter(function (ch) { return ch.doc.source === src; });
-    if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.length,
+    if (mine.length) chunkState.push({ source: src, chunks: mine.length, docs: docs.length, embedded: mine.filter(function (ch) { return ch.vec; }).length,
       len_p50: quantiles_(mine.map(function (ch) { return ch.text.length; })).p50 });
   });
   var tally = function (kind, list, key) {

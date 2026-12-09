@@ -104,7 +104,7 @@ function rankingTestVerlaengern() {
   try {
     var st = ovState_(c.store);
     if (!st || st.kind !== 'rank' || st.phase === 'DONE' || st.phase === 'REPORT') { Logger.log('Kein laufender Ranking-Test.'); return null; }
-    st.endAt = Date.now() + OVR_EXTEND_H_ * 3600000;
+    st.endAt = Math.max(st.endAt || 0, Date.now() + OVR_EXTEND_H_ * 3600000); // nie verkürzen
     ovLog_(st, 'Zeitbudget verlängert um ' + OVR_EXTEND_H_ + ' Stunden');
     ovSave_(c.store, st);
     Logger.log('Verlängert. Neue Grenze: ' + new Date(st.endAt + 2 * 3600000).toISOString().slice(11, 16) + ' Uhr UTC (Abbruch der Messung erst danach). Phase ' + st.phase + '.');
@@ -127,6 +127,7 @@ function ovrStart_(quick) {
     try { CacheService.getScriptCache().remove('ov:active'); } catch (e) { /* egal */ }
     var act = ovActiveCfg_(c);
     if (!act || !act.cfg || act.cfg.fin !== 'g') throw new ConfigError('Kein aktiver Suchweg mit Gemini-Reranker. Erst den Nachtlauf (Ov.gs → overnightStart) aktivieren lassen.');
+    if (quick === 'urteil' && act.cfg.rq === 2) { Logger.log('Urteil v2 ist schon aktiv: der Urteilstest hätte nichts zu vergleichen. Zum Wiederholen erst Ov.gs → overnightRollback, dann neu starten.'); return null; }
     var st = ovNew_(c);
     st.kind = 'rank';
     st.base = JSON.parse(JSON.stringify(act.cfg));

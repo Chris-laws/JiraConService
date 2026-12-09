@@ -419,7 +419,7 @@ function qualAbStage_(c, state) {
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
-  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, Math.min(+QUAL_DEADLINE_, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2 + 2 * EVAL_VERDICT_RESERVE_MS_));
+  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, (Math.min(+QUAL_DEADLINE_, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2 + 2 * EVAL_VERDICT_RESERVE_MS_) || 1) /* 0 = Kostengrenze: sofort halten */);
   if (!stopped && B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
