@@ -696,19 +696,26 @@ function ovAbPhase_(c, st, deadline, split) {
     c.store.write_(EVAL_FILE_, hist);
   }
   // A: heute (Nachtlauf) bzw. der aktive Weg (Ranking-Lauf), B: Gewinner (qualAbStage_)
-  var v = st[key];
+  var v = st[key], urt = st.quick === 'urteil';
   if (!v) {
     v = st[key] = { split: rank && split === 'lockbox' ? 'lockbox4' : split, probe: rank, ov: st.winner.cfg, ovA: rank ? st.base : null, fp: null,
       limit: split === 'lockbox' ? st.lockLimit || 0 : 0 };
+    if (urt) {
+      // Urteilstest: beide Arme ohne Listenstufe (Urteil nutzt die ursprünglichen Kandidaten), nur Wünsche und Neu-Fälle,
+      // Gegenprobe des Urteils auf jedem Wunsch
+      var noList = function (cfg) { var x = JSON.parse(JSON.stringify(cfg)); delete x.lm; delete x.ln; delete x.lb; return x; };
+      v.ov = noList(st.winner.cfg); v.ovA = noList(st.base); v.pick = { w: OVR_URTEIL_.w, n: OVR_URTEIL_.n }; v.probeAll = true;
+    }
   }
   var r = qualAbStage_(c, v);
   if (r.stopped) throw new LlmUnavailable(r.stopped);
   if (!r.done) return r.note;
-  var cmp = qualPaired3_(v.armA.run, v.armB.run);
+  var cmp = qualPaired3_(v.armA.run, v.armB.run, urt ? 'wish_own_all' : null);
   // Zweiter Versuch ohne one auf denselben Fällen: zwei Tests auf dev, also halbe Schwelle (Bonferroni)
   var second = rank && split === 'dev' && !!st.oneTried;
-  var acc = ovAccept_(cmp, split, rank ? ovrRequired_(st.winner.cfg) : null, rank ? OVR_GUARD_MIN_ : 0, { rank: rank, second: second });
-  if (rank && split === 'dev' && !acc.accept && acc.gain && st.winner.cfg.one && acc.bad.length && acc.bad.every(function (g) { return OVR_ONE_GUARDS_.indexOf(g) >= 0; })) {
+  var acc = ovAccept_(cmp, split, urt ? OVR_URTEIL_REQ_ : rank ? ovrRequired_(st.winner.cfg) : null, rank ? OVR_GUARD_MIN_ : 0,
+    { rank: rank, second: second, noFalseRise: urt });
+  if (rank && !urt && split === 'dev' && !acc.accept && acc.gain && st.winner.cfg.one && acc.bad.length && acc.bad.every(function (g) { return OVR_ONE_GUARDS_.indexOf(g) >= 0; })) {
     // Gewinn hält, aber Urteil oder Stream werden mit den neuen Kandidaten schlechter: B noch einmal mit den bisherigen
     // Kandidaten für Urteil und Stream (gleiche Fälle, Arm A bleibt)
     var cfg2 = JSON.parse(JSON.stringify(st.winner.cfg));
@@ -723,7 +730,8 @@ function ovAbPhase_(c, st, deadline, split) {
     missing: acc.missing, thin: acc.thin, second: acc.second, low: cmp.low, human: cmp.human, a: lean(v.armA.run), b: lean(v.armB.run), funnel: ovFunnelCounts_(v.armA.run.per_case, v.armB.run.per_case) };
   if (split === 'dev') st.valPer = { a: v.armA.run.per_case, b: v.armB.run.per_case };
   st[key] = { done: true };
-  if (split === 'dev') st.phase = acc.accept ? 'LOCKBOX' : 'REPORT';
+  // Urteilstest: die Lockbox ist verbraucht und die Suche unverändert, daher direkt zur Aktivierung
+  if (split === 'dev') st.phase = acc.accept ? (urt ? 'ACTIVATE' : 'LOCKBOX') : 'REPORT';
   else st.phase = acc.accept ? 'ACTIVATE' : 'REPORT';
   return (split === 'dev' ? 'Validierung' + (second ? ' (zweiter Versuch)' : '') + ': ' : 'Lockbox: ') + acc.verdict +
     (acc.thin.length ? '; mit wenigen Fällen (in der Validierung voll geprüft): ' + acc.thin.join(', ') : '');
@@ -737,11 +745,17 @@ function ovAbPhase_(c, st, deadline, split) {
  * (in der Validierung mit mindestens minN geprüft), stehen aber in thin. opts.rank: strengere Lockbox; opts.second:
  * zweiter Versuch auf dev mit p < 0,025.
  */
+// falsches „gibt es schon“ ohne jede Toleranz (Urteilstest). wish_false_dup_app (Nachbarticket statt eigenem) nicht: ein
+// nicht verlinktes echtes Duplikat im Bestand macht „gibt es schon“ dort teils richtig; es gilt die übliche Regel (Measure.gs).
+var OV_FALSE_KEYS_ = ['new_false_all', 'wish_mut_all'];
 function ovAccept_(cmp, split, required, minN, opts) {
   opts = opts || {};
   minN = minN || 0;
   var bad = cmp.guards.filter(function (g) {
-    if (g.name !== 'ms_p95') return g.bad;
+    // Urteilstest: kein einziger Fall darf neu ein falsches „gibt es schon“ bekommen (B schlechter als A). Die absolute
+    // 5-%-Grenze gilt hier nicht: denselben Fehler hat dann auch der heutige Weg, B macht es nicht schlechter.
+    if (opts.noFalseRise && OV_FALSE_KEYS_.indexOf(g.name) >= 0) return !!(g.row && g.row.worse > 0);
+    if (g.name !== 'ms_p95' && g.name !== 'ms_full_p95') return g.bad;
     return g.b > Math.max(OV_P95_MAX_, (g.a || 0) * 1.2 + 500);
   }).map(function (g) { return g.name; });
   var thin = [];

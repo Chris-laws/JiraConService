@@ -23,6 +23,11 @@
  */
 
 var OVR_QUICK_ = { lm: 'gemini-3.8-flash', ln: 30, lb: 0.5, hours: 1.5, llm: 6000, usd: 12 }; // kurzer Test: feste Variante und Grenzen
+// Urteilstest (09.12.2026): B = aktiver Weg + Urteil v2 (rq 2), gepaart auf der Entwicklungshälfte, Haupt-Kennzahl
+// „Alle Teilanforderungen gibt es schon“ mit eigenem Ticket (Gegenprobe). Gemessen ohne Listenstufe (ändert das Urteil
+// nicht, spart Zeit); aktiviert wird der volle aktive Weg mit rq 2. Fälle: w Wünsche, n Neu-Fälle.
+var OVR_URTEIL_ = { hours: 2, llm: 3000, usd: 6, w: 24, n: 12 }; // n 12: Puffer über der Mindestzahl 10 je Schutzkennzahl
+var OVR_URTEIL_REQ_ = ['wish1', 'new_false_all', 'wish_mut_all', 'wish_false_dup_app', 'new_vec_dup', 'wish_own_cited', 'ms_p95', 'ms_full_p95'];
 var OVR_HOURS_ = 16;                 // Zeitbudget des Laufs (höchstens; erwartet etwa 10 Stunden)
 var OVR_CAP_ = { llm: 30000, usd: 65 }; // harte Grenze: Gemini-Aufrufe und geschätzte Dollar (Listenpreise, vorsichtig)
 var OVR_SEL_SHARE_ = 0.4;            // höchstens dieser Anteil der Dollar-Grenze für die Auswahl; der Rest bleibt für Validierung und Lockbox
@@ -81,6 +86,14 @@ function overnightRankingStart() { return ovrStart_(false); }
 function rankingTestStart() { return ovrStart_(true); }
 
 /**
+ * Urteilstest (etwa eine Stunde): B = aktiver Weg mit Urteil v2 (ganzes Ticket statt eines Abschnitts, ganzer Wunsch als
+ * Bezug, deutsche und englische Fachwörter gleich), gepaart gegen den aktiven Weg auf der Entwicklungshälfte. Aktiviert
+ * in QAS nur, wenn „gibt es schon“ beim eigenen Ticket gesichert häufiger kommt und falsches „gibt es schon“
+ * (erfundene neue Teilanforderung, Neu-Fälle) in keinem Fall häufiger. Stand: Ov.gs → overnightStatus, Bericht: overnightReport.
+ */
+function urteilTestStart() { return ovrStart_('urteil'); }
+
+/**
  * Verlängert das Zeitbudget eines laufenden Tests oder Ranking-Laufs um OVR_EXTEND_H_ Stunden ab jetzt (die Messung
  * selbst bleibt unverändert, keine neuen Fälle). Nötig, wenn die Lockbox größer ist als geplant.
  */
@@ -119,15 +132,18 @@ function ovrStart_(quick) {
     st.base = JSON.parse(JSON.stringify(act.cfg));
     st.baseName = ovCfgName_(st.base);
     st.phase = 'R_PRE';
-    st.endAt = Date.now() + (quick ? OVR_QUICK_.hours : OVR_HOURS_) * 3600000;
-    st.cap = quick ? { llm: OVR_QUICK_.llm, usd: OVR_QUICK_.usd } : { llm: OVR_CAP_.llm, usd: OVR_CAP_.usd };
-    if (quick) st.quick = true;
+    var urt = quick === 'urteil', lim = urt ? OVR_URTEIL_ : quick ? OVR_QUICK_ : null;
+    st.endAt = Date.now() + (lim ? lim.hours : OVR_HOURS_) * 3600000;
+    st.cap = lim ? { llm: lim.llm, usd: lim.usd } : { llm: OVR_CAP_.llm, usd: OVR_CAP_.usd };
+    if (quick) st.quick = urt ? 'urteil' : true;
     st.usage.tok = {}; st.usage.usd = 0;
     if (st0) st.prevRun = { id: st0.id, phase: st0.phase };
-    ovLog_(st, (quick ? 'Kurzer Ranking-Test' : 'Ranking-Lauf') + ', Grundlage ' + st.baseName);
+    ovLog_(st, (urt ? 'Urteilstest' : quick ? 'Kurzer Ranking-Test' : 'Ranking-Lauf') + ', Grundlage ' + st.baseName);
     ovSave_(c.store, st);
   } finally { lock.releaseLock(); }
-  Logger.log(quick ? 'Kurzer Ranking-Test gestartet (etwa eine Stunde, Kosten höchstens ' + OVR_QUICK_.usd + ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.'
+  if (quick === 'urteil') Logger.log('Urteilstest gestartet (etwa 75 bis 110 Minuten, ' + (OVR_URTEIL_.w + OVR_URTEIL_.n) + ' Fälle, Kosten höchstens ' + OVR_URTEIL_.usd +
+    ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
+  else Logger.log(quick ? 'Kurzer Ranking-Test gestartet (etwa eine Stunde, Kosten höchstens ' + OVR_QUICK_.usd + ' Dollar). Stand: Ov.gs → overnightStatus, am Ende overnightReport.'
     : 'Ranking-Lauf gestartet. Er läuft allein weiter (etwa 10 Stunden, höchstens ' + OVR_HOURS_ + ' Stunden). Stand: Ov.gs → overnightStatus, am Ende overnightReport.');
   return ovRun_('weiter');
 }
@@ -154,6 +170,7 @@ function ovRankCfgValid_(cfg) {
   if (cfg.n !== undefined && !(cfg.n >= 10 && cfg.n <= 200)) return false;
   if (cfg.ln !== undefined && !(cfg.ln >= 5 && cfg.ln <= 50)) return false;
   if (cfg.lb !== undefined && !(cfg.lb >= 0 && cfg.lb <= 1)) return false;
+  if (cfg.rq !== undefined && cfg.rq !== 2) return false; // Urteil v2 (Requirements.gs)
   return cfg.one === undefined || typeof cfg.one === 'boolean';
 }
 
@@ -431,7 +448,7 @@ function ovrPre_(c, st) {
     if (!d) throw new ConfigError('Aufbau-Dateien passen nicht zum Index (Embedding-Version). Nichts geändert.');
   }
   st.ref = c.llm.model;
-  var list = (st.quick ? [st.ref, OVR_QUICK_.lm] : [st.ref].concat(OVR_POINT_MODELS_, OVR_LIST_MODELS_)).filter(function (m, i, all) { return m !== 'ref' && all.indexOf(m) === i; });
+  var list = (st.quick === 'urteil' ? [st.ref] : st.quick ? [st.ref, OVR_QUICK_.lm] : [st.ref].concat(OVR_POINT_MODELS_, OVR_LIST_MODELS_)).filter(function (m, i, all) { return m !== 'ref' && all.indexOf(m) === i; });
   var models = {};
   list.forEach(function (m) {
     // Datenresidenz: Zusatzmodelle laufen über den Endpunkt global, das Modell der App über VERTEX_LOCATION
@@ -480,7 +497,13 @@ function ovrCases_(c, st) {
   st.stamp = evalStamp_(c);
   st.sel = { at: 0, pass: 1, n: cases.length, ms: [], fail: {}, noneRun: 0, partial: {} };
   st.phase = 'R_POINT';
-  if (st.quick) {
+  if (st.quick === 'urteil') {
+    // Urteilstest: keine Auswahl; B = aktiver Weg mit Urteil v2, gepaart auf der Entwicklungshälfte (ovAbPhase_)
+    var cu = JSON.parse(JSON.stringify(st.base));
+    cu.rq = 2;
+    st.winner = { cfg: cu, name: ovCfgName_(cu), metrics: null };
+    st.phase = 'VALIDATION';
+  } else if (st.quick) {
     // kurzer Test: keine Auswahl; B = aktiver Weg plus Liste, direkt auf die neue Lockbox
     var q = st.models && st.models[OVR_QUICK_.lm];
     if (!q || !q.ok) throw new ConfigError('Listenmodell ' + OVR_QUICK_.lm + ' antwortet nicht: ' + ((q && q.note) || 'ohne Antwort'));

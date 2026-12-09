@@ -1,0 +1,164 @@
+// Urteil v2 (Requirements.gs, rq 2) und Urteilstest (OvRank.gs → urteilTestStart).
+'use strict';
+const assert = require('assert');
+const { rankWorld, BASE, phases } = require('./test-ov');
+
+/** Kleiner Container: zwei Tickets, ADFCR-1 mit Ist-Zustand im ersten und Soll-Zustand im zweiten Abschnitt. */
+function fakeC(answer, seen) {
+  const content = {
+    'jira:ADFCR-1': [[1, 'Soll-Zustand', 'Der Safety Stock wird je Store für O+G gepflegt.'], [0, 'Ist-Zustand', 'Heute gibt es keinen Sicherheitsbestand.']],
+    'jira:ADFCR-2': [[0, '', 'Leergut am Automaten zählen.']],
+  };
+  return {
+    llm: { generate: (prompt) => { seen.push(prompt); return JSON.stringify(answer(prompt)); } },
+    retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+  };
+}
+const ROW1 = { source: 'jira', doc_id: 'ADFCR-1', title: 'Sicherheitsbestand O+G', heading: 'Ist-Zustand', text: 'Heute gibt es keinen Sicherheitsbestand.' };
+const ROW2 = { source: 'jira', doc_id: 'ADFCR-2', title: 'Leergut', heading: '', text: 'Leergut am Automaten zählen.' };
+const PARTS = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {} }, { text: 'Dies soll für alle Länder gelten', fields: {} }];
+const num = (prompt, id) => Number((new RegExp('\\[(\\d+)\\] Ticket ' + id + ' ').exec(prompt) || [])[1]);
+
+module.exports = function (test) {
+  test('Urteil v2: ganzes Ticket und ganzer Wunsch im Prompt, jeder Kandidat einmal, Beleg aus einem späteren Abschnitt zählt', () => {
+    const rt = rankWorld().rt, seen = [];
+    const ans = (p) => ({ items: [
+      { part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Der Safety Stock wird je Store für O+G gepflegt.' },
+      { part: 2, verdict: 'identisch', source: num(p, 'ADFCR-2'), quote: 'Leergut am Automaten zählen.' }] });
+    const out = rt.rqMatchLlm_(fakeC(ans, seen), PARTS, [[ROW1, ROW2], [ROW1]], { rq: 2, wish: 'Ganzer Wunsch: Sicherheitsbestand für O+G, dies für alle Länder.' });
+    const p = seen[0];
+    assert.ok(/Wunsch:\nGanzer Wunsch/.test(p), 'ganzer Wunsch als Bezug');
+    assert.ok(/Safety Stock wird je Store/.test(p), 'zweiter Abschnitt des Tickets steht im Prompt');
+    assert.ok(p.indexOf('Ist-Zustand: Heute') < p.indexOf('Soll-Zustand: Der Safety'), 'Abschnitte in ihrer Reihenfolge');
+    assert.strictEqual((p.match(/\] Ticket ADFCR-1 /g) || []).length, 1, 'jeder Kandidat nur einmal');
+    assert.ok(/Sicherheitsbestand = Safety Stock/.test(p), 'deutsch-englische Fachwörter');
+    assert.strictEqual(out[0].verdict, 'identisch', JSON.stringify(out[0]));
+    assert.ok(/Safety Stock/.test(out[0].quote));
+    assert.strictEqual(out[1].verdict, 'unklar', 'Quelle nicht unter den Kandidaten dieses Teils');
+  });
+
+  test('Urteil v1 bleibt: Beleg nur im ersten Abschnitt geprüft, Zitat aus einem anderen Abschnitt heißt höchstens teilweise', () => {
+    const rt = rankWorld().rt, seen = [];
+    const ans = (p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }] });
+    const out = rt.rqMatchLlm_(fakeC(ans, seen), PARTS.slice(0, 1), [[ROW1]], {});
+    assert.ok(!/Wunsch:\n/.test(seen[0]) && !/Safety Stock wird/.test(seen[0]), 'v1 sieht nur den Abschnitt');
+    assert.strictEqual(out[0].verdict, 'teilweise');
+  });
+
+  test('Urteil v2: erfundenes Zitat wird ersetzt und heißt höchstens teilweise (Leitplanke bleibt)', () => {
+    const rt = rankWorld().rt, seen = [];
+    const ans = (p) => ({ items: [{ part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Steht so nirgends.' }] });
+    const out = rt.rqMatchLlm_(fakeC(ans, seen), PARTS.slice(0, 1), [[ROW1]], { rq: 2, wish: 'x' });
+    assert.strictEqual(out[0].verdict, 'teilweise');
+    assert.ok(out[0].quote && !/nirgends/.test(out[0].quote));
+  });
+
+  test('Urteil v2: „dies soll für alle Länder gelten“ ist nur identisch, wenn dasselbe Ticket den Gegenstand abdeckt', () => {
+    const rt = rankWorld().rt;
+    const run = (src2) => rt.rqMatchLlm_(fakeC((p) => ({ items: [
+      { part: 1, verdict: 'identisch', source: num(p, 'ADFCR-1'), quote: 'Der Safety Stock wird je Store für O+G gepflegt.' },
+      { part: 2, verdict: 'identisch', source: num(p, src2), quote: src2 === 'ADFCR-1' ? 'Der Safety Stock wird je Store für O+G gepflegt.' : 'Leergut am Automaten zählen.' }] }), []),
+    PARTS, [[ROW1, ROW2], [ROW1, ROW2]], { rq: 2, wish: 'w' });
+    assert.deepStrictEqual(run('ADFCR-1').map((x) => x.verdict), ['identisch', 'identisch']);
+    const other = run('ADFCR-2');
+    assert.deepStrictEqual(other.map((x) => x.verdict), ['identisch', 'teilweise'], 'Bezugsteil in einem anderen Ticket');
+    assert.ok(rt.RQ_REF_RX_.test('Das soll auch für Österreich gelten') && !rt.RQ_REF_RX_.test('Das Bestellsystem soll Feiertage kennen'));
+  });
+
+  test('Belege ohne HTML: als Text kodierte Tags (Jira) verschwinden aus Beleg und Prompt', () => {
+    const rt = rankWorld().rt, seen = [];
+    const row = { source: 'jira', doc_id: 'ADFCR-3', title: 'T', heading: '', text: '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag.&lt;/p&gt;' };
+    const out = rt.rqMatchLlm_({ llm: { generate: (p) => { seen.push(p); return JSON.stringify({ items: [{ part: 1, verdict: 'teilweise', source: 1, quote: 'falsch' }] }); } } },
+      [{ text: 'Feiertage je Land im Bestellvorschlag', fields: {} }], [[row]], { rq: 2, wish: 'w' });
+    assert.ok(!/dir=|&lt;|<p/.test(seen[0]), seen[0]);
+    assert.strictEqual(out[0].quote, 'Feiertage je Land im Bestellvorschlag.');
+    assert.strictEqual(rt.rqPlain_('&lt;p dir=&quot;auto&quot;&gt;Hallo&lt;/p&gt;'), 'Hallo');
+    assert.strictEqual(rt.rqPlain_('Pfad /api/<storeId>/orders, a<b und c>d'), 'Pfad /api/<storeId>/orders, a<b und c>d', 'Platzhalter bleiben');
+    assert.strictEqual(rt.htmlToText_('Platzhalter &lt;Filialnummer&gt;'), 'Platzhalter <Filialnummer>', 'Einlesen unverändert');
+  });
+
+  test('Urteil v2: gefundener Abschnitt hinter 1500 Zeichen steht trotzdem im Prompt, Überschrift nur einmal', () => {
+    const rt = rankWorld().rt, seen = [], ist = 'Ist-Zustand\n' + 'Heute läuft alles von Hand. '.repeat(70);
+    const c = { llm: { generate: (p) => { seen.push(p); return JSON.stringify({ items: [{ part: 1, verdict: 'kein_treffer' }] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: () => ({ 'jira:ADFCR-9': [[0, 'Ist-Zustand', ist], [1, 'Ist-Zustand', '… von Hand. Mehr Text.'], [2, 'Soll-Zustand', 'Soll-Zustand\nDer Safety Stock wird je Store gepflegt.']] }) } }] } };
+    rt.rqMatchLlm_(c, PARTS.slice(0, 1), [[{ source: 'jira', doc_id: 'ADFCR-9', title: 'T', chunk_no: 2, text: 'x' }]], { rq: 2, wish: 'w' });
+    assert.ok(/Safety Stock wird je Store/.test(seen[0]), 'Leitabschnitt im Prompt');
+    assert.ok(seen[0].indexOf('Ist-Zustand: Ist-Zustand') < 0 || (seen[0].match(/Ist-Zustand: /g) || []).length === 1, 'Überschrift nicht je Stück wiederholt');
+  });
+
+  test('Annahme Urteilstest: 1 neuer und 1 behobener falscher Fall lehnt ab (kein Fall darf neu dazukommen)', () => {
+    const rt = rankWorld().rt;
+    const cmp = { main: { better: 9, worse: 0, p: 0.004, n: 20 }, guards: [{ name: 'new_false_all', row: { n: 12, worse: 1, better: 1, p: 1, b: 0.08 }, bad: true }] };
+    assert.ok(!rt.ovAccept_(cmp, 'dev', [], 0, { noFalseRise: true }).accept);
+    cmp.guards[0].row = { n: 12, worse: 0, better: 0, p: 1, b: 0.08 }; // derselbe Fehler in A und B: nicht schlechter, absolute Grenze gilt hier nicht
+    assert.ok(rt.ovAccept_(cmp, 'dev', [], 0, { noFalseRise: true }).accept);
+  });
+
+  test('Einstellung: rq 2 gültig und im Namen, rq 3 ungültig', () => {
+    assert.ok(!rankWorld().rt.ovCfgValid_(Object.assign({}, BASE, { rq: 1 })), 'nur rq 2 gibt es');
+    const rt = rankWorld().rt;
+    assert.ok(rt.ovCfgValid_(Object.assign({}, BASE, { rq: 2 })));
+    assert.ok(!rt.ovCfgValid_(Object.assign({}, BASE, { rq: 3 })));
+    assert.ok(/\|rq2$/.test(rt.ovCfgName_(Object.assign({}, BASE, { rq: 2 }))));
+  });
+
+  test('Annahme Urteilstest: ein Fall mehr mit falschem „gibt es schon“ lehnt ab, auch ohne Signifikanz', () => {
+    const rt = rankWorld().rt;
+    const row = (worse, better) => ({ n: 20, worse, better, p: 1 });
+    const cmp = { main: { better: 9, worse: 0, p: 0.004, n: 20 }, guards: [{ name: 'wish_mut_all', row: row(1, 0), bad: false }, { name: 'new_false_all', row: row(0, 0), bad: false }] };
+    assert.ok(rt.ovAccept_(cmp, 'dev', [], 0, {}).accept, 'ohne die Regel angenommen');
+    const acc = rt.ovAccept_(cmp, 'dev', [], 0, { noFalseRise: true });
+    assert.ok(!acc.accept && acc.bad.includes('wish_mut_all'), JSON.stringify(acc));
+  });
+
+  test('Urteilstest: ohne Auswahl und Lockbox, Arme ohne Listenstufe, nur Wünsche und Neu-Fälle mit Gegenprobe, Bericht teilbar', () => {
+    const w = rankWorld(), rt = w.rt;
+    const act = w.file('reqalign-ov-active.json');
+    act.cfg = Object.assign({}, BASE, { lm: 'gemini-3.8-flash', ln: 30, lb: 0.5 });
+    const store = rt.buildContainer().store; store.write_('reqalign-ov-active.json', act); store.save();
+    rt.CacheService.getScriptCache().remove('ov:active');
+    // eine erfundene Teilanforderung, die in der Testwelt kein Ticket abdeckt: Gegenprobe sauber, Annahme möglich
+    rt.EVAL_MUTATIONS_REAL_ = ['Außerdem muss jede Abweichung automatisch als Comic im Intranet veröffentlicht werden.'];
+    rt.OVR_URTEIL_.w = 60; // Testwelt: nur Wünsche mit Land sind eindeutig abgedeckt, dafür braucht es mehr Fälle
+    rt.urteilTestStart();
+    const st = w.run(400).st, ph = phases(st);
+    assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
+    assert.ok(!st.error, st.error);
+    assert.strictEqual(st.quick, 'urteil');
+    assert.ok(ph.includes('VALIDATION') && !ph.includes('LOCKBOX') && !ph.includes('R_POINT'), ph.join(' '));
+    assert.strictEqual(st.winner.cfg.rq, 2);
+    assert.strictEqual(st.winner.cfg.lm, 'gemini-3.8-flash', 'aktiviert würde der volle aktive Weg');
+    // Messung ohne Listenstufe; nur der Integrationstest der Aktivierung (zwei Suchen) nutzt den vollen Weg mit Liste
+    assert.ok((w.log.models['gemini-3.8-flash'] || 0) <= 4, 'Messung ohne Listenstufe: ' + JSON.stringify(w.log.models));
+    const r = st.valResult;
+    assert.strictEqual(r.main.key, 'wish_own_all');
+    assert.strictEqual(r.b.cases, rt.OVR_URTEIL_.w + rt.OVR_URTEIL_.n, 'nur die gewählten Fälle');
+    assert.ok(typeof r.b.metrics.wish_own_all === 'number' && typeof r.b.metrics.new_false_all === 'number', JSON.stringify(r.b.metrics));
+    assert.ok(w.log.prompts.some((p) => /Prüfe für jede Teilanforderung eines Wunsches/.test(p)), 'Arm B nutzt Urteil v2');
+    const now = w.file('reqalign-ov-active.json');
+    assert.ok(r.accept && r.main.better > r.main.worse, r.verdict);
+    assert.ok(ph.includes('ACTIVATE'), ph.join(' '));
+    assert.strictEqual(now.cfg.rq, 2);
+    assert.strictEqual(now.cfg.lm, 'gemini-3.8-flash', 'aktiv ist der volle Weg mit Liste und Urteil v2');
+    assert.strictEqual(now.prev.cfg.lm, 'gemini-3.8-flash', 'Rückweg auf den Stand davor');
+    assert.strictEqual(now.prev.cfg.rq, undefined);
+    const text = rt.overnightReport();
+    assert.ok(/Urteilstest/.test(text) && /wish own all A/.test(text), text);
+    assert.strictEqual(rt.diagSelfCheck_(text.split('\n\n')[0]).replaced, 0, text);
+  });
+
+  test('Urteilstest: Urteil v2 sagt bei einer erfundenen Teilanforderung einmal mehr „gibt es schon“: abgelehnt, nichts aktiviert', () => {
+    const w = rankWorld(), rt = w.rt;
+    const act0 = JSON.stringify(w.file('reqalign-ov-active.json'));
+    rt.OVR_URTEIL_.w = 60;
+    // die Zusatzanforderung deckt in der Testwelt ein anderes Ticket (Excel): v2 sagt dann beim Wunsch samt Zusatz „gibt es schon“
+    rt.EVAL_MUTATIONS_REAL_ = ['Außerdem wollen wir das in Excel haben.'];
+    rt.urteilTestStart();
+    const st = w.run(400).st, r = st.valResult;
+    assert.strictEqual(st.phase, 'DONE');
+    assert.ok(r.main.better > r.main.worse, 'Gewinn bei der Haupt-Kennzahl');
+    assert.ok(!r.accept && /wish_mut_all/.test(r.verdict), r.verdict);
+    assert.ok(!phases(st).includes('ACTIVATE'));
+    assert.strictEqual(JSON.stringify(w.file('reqalign-ov-active.json')), act0);
+  });
+};

@@ -21,7 +21,7 @@
       hs_req: ['Anforderung: 1 Kriterium', 'Anforderung: {n} Kriterien'], hs_gap: ['Test: 1 Lücke', 'Test: {n} Lücken'], hs_ok: 'Test: alles abgedeckt',
       st_sources: 'Quellen', st_split: 'Zerlegen', st_search: 'Suchen', st_rank: 'Sortieren', st_answer: 'Antworten', st_run: 'läuft', st_done: 'erledigt',
       st_parts: ['1 Teilanforderung', '{n} Teilanforderungen'], st_spots: ['1 Stelle', '{n} Stellen'], st_hits: ['1 Treffer', '{n} Treffer'],
-      map_title: 'Wo das im Bestand liegt', map_near: 'sehr ähnlich', map_mid: 'ähnlich', map_far: 'entfernt', map_you: 'deine Anforderung', map_alt: 'Karte der Treffer nach Ähnlichkeit zur Anforderung. Am nächsten: {list}.', map_none: 'Keine Treffer für die Karte.',
+      map_title: 'Wo das im Bestand liegt', map_you: 'deine Anforderung', map_alt: 'Karte der Treffer nach Ähnlichkeit zur Anforderung. Am nächsten: {list}.', map_none: 'Keine Treffer für die Karte.',
       chip_q_red: 'So nicht testbar', chip_q_yellow: 'Noch unscharf', chip_q_ok: 'Testbar', chip_q_none: 'Ohne Kriterien',
       q_red: ['1 Stelle ist nicht testbar', '{n} Stellen sind nicht testbar'], q_yellow: ['1 ist unscharf', '{n} sind unscharf'], q_yellow_only: ['1 Stelle ist unscharf', '{n} Stellen sind unscharf'],
       q_ok: 'Die Anforderung ist testbar.', q_none: 'Es fehlen Akzeptanzkriterien.', q_title: 'Prüfung', q_tag_red: 'Nicht testbar', q_tag_yellow: 'Unscharf', q_suggest: 'Vorschlag: {s}',
@@ -102,7 +102,7 @@
       hs_req: ['Requirement: 1 criterion', 'Requirement: {n} criteria'], hs_gap: ['Test: 1 gap', 'Test: {n} gaps'], hs_ok: 'Test: all covered',
       st_sources: 'Sources', st_split: 'Split', st_search: 'Search', st_rank: 'Rank', st_answer: 'Answer', st_run: 'running', st_done: 'done',
       st_parts: ['1 part', '{n} parts'], st_spots: ['1 passage', '{n} passages'], st_hits: ['1 hit', '{n} hits'],
-      map_title: 'Where it sits in the data', map_near: 'very similar', map_mid: 'similar', map_far: 'distant', map_you: 'your requirement', map_alt: 'Map of hits by similarity to the requirement. Closest: {list}.', map_none: 'No hits for the map.',
+      map_title: 'Where it sits in the data', map_you: 'your requirement', map_alt: 'Map of hits by similarity to the requirement. Closest: {list}.', map_none: 'No hits for the map.',
       chip_q_red: 'Not testable yet', chip_q_yellow: 'Still vague', chip_q_ok: 'Testable', chip_q_none: 'No criteria',
       q_red: ['1 passage is not testable', '{n} passages are not testable'], q_yellow: ['1 is vague', '{n} are vague'], q_yellow_only: ['1 passage is vague', '{n} passages are vague'],
       q_ok: 'The requirement is testable.', q_none: 'Acceptance criteria are missing.', q_title: 'Check', q_tag_red: 'Not testable', q_tag_yellow: 'Vague', q_suggest: 'Suggestion: {s}',
@@ -575,7 +575,8 @@
       var a = (i < 4 ? [35, 215, 145, 325][i] : i * 137.5 + 20) * Math.PI / 180;
       return { h: h, i: i, k: k, x: (50 + Math.cos(a) * d * 1.1).toFixed(1), y: (50 + Math.sin(a) * d * .95).toFixed(1) };
     });
-    var rings = [[22, 'map_near'], [32, 'map_mid'], [42, 'map_far']];
+    // Jeder Ring umschließt die Treffer seiner Stufe (Bänder oben): innen Duplikat, dann sehr ähnlich, außen verwandt
+    var rings = [[22, 'duplicate'], [32, 'similar'], [42, 'related']];
     var svg = rings.map(function (g) { return '<ellipse cx="50" cy="50" rx="' + g[0] * 1.1 + '" ry="' + g[0] * .95 + '" fill="none" stroke="var(--line-strong)" stroke-dasharray="3 6" vector-effect="non-scaling-stroke"/>'; }).join('');
     var top = pts.slice(0, 4);
     svg += top.map(function (p) { return '<line x1="50" y1="50" x2="' + p.x + '" y2="' + p.y + '" stroke="var(--' + col[p.k] + ')" stroke-width="1.5" vector-effect="non-scaling-stroke"/>'; }).join('');

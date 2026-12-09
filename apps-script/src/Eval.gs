@@ -59,6 +59,15 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
 var EVAL_PROBE_WISH_ = 30;  // Wünsche: Urteil mit eigenem Ticket und mit einer erfundenen neuen Teilanforderung
 var EVAL_PROBE_DUP_ = 20;   // Duplikat-Paare: Urteil gegen den Bestand mit dem verlinkten Partner
 // Erfundene, klar neue Teilanforderungen (fest, nicht aus dem Bestand); je Fall eine, über den Fingerabdruck gewählt.
+// Urteilstest (09.12.): plausible Zusätze, die ein vorhandenes Ticket fast nie mit abdeckt (neue Funktion im selben Umfeld).
+// Die absurden Zusätze unten erkennt jedes Urteil; diese prüfen, ob ein großzügigeres Urteil sie übersieht.
+var EVAL_MUTATIONS_REAL_ = [
+  'Zusätzlich soll die Ansicht eine Spalte mit dem Absatz der Vorjahreswoche je Filiale zeigen und danach sortierbar sein.',
+  'Außerdem soll jede Änderung eine Freigabe durch die Bereichsleitung brauchen, bevor sie wirksam wird.',
+  'Zusätzlich sollen die Werte jeden Morgen als Excel-Datei an die zuständigen Disponenten verschickt werden.',
+  'Außerdem soll das System bei Abweichungen über 20 Prozent automatisch eine Aufgabe für die Filiale anlegen.',
+  'Zusätzlich soll jede Änderung mit Benutzer, Zeitpunkt und altem Wert in einem Protokoll nachvollziehbar sein.'
+];
 var EVAL_MUTATIONS_ = [
   'Zusätzlich soll jede Änderung als Sprachnachricht auf die Smartwatch der Marktleitung geschickt werden.',
   'Außerdem sollen Lieferanten das Ergebnis in einer eigenen App mit einer Augmented-Reality-Ansicht des Lagers sehen.',
@@ -72,8 +81,20 @@ var EVAL_MUTATIONS_ = [
   'Außerdem sollen alle Daten zusätzlich als Morsecode an die Zentrale gefunkt werden.'];
 
 /** Wunsch mit einer erfundenen neuen Teilanforderung am Ende (wie ein nachgeschobener Zusatz). */
-function evalMutate_(cs) {
-  return String(cs.text).replace(/[.!?\s]*$/, '.') + ' ' + EVAL_MUTATIONS_[textHash_('mut:' + cs.id).charCodeAt(1) % EVAL_MUTATIONS_.length];
+function evalMutate_(cs, real) {
+  var list = real ? EVAL_MUTATIONS_REAL_ : EVAL_MUTATIONS_;
+  return String(cs.text).replace(/[.!?\s]*$/, '.') + ' ' + list[textHash_('mut:' + cs.id).charCodeAt(1) % list.length];
+}
+
+/** Zerlegung des abgewandelten Wunsches einmal je Text (Script-Cache): beide Arme urteilen über dieselben Teile. */
+function evalMutParts_(c, text) {
+  var cache = CacheService.getScriptCache(), key = 'evmut:' + textHash_(text), raw = null;
+  try { raw = cache.get(key); } catch (e) { raw = null; }
+  if (raw) { try { return JSON.parse(raw); } catch (e2) { /* neu zerlegen */ } }
+  var parts = null;
+  try { parts = rqSplitLlm_(c, text); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; return null; }
+  try { cache.put(key, JSON.stringify(parts), 21600); } catch (e3) { /* egal */ }
+  return parts;
 }
 
 /**
@@ -471,6 +492,14 @@ function evalRun_(c, opts) {
   var started = Date.now(), deadline = opts.deadline || started + EVAL_SECONDS_ * 1000;
   var built = opts.built || c.corpus.build_();
   var set = opts.split === 'lockbox4' ? evalCaseSetV4_(c, built) : opts.split ? evalCaseSetV3_(c, built, opts.split) : evalCaseSet_(c, built, opts.max || EVAL_CASES_), cases = set.cases, streamsSeen = {};
+  if (opts.pick) { // nur diese Arten, je Art gleichmäßig gestreut, in der Reihenfolge der Fallmenge (Urteilstest)
+    var keep = {};
+    Object.keys(opts.pick).forEach(function (kd) {
+      var of = cases.filter(function (x) { return x.kind === kd; }), m = Math.min(of.length, opts.pick[kd]);
+      for (var pi = 0; pi < m; pi++) keep[of[Math.floor(pi * of.length / m)].id] = true;
+    });
+    cases = cases.filter(function (x) { return keep[x.id]; });
+  }
   if (opts.limit && cases.length > opts.limit) { // gleichmäßig gestreute Auswahl, gleich für beide Arme
     var all0 = cases; cases = [];
     for (var li = 0; li < opts.limit; li++) cases.push(all0[Math.floor(li * all0.length / opts.limit)]);
@@ -501,7 +530,7 @@ function evalRun_(c, opts) {
   var probe = {}, probeW = 0, probeD = 0;
   if (opts.probe && opts.split && withVerdict) {
     cases.forEach(function (x) {
-      if (x.wish && x.from && probeW < EVAL_PROBE_WISH_) { probe[x.id] = 'w'; probeW += 1; }
+      if (x.wish && x.from && (opts.probeAll || probeW < EVAL_PROBE_WISH_)) { probe[x.id] = 'w'; probeW += 1; }
       else if (!x.wish && x.gold && probeD < EVAL_PROBE_DUP_ && Object.keys(x.gold).some(function (k) { return x.gold[k] === 2; })) { probe[x.id] = 'd'; probeD += 1; }
     });
   }
@@ -568,7 +597,9 @@ function evalRun_(c, opts) {
     if (!rerankUsed || rr.used !== 'none') rerankUsed = rr.used;
     var ranked = hits.map(function (h) { return h.source + ':' + h.id; }), cand = found.candidates || [];
     // Zerlegung aus der Suche an das Urteil geben, wie in der App (kein zweiter Aufruf)
-    var vo = function (o) { if (ovr && ovr.ch.parts && ovr.ch.parts.length) o.parts = ovr.ch.parts; return o; };
+    // Urteil v2 (rq) der gemessenen Einstellung, wie in der App (Rag.gs)
+    var rqo = function (o) { if (opts.ov && opts.ov.rq) o.rq = opts.ov.rq; return o; };
+    var vo = function (o) { if (ovr && ovr.ch.parts && ovr.ch.parts.length) o.parts = ovr.ch.parts; return rqo(o); };
     var full = function (tv) { fullTimes.push(times[times.length - 1] + Date.now() - tv); }; // Suche plus Urteil: Wartezeit in der App
     // Die App zeigt auch den Stream: seine Zeit gehört in jede Wartezeit dieses Falls (End-zu-End)
     var streamMs = function (ts) { var d = Date.now() - ts; for (var fi = full0; fi < fullTimes.length; fi++) fullTimes[fi] += d; };
@@ -601,7 +632,7 @@ function evalRun_(c, opts) {
         add({ wish_false_dup: held.length && held[0].level === 'duplicate' ? 1 : 0,
           wish_holdout_new: held.some(function (h) { return h.level === 'duplicate' || h.level === 'similar'; }) ? 0 : 1 });
         // Das Urteil, das die App zeigt: Teilanforderungen gegen die Treffer ohne das eigene Ticket (auch in den Suchen je Teil).
-        if (opts.verdict !== false && mode === 'neu' && opts.set !== 3) { // Fallmenge 3: Schutz über die Neu-Fälle und die Gegenprobe
+        if (opts.verdict !== false && mode === 'neu' && (opts.set !== 3 || opts.probeAll)) { // Fallmenge 3: Schutz über die Neu-Fälle und die Gegenprobe
           var heldRows = rr.rows.filter(function (r) { return !(r.source === 'jira' && r.doc_id === cs.from); });
           try {
             var tv = Date.now(), pts = requirementsAnalyse_(c, cs.text, heldRows, held, RAG_SOURCES_, vo({ exclude: ['jira:' + cs.from] })), st = pts.overall.state;
@@ -625,7 +656,8 @@ function evalRun_(c, opts) {
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
           add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0, wish_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
-          var mut = requirementsAnalyse_(c, evalMutate_(cs), rr.orig, hits, RAG_SOURCES_, {});
+          var mt = evalMutate_(cs, opts.probeAll), mp = opts.probeAll ? evalMutParts_(c, mt) : null;
+          var mut = requirementsAnalyse_(c, mt, rr.orig, hits, RAG_SOURCES_, rqo(mp ? { parts: mp } : {}));
           add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0 });
         } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
       }

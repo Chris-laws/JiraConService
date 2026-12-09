@@ -124,19 +124,19 @@ module.exports = function (test) {
   });
 
   // ---------- Laufzeit: ms_full_p95 wird gemessen, langsame Variante scheitert ----------
-  test('Härtung 4: Laufzeit Ende zu Ende (ms_full_p95) wird gemessen; eine Variante mit 4 s je Aufruf an ihr Modell scheitert an der Laufzeit-Schutzkennzahl', () => {
+  test('Härtung 4: Laufzeit Ende zu Ende (ms_full_p95) wird gemessen; eine Variante mit 40 s je Aufruf an ihr Modell (über der Grenze von 30 s) scheitert an der Laufzeit-Schutzkennzahl', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     rt.measureNoLimit_(c); // wie die Messung im Lauf: kein Tageslimit für KI-Aufrufe
-    // künstliche Uhr in der Laufzeit: jeder Aufruf (oder parallele Block) mit dem langsamen Modell kostet 4 s
+    // künstliche Uhr in der Laufzeit: jeder Aufruf (oder parallele Block) mit dem langsamen Modell kostet 40 s
     const D = vm.runInContext('Date', rt), now0 = D.now;
     let skew = 0, slow = 0;
     D.now = () => now0.call(D) + skew;
     tapGemini(rt, {
       onCall: (m) => { if (m === NEU) slow += 1; },
-      onBatch: (models) => { if (models.indexOf(NEU) >= 0) skew += 4000; },
+      onBatch: (models) => { if (models.indexOf(NEU) >= 0) skew += 40000; },
     });
     const uf = rt.UrlFetchApp, f1 = uf.fetch;
-    uf.fetch = (url, req) => { if (modelOf(url) === NEU) skew += 4000; return f1(url, req); };
+    uf.fetch = (url, req) => { if (modelOf(url) === NEU) skew += 40000; return f1(url, req); };
     try {
       const cfgB = Object.assign({}, BASE, { rv: 2, rm: NEU, one: true });
       const v = { split: 'dev', probe: true, ov: cfgB, ovA: BASE, fp: null, limit: 40 };

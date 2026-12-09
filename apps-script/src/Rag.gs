@@ -201,7 +201,9 @@ function ragAnalyse_(c, text, modus, opts) {
   var tVerdict = Date.now();
   // Das Urteil bekommt die ursprünglichen Kandidaten (wie vor der Erweiterung) und die schon gemachte Zerlegung: sein
   // Ergebnis ändert sich dadurch nicht, die Paket-4-Messung seiner Schutzkennzahlen gilt weiter.
-  var points = requirementsAnalyse_(c, text, origRows, hits, sources, parts ? { parts: parts } : {});
+  var vOpts = parts ? { parts: parts } : {};
+  if (ov && ov.cfg && ov.cfg.rq) vOpts.rq = ov.cfg.rq; // Urteil v2 (Requirements.gs), mit dem Suchweg validiert und aktiviert
+  var points = requirementsAnalyse_(c, text, origRows, hits, sources, vOpts);
   timing.verdict = Date.now() - tVerdict;
   Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
   var backed = {};

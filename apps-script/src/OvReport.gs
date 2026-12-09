@@ -32,10 +32,11 @@ var OV_T_ = {
   rat: 'Die Wirkung schätzt die Lockbox die sind auf dev durch verzerrt erwartete minus Prozentpunkte Intervall Wilson Unterschied unter den ' +
     'Obergrenze diesem Kandidatenkreis höchstens erste damit erreichbar strengere Schwelle Versuch dünn nur geprüft Abgleich früheren ' +
     'abweichend unbekannt getrennt sicher ohne Stream Duplikat abgebrochene Etappen Endpunkt global regional Datenresidenz läuft ' +
+    'Haupt Kennzahl eigenem gepaart Urteil Urteils prüft ganzem Ticket Wunsch Urteilstest Gegenprobe abgedeckt rq rq2 Entwicklungshälfte ' +
     'aktive bleibt feste Variante Kurztest ohne Kostengrenze vorzeitig beendet am Teurerer Reranker verworfen weniger als Prozentpunkte besser der beste nicht teurere Betriebskosten Anfrage Anfragen gemessenen Cent Tag etwa Monat übrige Suche Gewinner mit dem Teilantworten bewertete bewertet nicht alle Kandidaten Listen Schritt genähert Übergabe Notiz gesetzte Felder Feld Bedeutung ' +
     'Rückweg stellt Stand vor dem Lauf her Ov gs Version Rang Plätze ordnet gegenüber Einzelwerten ersetzt alten zweiten so viele ' +
     'fehlt Mischung Anteil Einstellung mit Erster zweiter gemeinsamem gemeinsamen Danach erst echt v Fällen jederzeit aktiven mindestens aktivierte über',
-  keys: 'rv rm a n lm ln lb one',
+  keys: 'rv rm a n lm ln lb one rq',
   // Bedeutung der Felder einer Ranking-Einstellung (Übergabe-Notiz); steht hier, damit die Wörter zur Selbstprüfung zählen
   km: {
     rv: 'Version des Reranker Prompts: 1 bisheriger, 2 neuer Prompt mit Wunschkarte und Teilanforderungen',
@@ -45,7 +46,8 @@ var OV_T_ = {
     lm: 'Modell der zweiten Stufe Liste; fehlt es, gibt es keine zweite Stufe',
     ln: 'so viele Plätze ordnet die zweite Stufe',
     lb: 'Gewicht der zweiten Stufe gegenüber den Einzelwerten',
-    one: 'gemeinsamer Suchweg für Urteil und Stream; ersetzt den alten zweiten Reranker'
+    one: 'gemeinsamer Suchweg für Urteil und Stream; ersetzt den alten zweiten Reranker',
+    rq: 'Version des Urteils: 2 prüft mit ganzem Ticket und ganzem Wunsch'
   }
 };
 
@@ -62,7 +64,7 @@ function ovRankWords_(cfg) {
   var num = function (x) { return String(x).replace('.', ','); };
   return (cfg.rv === 2 ? 'neuer Prompt' : 'bisheriger Prompt') + ', Modell ' + (cfg.rm || 'der App') + ', ' + (cfg.n || OV_GEMINI_TOP_) + ' Plätze' +
     (cfg.a ? ', Mischung Fusion ' + num(cfg.a) : '') + (cfg.lm ? ', zweite Stufe Liste ' + cfg.lm + ' ' + (cfg.ln || OVR_LN_) + ' Plätze Gewicht ' + num(cfg.lb === undefined ? 1 : cfg.lb) : '') +
-    (cfg.one ? ', gemeinsamer Suchweg für Urteil und Stream' : '');
+    (cfg.one ? ', gemeinsamer Suchweg für Urteil und Stream' : '') + (cfg.rq === 2 ? ', Urteil mit ganzem Ticket und ganzem Wunsch' : '');
 }
 
 var OV_STATUS_PRIVATE_ = 'ACHTUNG: Dieser Status enthält Roh-Fehlertexte und Protokollzeilen ohne Selbstprüfung. Nicht teilen. Teilbar ist nur der Bericht (Ov.gs → overnightReport).';
@@ -159,7 +161,9 @@ function ovAbText_(L, name, r) {
   if (!r) return;
   var m = r.main || {}, a = r.a.metrics || {}, b = r.b.metrics || {}, p = function (x) { return typeof x === 'number' ? x.toFixed(3).replace('.', ',') : 'kein Wert'; };
   L.push(name + ': ' + r.verdict);
-  L.push('  wish10 A ' + ovP_(a.wish10) + ', B ' + ovP_(b.wish10) + '; besser ' + m.better + ', schlechter ' + m.worse + ', p ' + p(m.p));
+  var mk = m.key || 'wish10'; // Haupt-Kennzahl (Urteilstest: wish own all)
+  L.push('  ' + mk.replace(/_/g, ' ') + ' A ' + ovP_(a[mk]) + ', B ' + ovP_(b[mk]) + '; besser ' + m.better + ', schlechter ' + m.worse + ', p ' + p(m.p));
+  if (mk !== 'wish10') L.push('  wish10 A ' + ovP_(a.wish10) + ', B ' + ovP_(b.wish10));
   L.push('  wish1 A ' + ovP_(a.wish1) + ', B ' + ovP_(b.wish1) + '; dup10 A ' + ovP_(a.dup_recall10) + ', B ' + ovP_(b.dup_recall10) +
     '; stream wrong A ' + ovP_(a.stream_wrong) + ', B ' + ovP_(b.stream_wrong) + '; new false all A ' + ovP_(a.new_false_all) + ', B ' + ovP_(b.new_false_all));
   if (typeof a.wish_own_cited === 'number' || typeof b.wish_own_cited === 'number') L.push('  wish own cited A ' + ovP_(a.wish_own_cited) + ', B ' + ovP_(b.wish_own_cited) +
@@ -201,7 +205,8 @@ function ovRankReportText_(st, interim) {
       (qw !== null ? ', Gewinner ' + cent(qw) + ' Cent' : '') + '. Bei ' + OVR_LOAD_DAY_ + ' Anfragen am Tag etwa ' + mon(qb) + ' Dollar im Monat' +
       (qw !== null ? ' heute, ' + mon(qw) + ' Dollar mit dem Gewinner' : '') + ' (ohne Einbettung und übrige Gemini-Aufrufe der Suche)');
   }
-  if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
+  if (st.quick === 'urteil') L.push('Urteilstest: feste Variante, ohne Auswahl, gepaart auf der Entwicklungshälfte, Haupt Kennzahl Gegenprobe abgedeckt mit eigenem Ticket');
+  else if (st.quick) L.push('Kurztest: feste Variante, ohne Auswahl, nur Lockbox');
   if (st.cases && !st.quick) L.push('Fälle Auswahl Entwicklungshälfte: ' + st.cases.w + ' Wünsche, ' + st.cases.d + ' Duplikat Paare');
   if (st.lock4) {
     var k4 = st.lock4.kinds, i4 = st.lock4.info;

@@ -411,7 +411,7 @@ function qualAbStage_(c, state) {
   var A = state.armA || (state.armA = { from: 0, carry: null, run: null }), B = state.armB || (state.armB = { from: 0, carry: null, run: null });
   var stopped = '', planned = null;
   var step = function (arm, other, isB, to, deadline) {
-    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, limit: state.limit || 0, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
+    var run = evalRun_(c, { mode: 'neu', max: QUAL_CASES_, limit: state.limit || 0, pick: state.pick || null, probeAll: !!state.probeAll, split: state.split, from: arm.from, carry: arm.carry, fp: state.fp || null, probe: state.probe !== false,
       set: 3, funnel: true, to: to, save: false, deadline: deadline, ov: isB ? state.ov : state.ovA, strict: true, label: 'Nachtlauf ' + (isB ? 'B neu' : state.ovA ? 'A aktiv' : 'A heute') });
     if (run.restarted || (state.fp && run.case_fp !== state.fp)) { other.from = 0; other.carry = null; other.run = null; }
     state.fp = run.case_fp; planned = run.planned;
@@ -419,7 +419,7 @@ function qualAbStage_(c, state) {
     if (run.stopped) stopped = run.stopped;
   };
   if (B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
-  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2);
+  if (!stopped && B.from >= A.from && (planned === null || A.from < planned)) step(A, B, false, null, Math.min(+QUAL_DEADLINE_, Date.now() + Math.max(0, QUAL_DEADLINE_ - Date.now()) / 2 + 2 * EVAL_VERDICT_RESERVE_MS_));
   if (!stopped && B.from < A.from) step(B, A, true, A.from, QUAL_DEADLINE_);
   planned = planned === null ? (A.run ? A.run.planned : 0) : planned;
   var done = !stopped && planned > 0 && A.from >= planned && B.from >= planned;
@@ -533,10 +533,10 @@ function qualP4Count_(pa, pb, kind, key, lower, keep) {
   return { key: key, kind: kind, n: n, a: n ? sa / n : null, b: n ? sb / n : null, better: b, worse: w, p: qualSignP_(b, w) };
 }
 
-function qualPaired3_(ra, rb) {
+function qualPaired3_(ra, rb, mainKey) { // mainKey: Haupt-Kennzahl der Wünsche (ohne: wish10; Urteilstest: wish_own_all)
   var pa = (ra && ra.per_case) || {}, pb = (rb && rb.per_case) || {}, skipped = 0;
   Object.keys(pa).forEach(function (id) { if (pb[id] && pa[id]._u !== pb[id]._u) skipped += 1; });
-  var main = qualP4Count_(pa, pb, 'w', 'wish10', false);
+  var main = qualP4Count_(pa, pb, 'w', mainKey || 'wish10', false);
   var worse = function (r) { return r.n > 0 && r.worse > r.better && r.p < 0.1; };
   var guards = [];
   var g = function (name, r, bad) { guards.push({ name: name, row: r, bad: !!bad }); };
@@ -549,6 +549,8 @@ function qualPaired3_(ra, rb) {
   // Ranking-Lauf (OvRank.gs): Stream der Wünsche, Erkennung vorhandener Teilanforderungen (Urteil zitiert das eigene Ticket)
   var ws = qualP4Count_(pa, pb, 'w', 'wish_stream_wrong', true); g('wish_stream_wrong', ws, worse(ws));
   var oc = qualP4Count_(pa, pb, 'w', 'wish_own_cited', false); g('wish_own_cited', oc, worse(oc));
+  // Urteilstest: App-Urteil ohne das eigene Ticket („gibt es schon“ mit einem Nachbarticket), nur wenn gemessen
+  var fd = qualP4Count_(pa, pb, 'w', 'wish_false_dup_app', true); if (fd.n) g('wish_false_dup_app', fd, worse(fd));
   var pA = ra && ra.metrics ? ra.metrics.ms_p95 : null, pB = rb && rb.metrics ? rb.metrics.ms_p95 : null;
   guards.push({ name: 'ms_p95', a: pA, b: pB, bad: typeof pA === 'number' && typeof pB === 'number' && pB > pA * 1.2 + 500 });
   var fA = ra && ra.metrics ? ra.metrics.ms_full_p95 : null, fB = rb && rb.metrics ? rb.metrics.ms_full_p95 : null;
@@ -556,8 +558,8 @@ function qualPaired3_(ra, rb) {
   // Gegenprobe: unterstes Drittel der Überlappung und Wünsche von Menschen
   var ovs = Object.keys(pa).filter(function (id) { return pa[id]._k === 'w' && typeof pa[id]._o === 'number'; }).map(function (id) { return pa[id]._o; }).sort(function (x, y) { return x - y; });
   var cut = ovs.length >= 9 ? ovs[Math.floor(ovs.length / 3) - 1] : null;
-  var low = cut === null ? null : qualP4Count_(pa, pb, 'w', 'wish10', false, function (id, x) { return typeof x._o === 'number' && x._o <= cut; });
-  var hum = qualP4Count_(pa, pb, 'w', 'wish10', false, function (id, x) { return !!x._h; });
+  var low = cut === null ? null : qualP4Count_(pa, pb, 'w', mainKey || 'wish10', false, function (id, x) { return typeof x._o === 'number' && x._o <= cut; });
+  var hum = qualP4Count_(pa, pb, 'w', mainKey || 'wish10', false, function (id, x) { return !!x._h; });
   var consistent = (!low || low.better >= low.worse) && (hum.n < 10 || hum.better >= hum.worse);
   var gain = main.better > main.worse && main.p < 0.05, guardBad = guards.some(function (x) { return x.bad; });
   var verdict = gain && !guardBad && consistent ? 'angenommen' : guardBad ? 'abgelehnt: Schutzkennzahl schlechter' :

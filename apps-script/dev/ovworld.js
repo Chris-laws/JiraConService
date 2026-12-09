@@ -73,7 +73,7 @@ function makeData(n) {
   // Duplikate: gleiches Objekt, Änderung und Land (das neuere verweist auf das ältere), dazu „relates“ bei gleichem Objekt
   const byCombo = {};
   tickets.forEach((t) => { const id = t.o + t.c + t.k; (byCombo[id] = byCombo[id] || []).push(t); });
-  Object.keys(byCombo).forEach((id) => { const g = byCombo[id]; for (let j = 1; j < g.length; j++) g[j].links.push({ type: 'Duplicate', key: g[0].key }); });
+  Object.keys(byCombo).forEach((id) => { const g = byCombo[id]; for (let j = 1; j < g.length; j++) { g[j].links.push({ type: 'Duplicate', key: g[0].key }); g[0].links.push({ type: 'Duplicate', key: g[j].key, in: true }); } }); // Jira zeigt den Link auf beiden Seiten
   tickets.forEach((t, i) => { if (i % 9 === 4) { const other = tickets.find((x) => x.o === t.o && x.c !== t.c && x.key !== t.key); if (other) t.links.push({ type: 'Relates', key: other.key }); } });
   // Wünsche: Alltagswörter statt Fachwörter, mal Englisch, mal mit einem zweiten, fremden Anliegen
   const wishes = [];
@@ -162,7 +162,8 @@ function gemini(prompt, model, opts) {
     return words.length ? { request: 'Need: ' + words.join(', '), object: words[0], keywords: words } : { request: '' };
   }
   if (/fachliche Teilanforderungen/.test(prompt)) {
-    return { items: between(prompt).split(/\s*Und außerdem\s*/).filter(Boolean).map((t) => ({ text: t })) };
+    // wie Gemini: eine angehängte, fremde Anforderung (Gegenprobe, EVAL_MUTATIONS_) ist ein eigener Teil
+    return { items: between(prompt).split(/\s*Und außerdem\s*|(?<=\.)\s+(?=Zusätzlich |Außerdem )/).filter(Boolean).map((t) => ({ text: t })) };
   }
   if (/Du bewertest Suchtreffer/.test(prompt) && opts.v1Noise) { // schwacher alter Reranker: Bewertung fast zufällig
     const scores = {};
@@ -186,6 +187,21 @@ function gemini(prompt, model, opts) {
     between(prompt).split('\n').forEach((l) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(l); if (m) sc.push([+m[1], fullScore(q, { id: m[1], title: '', content: m[2] })]); });
     return { order: sc.sort((a, b) => b[1] - a[1]).map((x) => x[0]) };
   }
+  if (/Prüfe für jede Teilanforderung eines Wunsches/.test(prompt)) { // Urteil v2: sieht das ganze Ticket, zitiert wörtlich daraus
+    const parts = between(prompt).split('\n\nTeilanforderungen:\n'), cands = {}, items = [];
+    const wish = (between(prompt).split('\n\nKandidaten:\n')[0] || '').replace(/^Wunsch:\n/, '');
+    (parts[0].split('Kandidaten:\n')[1] || '').split(/\n\n(?=\[\d+\] )/).forEach((b) => { const m = /^\[(\d+)\] [^\n]*\n([\s\S]*)$/.exec(b); if (m) cands[m[1]] = m[2]; });
+    (parts[1] || '').split(/\n\n(?=Teilanforderung \d+: )/).forEach((b) => {
+      const m = /^Teilanforderung (\d+): ([^\n]*)[\s\S]*\nKandidaten: ([\d, ]*)/.exec(b);
+      if (!m) return;
+      const want = [...concepts(m[2])];
+      const land = (set) => [...set].filter((x) => x[0] === 'k').sort().join(); // Geltungsbereich wie im Prompt: Land des Kandidaten = Land des Wunsches
+      const best = m[3].split(/,\s*/).filter(Boolean).find((no) => { const have = concepts(cands[no] || ''); return want.length && want.every((x) => have.has(x)) && land(have) === land(concepts(wish)); });
+      items.push(best ? { part: +m[1], verdict: 'identisch', source: +best, quote: cands[best].replace(/\s+/g, ' ').trim().slice(0, 40), same: ['object'] }
+        : { part: +m[1], verdict: 'kein_treffer' });
+    });
+    return { items };
+  }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
   return {};
 }
@@ -196,7 +212,7 @@ function issue(t) {
     updated: '2026-11-30T10:00:00.000+0100', created: '2026-11-01T10:00:00.000+0100', resolutiondate: null,
     components: [{ name: t.stream }], issuetype: { name: 'Story' },
     issuelinks: t.links.map((l) => ({ type: l.type === 'Duplicate' ? { name: 'Duplicate', inward: 'is duplicated by', outward: 'duplicates' } : { name: 'Relates', inward: 'relates to', outward: 'relates to' },
-      outwardIssue: { key: l.key } })) } };
+      [l.in ? 'inwardIssue' : 'outwardIssue']: { key: l.key } })) } };
 }
 function page(p) {
   return { id: p.id, title: p.title, restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } }, body: { storage: { value: p.html } },

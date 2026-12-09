@@ -94,7 +94,7 @@ function ovCfgName_(cfg) {
   var w = OV_CHANNELS_.filter(function (ch) { return cfg.w[ch]; }).map(function (ch) { return ch + cfg.w[ch]; }).join('+');
   var g = cfg.fin !== 'g' ? '' : (cfg.rv === 2 ? '|v2' : '') + (cfg.rm ? '|' + cfg.rm : '') + (cfg.a ? '|a' + cfg.a : '') + (cfg.n ? '|n' + cfg.n : '') +
     (cfg.lm ? '|L' + cfg.lm + '/' + (cfg.ln || OVR_LN_) + '/' + (cfg.lb === undefined ? 1 : cfg.lb) : '') + (cfg.one ? '|one' : '');
-  return w + '|k' + cfg.k + '|t' + cfg.depth + '|p' + cfg.pool + '|' + cfg.fin + (cfg.fin === 'm' ? cfg.wr : '') + g;
+  return w + '|k' + cfg.k + '|t' + cfg.depth + '|p' + cfg.pool + '|' + cfg.fin + (cfg.fin === 'm' ? cfg.wr : '') + g + (cfg.rq === 2 ? '|rq2' : '');
 }
 
 /** Feste Startpunkte: heutiger Weg, derselbe mit erschöpfendem Reranking, Paket 5 und größere Pools. */
