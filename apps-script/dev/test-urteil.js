@@ -94,6 +94,75 @@ module.exports = function (test) {
       'auch kurz: sieht die KI eine weitere Anforderung, nie „gibt es schon“');
   });
 
+  test('Duplikat-Prüfung: ganzer Wunsch gegen ganzes Ticket; Duplikat nur bei gleichem Ziel, nur Details als Unterschied und wörtlichem Beleg', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'Sicherheitsbestand O+G', heading: '', text: 'x' };
+    const full = { 'jira:ADFCR-9': 'Der Safety Stock wird je Store für O+G gepflegt. Die Pflege erfolgt im Dispo-System.' };
+    let verdicts = ['teilweise', 'identisch'], missing = [], answer = null, calls = 0;
+    rt.rqMatchLlm_ = (cc, parts) => {
+      const out = parts.map((p, i) => ({ verdict: verdicts[i], row: verdicts[i] === 'kein_treffer' ? null : row, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', same: ['object', 'action'] }));
+      out.missing = missing; out.full = full; return out;
+    };
+    c.llm = { available: true, generate: (prompt) => { calls += 1; assert.ok(/Ticket ADFCR-9/.test(prompt) && /Dispo-System/.test(prompt), 'ganzes Ticket im Prompt');
+      assert.ok(/Offen \(im Ticket nicht ausdrücklich gefunden\):\n1\. Sicherheitsbestand/.test(prompt), 'teilweise-Teile als offene Punkte'); return JSON.stringify(answer); } };
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen, wöchentlich', fields: {} }, { text: 'Pflege im Dispo-System', fields: {} }];
+    const run = () => rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, wöchentlich, im Dispo-System.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    let r = run();
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(r.overall.dup.id, 'ADFCR-9');
+    assert.strictEqual(JSON.stringify(r.overall.dup.details), '["Wöchentlich"]');
+    assert.strictEqual(r.overall.covering[0].id, 'ADFCR-9');
+    assert.ok(/Duplikat von ADFCR-9/.test(r.overall.label));
+    // eine Zusatzanforderung, ein Gegensatz, unbekannte Art oder anderes Ziel: kein Duplikat
+    [[{ text: 'nur an Feiertagen', kind: 'extra' }], [{ text: 'monatlich statt je Store', kind: 'conflict' }], [{ text: 'x', kind: 'vielleicht' }], ['wöchentlich']].forEach((d) => {
+      answer = { same_goal: true, differences: d, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+      assert.strictEqual(run().overall.state, 'teilweise', JSON.stringify(d));
+    });
+    answer = { same_goal: false, differences: [], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    assert.strictEqual(run().overall.state, 'teilweise', 'anderes Ziel');
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Steht so nicht im Ticket.' };
+    assert.strictEqual(run().overall.state, 'teilweise', 'Beleg nicht wörtlich');
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Safety' };
+    assert.strictEqual(run().overall.state, 'teilweise', 'ein Wort ist kein Beleg');
+    answer = { same_goal: true, differences: [], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    assert.strictEqual(run().overall.state, 'teilweise', 'ein „teilweise“-Teil muss als Unterschied eingeordnet sein');
+    // nur Teile mit Beleg der KI zählen; jeder eigene Teil muss in diesem Ticket stehen
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    calls = 0; verdicts = ['identisch', 'kein_treffer'];
+    assert.strictEqual(run().overall.state, 'teilweise'); assert.strictEqual(calls, 0, 'ein Teil fehlt im Ticket: keine Prüfung');
+    verdicts = ['teilweise', 'identisch'];
+    const real = rt.rqMatchLlm_;
+    rt.rqMatchLlm_ = (cc, ps) => { const o = real(cc, ps); o[0].auto = true; return o; };
+    assert.strictEqual(run().overall.state, 'teilweise'); assert.strictEqual(calls, 0, 'ersetzter Beleg zählt nicht');
+    rt.rqMatchLlm_ = real;
+    // abgelehntes Ticket: Duplikat bleibt erkannt, Status geht mit (Anzeige „schon gewünscht, abgelehnt“)
+    row.status = 'Rejected';
+    assert.strictEqual(run().overall.dup.impl, 'abgelehnt');
+    delete row.status;
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Safety' };
+    assert.strictEqual(run().overall.state, 'teilweise', 'ein Wort ist kein Beleg');
+    // nicht geprüft: Widerspruch, gefundene Zusatzanforderung, zu wenig abgedeckt
+    answer = { same_goal: true, differences: [], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    calls = 0; verdicts = ['teilweise', 'widerspruechlich'];
+    assert.strictEqual(run().overall.state, 'widerspruch'); assert.strictEqual(calls, 0);
+    verdicts = ['teilweise', 'identisch']; missing = ['Freigabe durch die Bereichsleitung'];
+    assert.notStrictEqual(run().overall.state, 'abgedeckt'); assert.strictEqual(calls, 0, 'rest: keine Duplikat-Prüfung');
+    missing = []; verdicts = ['teilweise', 'kein_treffer'];
+    const three = [parts[0], parts[1], { text: 'Bestand per App melden', fields: {} }];
+    verdicts = ['teilweise', 'kein_treffer', 'kein_treffer'];
+    rt.requirementsAnalyse_(c, 'Wunsch kurz.', [], [], rt.RAG_SOURCES_, { parts: three, rq: 2 });
+    assert.strictEqual(calls, 0, 'weniger als die Hälfte der Teile abgedeckt: keine Prüfung');
+    // Urteil v1: keine Duplikat-Prüfung
+    verdicts = ['teilweise', 'identisch'];
+    rt.requirementsAnalyse_(c, 'Wunsch kurz.', [], [], rt.RAG_SOURCES_, { parts });
+    assert.strictEqual(calls, 0, 'v1 unverändert');
+    // KI fällt aus: kein Duplikat, kein Fehler
+    c.llm = { available: true, generate: () => { throw new rt.LlmUnavailable('HTTP 503'); } };
+    assert.strictEqual(run().overall.state, 'teilweise');
+  });
+
   test('Ticket als Wunsch: Text wie eingefügt (ohne HTML), mit Platz für die Zusatzanforderung unter der Grenze, Ticket und Verlinkte ausgeblendet', () => {
     const rt = rankWorld().rt;
     const body = '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag, siehe ADFCR-77.&lt;/p&gt; ' + 'Mehr Text. '.repeat(700);

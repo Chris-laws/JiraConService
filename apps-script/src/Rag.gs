@@ -210,7 +210,7 @@ function ragAnalyse_(c, text, modus, opts) {
   // Duplikat: nur das Jira-Ticket, das bei Gesamturteil „abgedeckt“ alle Teile identisch belegt. Sehr ähnlich: belegt
   // mindestens einen Teil identisch, teilweise oder widersprüchlich. Alles andere: Verwandt. Ohne Urteil der KI nie Duplikat.
   var state = points.overall.state, top = points.overall.covering[0];
-  var whole = state === 'abgedeckt' && top && top.source === 'jira' && top.identisch === points.items.length ? top : null;
+  var whole = points.overall.dup || (state === 'abgedeckt' && top && top.source === 'jira' && top.identisch === points.items.length ? top : null); // dup: eigene Duplikat-Prüfung
   if (points.method === 'gemini') {
     var part = {};
     points.items.forEach(function (it) { if (it.ref && ['identisch', 'teilweise', 'widerspruechlich'].indexOf(it.verdict) >= 0) part[it.ref.source + ':' + it.ref.id] = true; });
@@ -244,6 +244,7 @@ function ragAnalyse_(c, text, modus, opts) {
     var country = SETTINGS.countries.indexOf(opts.country) >= 0 ? opts.country : SETTINGS.countries[0];
     // Der Entwurf beschreibt nur, was es noch nicht (ganz) gibt. Gibt es alles schon, bleibt der ganze Wunsch die Grundlage.
     var fresh = out.points.items.filter(function (it) { return it.status !== 'exists'; });
+    if (out.points.overall.dup) fresh = []; // Duplikat (eigene Prüfung): Entwurf aus dem ganzen Wunsch, die Unterschiede sind nur Details
     var onlyNew = fresh.length > 0 && fresh.length < out.points.items.length;
     // Antworten auf die Rückfragen ergänzen den Text des Entwurfs; Suche und Punkte bleiben beim ursprünglichen Anliegen.
     var base = onlyNew ? fresh.map(function (it) { return it.text.replace(/[.!?]*$/, '.'); }).concat((out.points.missing || []).map(function (m) { return String(m).replace(/[.!?]*$/, '.'); })).join(' ') : text;

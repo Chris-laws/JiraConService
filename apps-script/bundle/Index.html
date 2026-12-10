@@ -1266,7 +1266,7 @@ impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
 v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
 v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres Urteil. Beschreibe sie genauer.',
 stream_open: 'Kein Stream liegt klar vorn. Am ehesten {name} ({n} %), bitte selbst entscheiden.',
-v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.',
+v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.', v_dup_of: 'Das ist ein Duplikat von {id}.', v_dup_rejected: 'Das wurde schon gewünscht und abgelehnt ({id}).', v_dup_merged: 'Das wurde schon gewünscht und mit einem anderen Ticket zusammengeführt ({id}).', note_dup_details: 'Nur in anderen Worten oder genauer beschrieben: „{m}“.',
 pts_wish: 'Nur das Neue als Anforderung formulieren',
 draft_scope: ['Enthält nur den Punkt, den es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} Punkte, die es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.'],
 draft_all_known: 'Alle Punkte gibt es schon. Ergänze lieber das vorhandene Ticket, statt ein neues anzulegen.',
@@ -1348,7 +1348,7 @@ impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
 v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
 v_unclear: 'For most parts the basis is not enough for a reliable verdict. Describe them in more detail.',
 stream_open: 'No stream is clearly ahead. Most likely {name} ({n} %), please decide yourself.',
-v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.',
+v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.', v_dup_of: 'This is a duplicate of {id}.', v_dup_rejected: 'This was requested before and rejected ({id}).', v_dup_merged: 'This was requested before and merged into another ticket ({id}).', note_dup_details: 'Only worded differently or in more detail: “{m}”.',
 pts_wish: 'Turn only the new part into a requirement',
 draft_scope: ['Contains only the point that does not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.', 'Contains only the {n} points that do not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.'],
 draft_all_known: 'All points already exist. Better extend the existing ticket than create a new one.',
@@ -1532,19 +1532,21 @@ function chipHtml(r) {
 var v = r.verdict, key = v.state === 'widerspruch' ? 'conflict' : v.state === 'unklar' ? 'unclear' : lvl(v.level);
 return '<span class="lvl-chip lvl-' + (key === 'conflict' ? 'duplicate' : key === 'unclear' ? 'similar' : key) + '"><span class="dot" aria-hidden="true"></span>' + t('chip_' + key) + '</span>';
 }
+function dupOf(r) { return r && r.points && r.points.overall && r.points.overall.dup || null; }
 function allKnown(r) {
 var items = r && r.points && r.points.items || [];
 return items.length > 0 && items.every(function (it) { return it.status === 'exists'; });
 }
 function wishKey(r) {
 var items = r && r.points && r.points.items || [], known = items.filter(function (it) { return it.status === 'exists'; }).length;
-if (allKnown(r) || (!items.length && lvl(r.verdict.level) === 'duplicate')) return 'req_anyway';
+if (allKnown(r) || dupOf(r) || (!items.length && lvl(r.verdict.level) === 'duplicate')) return 'req_anyway';
 return known > 0 ? 'req_new_part' : 'req_write';
 }
 function headline(r) {
 var pc = ptCounts(r), lv = lvl(r.verdict.level);
 if (r.verdict.state === 'unklar') return t('chip_unclear') + '.';
 if (r.verdict.state === 'widerspruch') return t('v_conflict_head');
+if (dupOf(r)) return t(dupOf(r).impl === 'abgelehnt' ? 'v_dup_rejected' : dupOf(r).impl === 'duplikat' ? 'v_dup_merged' : 'v_dup_of', { id: dupOf(r).id });
 if (allKnown(r) && lv !== 'duplicate') return t('v_all_checked');
 if (pc && pc.exists === pc.total && lv === 'duplicate') return t('v_all_known', { n: num(pc.total) });
 if (pc && pc.known && (pc.fresh || pc.exists < pc.total)) return pl('v_mixed', pc.known, { k: num(pc.known), n: num(pc.total) });
@@ -1567,6 +1569,7 @@ var parts = [['n_dup', v.duplicates], ['n_sim', v.similar], ['n_rel', v.related]
 if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + parts[parts.length - 1] });
 var out = '<p class="prose">' + p + '</p>';
 var miss = r.points && r.points.missing || [], capped = r.points && r.points.overall && r.points.overall.capped;
+if (dupOf(r) && dupOf(r).details.length) out += '<p class="fine">' + esc(t('note_dup_details', { m: dupOf(r).details.join('“, „') })) + '</p>';
 if (miss.length) out += '<p class="fine">' + esc(t('note_missing', { m: miss.join('“, „') })) + '</p>';
 else if (capped && level !== 'duplicate' && allKnown(r)) out += '<p class="fine">' + t('note_capped') + '</p>';
 if (level !== 'duplicate' && String(r.query || '').trim().length < 120) out += '<p class="fine">' + t('short_hint') + '</p>';
