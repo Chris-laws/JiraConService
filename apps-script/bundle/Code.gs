@@ -4156,8 +4156,9 @@ var RQ_FIELDS_ = ['object', 'process', 'action', 'target', 'constraints', 'scope
 var RQ_SPLIT_PROMPT_ = 'Zerlege den Wunsch in unabhängige fachliche Teilanforderungen (höchstens ' + POINTS_MAX_ + '). Unabhängig heißt: ' +
   'jede ließe sich für sich umsetzen. Trenne auch, wenn Teile verschiedene fachliche Bereiche betreffen (z. B. Disposition und ' +
   'Logistik), damit jeder Teil einem Bereich zugeordnet werden kann; zerlege aber nichts, was nur zusammen Sinn ergibt. ' +
-  'Eine Begründung („damit …“) gehört zur Teilanforderung davor, ebenso ein Nebensatz („indem …“, „wobei …“) und eine Ausnahme oder ' +
-  'Bedingung, die nur zusammen mit ihr Sinn ergibt. Formuliere jede als kurzen Satz in den ' +
+  'Eine Begründung („damit …“) gehört zur Teilanforderung davor, ebenso ein Nebensatz („indem …“, „wobei …“). Ausnahmen (z. B. ein ' +
+  'Nummernkreis), Bedingungen und was unverändert bleiben soll sind keine eigenen Teilanforderungen, sondern gehören in constraints der ' +
+  'Teilanforderung, die sie betreffen. Formuliere jede als kurzen Satz in den ' +
   'Worten des Wunsches und bestimme ihre Merkmale: object = Geschäftsobjekt (z. B. Bestellvorschlag), process = fachlicher Prozess ' +
   '(z. B. Disposition), action = gewünschte Änderung, target = Zielzustand danach, constraints = Bedingungen, scope = Geltungsbereich ' +
   '(Länder, Filialen, Sortimente). Leer lassen, was der Wunsch nicht sagt. Erfinde nichts.\n' +

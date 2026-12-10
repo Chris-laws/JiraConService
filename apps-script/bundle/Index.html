@@ -366,7 +366,7 @@ transition: background-color 150ms ease, box-shadow 150ms ease, transform 160ms 
 .sel-pre { position: absolute; left: 12px; font-size: 14px; color: var(--ink-3); pointer-events: none; }
 .sel.has-pre select { padding-left: 52px; }
 .rich { padding: 16px 16px; border-radius: var(--r-m); background: var(--bg); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
-.rich h3 { font-size: 16px; color: var(--ink); margin: 0 0 8px; }
+.rich h3 { font-size: 16px; color: var(--ink); margin: 0 0 8px; white-space: normal; overflow: visible; text-overflow: clip; }
 .rich h4 { font-size: 14px; font-weight: 600; margin: 16px 0 2px; }
 .rich p { min-height: .6em; }
 .rich li { position: relative; padding-left: 16px; }
@@ -1239,7 +1239,7 @@ map_title: 'Wo das im Bestand liegt', map_you: 'deine Anforderung', map_alt: 'Ka
 chip_q_red: 'So nicht testbar', chip_q_yellow: 'Noch unscharf', chip_q_ok: 'Testbar', chip_q_none: 'Ohne Kriterien',
 q_red: ['1 Stelle ist nicht testbar', '{n} Stellen sind nicht testbar'], q_yellow: ['1 ist unscharf', '{n} sind unscharf'], q_yellow_only: ['1 Stelle ist unscharf', '{n} Stellen sind unscharf'],
 q_ok: 'Die Anforderung ist testbar.', q_none: 'Es fehlen Akzeptanzkriterien.', q_title: 'Prüfung', q_tag_red: 'Nicht testbar', q_tag_yellow: 'Unscharf', q_suggest: 'Vorschlag: {s}',
-ba_title: 'Vorher und nachher', before: 'Vorher', after: 'Nachher', crit_title: 'Akzeptanzkriterien', tab_crit: 'Akzeptanzkriterien ({n})', given: 'Gegeben', when: 'Wenn', then: 'Dann', crit_none: 'Noch keine Akzeptanzkriterien',
+ba_title: 'Ticketvorschlag', t_stream: 'Stream: {s}', t_epic: 'Epic: {s}', before: 'Vorher', after: 'Nachher', crit_title: 'Akzeptanzkriterien', tab_crit: 'Akzeptanzkriterien ({n})', given: 'Gegeben', when: 'Wenn', then: 'Dann', crit_none: 'Noch keine Akzeptanzkriterien',
 confirm: 'Fassung und Kriterien bestätigen', confirmed: 'Vom Fachbereich bestätigt.', to_test: 'Testfälle ableiten', placeholder_req: 'Anforderung beschreiben …', placeholder_refine: 'Ergänzen oder ändern …',
 t_none: 'Noch keine Kriterien', t_unconfirmed: 'Kriterien noch nicht bestätigt', t_go_req: 'Anforderung formulieren', t_go_confirm: 'Kriterien ansehen und bestätigen', t_running: 'Testfälle werden abgeleitet',
 v_trace: 'Spur', v_map: 'Wissenskarte', v_guide: 'Leitlinie', view: 'Ansicht', col_req: 'Anforderung', col_crit: 'Akzeptanzkriterien', col_tests: 'Testfälle', leads: 'führt zu {ids}', checks: 'prüft {id}', no_test: 'kein Test', proposal: 'Vorschlag',
@@ -1321,7 +1321,7 @@ map_title: 'Where it sits in the data', map_you: 'your requirement', map_alt: 'M
 chip_q_red: 'Not testable yet', chip_q_yellow: 'Still vague', chip_q_ok: 'Testable', chip_q_none: 'No criteria',
 q_red: ['1 passage is not testable', '{n} passages are not testable'], q_yellow: ['1 is vague', '{n} are vague'], q_yellow_only: ['1 passage is vague', '{n} passages are vague'],
 q_ok: 'The requirement is testable.', q_none: 'Acceptance criteria are missing.', q_title: 'Check', q_tag_red: 'Not testable', q_tag_yellow: 'Vague', q_suggest: 'Suggestion: {s}',
-ba_title: 'Before and after', before: 'Before', after: 'After', crit_title: 'Acceptance criteria', tab_crit: 'Acceptance criteria ({n})', given: 'Given', when: 'When', then: 'Then', crit_none: 'No acceptance criteria yet',
+ba_title: 'Ticket proposal', t_stream: 'Stream: {s}', t_epic: 'Epic: {s}', before: 'Before', after: 'After', crit_title: 'Acceptance criteria', tab_crit: 'Acceptance criteria ({n})', given: 'Given', when: 'When', then: 'Then', crit_none: 'No acceptance criteria yet',
 confirm: 'Confirm wording and criteria', confirmed: 'Confirmed by the business.', to_test: 'Derive test cases', placeholder_req: 'Describe the requirement …', placeholder_refine: 'Add or change …',
 t_none: 'No criteria yet', t_unconfirmed: 'Criteria not confirmed yet', t_go_req: 'Write requirement', t_go_confirm: 'View and confirm criteria', t_running: 'Deriving test cases',
 v_trace: 'Trace', v_map: 'Knowledge map', v_guide: 'Guideline', view: 'View', col_req: 'Requirement', col_crit: 'Acceptance criteria', col_tests: 'Test cases', leads: 'leads to {ids}', checks: 'checks {id}', no_test: 'no test', proposal: 'Proposal',
@@ -1808,9 +1808,11 @@ return '<li class="pt' + (red ? '' : ' is-partial') + '"><span class="pt-ic" ari
 '<div class="pt-meta"><span class="pt-tag">' + t(red ? 'q_tag_red' : 'q_tag_yellow') + '</span>' + (f.suggestion ? '<span class="pt-in">' + esc(t('q_suggest', { s: f.suggestion })) + '</span>' : '') + '</div></div></li>';
 }).join('') + '</ol></section>';
 }
-if (d.story) {
-out += '<section class="sec">' + secHead('draft', t('ba_title')) + '<div class="before-after"><div class="ba is-before"><p class="fine">' + t('before') + '</p><p>' + esc(turn.form.text) + '</p></div>' +
-'<div class="ba is-after"><p class="fine">' + t('after') + '</p><p>' + esc(d.story) + '</p></div></div></section>';
+if (d.markup) {
+var r = turn.result, st = r.streams && r.streams[0], ep = r.epics && r.epics[0];
+var tags = (st ? '<span class="tag">' + esc(t('t_stream', { s: st.name || st.id })) + '</span>' : '') + (ep ? '<span class="tag">' + esc(t('t_epic', { s: ep.name || ep.id })) + '</span>' : '') +
+(d.country ? '<span class="tag">' + esc(d.country) + '</span>' : '');
+out += '<section class="sec">' + secHead('draft', t('ba_title')) + (tags ? '<div class="meta-line">' + tags + '</div>' : '') + '<div class="rich">' + jiraHtml(d.markup) + '</div></section>';
 }
 return out + (wide() ? '' : critSec(d));
 }
