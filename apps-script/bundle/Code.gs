@@ -3821,7 +3821,7 @@ function ragAnalyse_(c, text, modus, opts) {
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       story: qualityStory_(draft), criteria: criteria, issues: issues, quality: qualityState_(issues, criteria),
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
-      markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points, onlyNew) };
+      priority: draft.priority, markup: toJiraMarkup(draft, refsOf_(out.points)) };
   }
   out.search.ms = Date.now() - started;
   timing.rest = Math.max(0, out.search.ms - (timing.build || 0) - (timing.embed || 0) - (timing.score || 0) - timing.expand - timing.rerank);
@@ -4731,6 +4731,16 @@ function streamSplitPlan_(c, text, sc, points, rows) {
 }
 
 /** Abgrenzung für den Ticket-Entwurf: was es schon gibt, mit Verweis. */
+/** Verwandte Tickets des Entwurfs (vorhanden, teilweise, Widerspruch), je Ticket einmal, für den Abschnitt Links. */
+function refsOf_(points) {
+  var seen = {};
+  return ((points && points.items) || []).filter(function (it) {
+    if (!it.ref || !(it.status === 'exists' || it.status === 'partial' || it.verdict === 'widerspruechlich') || seen[it.ref.id]) return false;
+    seen[it.ref.id] = true;
+    return true;
+  }).map(function (it) { return { id: it.ref.id, url: it.ref.url, title: it.ref.title }; });
+}
+
 function scopeMarkup_(points, onlyNew) {
   var link = function (it) { return it.ref.url ? '[' + it.ref.id + '|' + it.ref.url + ']' : it.ref.id; };
   var known = points.items.filter(function (it) { return it.ref && (it.status === 'exists' || it.status === 'partial'); });
@@ -11610,9 +11620,14 @@ RX_MAKERS_.TW_PRIORITY_RULES_ = function () { return [
 ]; };
 
 var TICKET_PROMPT = 'Du bist Assistent im Anforderungsmanagement. Forme die Anforderung in das Standardformat.\n' +
-  'Regeln: Erfinde nichts. Fehlende Angaben gehören in "open_questions". Priorität nur aus: {priorities}.\n' +
+  'Regeln: Erfinde keine Fakten (keine Systeme, Zahlen, Masken oder Artikel, die nicht in der Anforderung stehen). ' +
+  'Fehlen Rolle, Mehrwert, Ausgangssituation oder Priorität, schlage einen plausiblen Wert aus dem Zusammenhang vor, ' +
+  'nenne das Feld in "assumed" und stelle dazu eine kurze Frage in "open_questions". Priorität nur aus: {priorities}.\n' +
+  'Die Felder role, goal, benefit ergeben den Satz „Als <role> möchte ich <goal>, damit <benefit>.“: role ist eine Rolle ' +
+  'ohne Artikel (z. B. "Disponent M&P"), goal ein Satzteil im Infinitiv, der nach „möchte ich“ passt, benefit ein Satzteil, ' +
+  'der nach „damit“ passt; beide ohne Punkt am Ende. Alle drei immer ausfüllen.\n' +
   'Antworte nur mit JSON mit den Feldern:\n' +
-  'title (max. 80 Zeichen), role, goal, benefit, current_state (Ausgangssituation), target_state (Soll-Zustand),\n' +
+  'title (max. 80 Zeichen), role, goal, benefit, current_state (Ausgangssituation), target_state (Soll-Zustand), assumed (Liste aus role, benefit, current_state, priority),\n' +
   'acceptance_criteria (Liste; jedes Kriterium prüfbar und möglichst im Muster "Gegeben …, wenn …, dann …"),\n' +
   'affected (betroffene Prozesse/KPI/Maske/Parameter), background, priority, open_questions (Liste),\n' +
   'unclear (Liste von Objekten {quote, level, problem, suggestion}: Stellen der Anforderung, die so nicht testbar\n' +
@@ -11654,7 +11669,7 @@ function strList_(value) {
 
 function newDraft_(fields) {
   var d = { title: '', role: '', goal: '', benefit: '', acceptance_criteria: [], background: '', priority: '', country: '',
-    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [], unclear: [] };
+    open_questions: [], source: 'offline', notice: '', current_state: '', target_state: '', affected: '', links: [], unclear: [], assumed: [] };
   Object.keys(fields).forEach(function (k) { d[k] = fields[k]; });
   return d;
 }
@@ -11688,7 +11703,8 @@ TicketWriter.prototype.fromLlm_ = function (text, country, examples) {
     title: String(data.title).trim().slice(0, TITLE_MAX), role: s(data.role), goal: s(data.goal), benefit: s(data.benefit),
     acceptance_criteria: strList_(data.acceptance_criteria), background: String(data.background || text).trim(),
     priority: this.priority_(data.priority), country: country, open_questions: strList_(data.open_questions), source: 'gemini',
-    current_state: s(data.current_state), target_state: s(data.target_state), affected: s(data.affected),
+    current_state: s(data.current_state), target_state: s(data.target_state), affected: Array.isArray(data.affected) ? strList_(data.affected).join(', ') : s(data.affected),
+    assumed: strList_(data.assumed).filter(function (k) { return ['role', 'benefit', 'current_state', 'priority'].indexOf(k) >= 0; }),
     links: text.match(TW_URL_) || [], unclear: Array.isArray(data.unclear) ? data.unclear.slice(0, 12) : []
   });
 };
@@ -11723,11 +11739,16 @@ TicketWriter.prototype.offline_ = function (text, country) {
   });
 };
 
-/** Beschreibung im Aufbau der Jira-Vorgabemaske, dazu die Einordnung für die Pflichtfelder. */
-function toJiraMarkup(draft, streamName, epicKey) {
+/**
+ * Beschreibung im Aufbau der Jira-Vorgabemaske, fertig zum Einfügen: nur die Abschnitte 1–6. Land, Priorität, Stream, Epic
+ * und offene Fragen sind Jira-Felder bzw. stehen in der Oberfläche. refs: verwandte Tickets ({id, url, title}) unter Links.
+ */
+function toJiraMarkup(draft, refs) {
   var open = '(noch offen)';
+  var bare = function (v) { return String(v || '').trim().replace(/[.!?…]+$/, ''); };
+  var role = bare(draft.role), goal = bare(draft.goal), benefit = bare(draft.benefit);
   var lines = ['h2. ' + draft.title, '', 'h3. ' + SECTIONS[0]];
-  lines.push('*Als* ' + draft.role + ' *möchte ich* ' + draft.goal + ', *damit* ' + (draft.benefit || '…') + '.');
+  if (goal) lines.push((role ? '*Als* ' + role + ' *möchte ich* ' : '*Ich möchte* ') + goal + (benefit ? ', *damit* ' + benefit : '') + '.');
   lines.push('', 'h3. ' + SECTIONS[1], draft.benefit || open);
   lines.push('', 'h3. ' + SECTIONS[2], draft.current_state || open);
   lines.push('', 'h3. ' + SECTIONS[3]);
@@ -11737,15 +11758,10 @@ function toJiraMarkup(draft, streamName, epicKey) {
   else lines.push('* ' + open);
   lines.push('', 'h3. ' + SECTIONS[4], draft.affected || open);
   lines.push('', 'h3. ' + SECTIONS[5]);
-  if (draft.links.length) draft.links.forEach(function (u) { lines.push('* ' + u); });
-  else lines.push('–');
-  lines.push('', 'h3. Einordnung', 'Land: ' + draft.country, 'Priorität: ' + draft.priority);
-  if (streamName) lines.push('Stream: ' + streamName);
-  if (epicKey) lines.push('Epic: ' + epicKey);
-  if (draft.open_questions.length) {
-    lines.push('', 'h3. Offene Fragen');
-    draft.open_questions.forEach(function (q) { lines.push('# ' + q); });
-  }
+  var links = draft.links.map(function (u) { return '* ' + u; }).concat((refs || []).map(function (r) {
+    return '* ' + (r.url ? '[' + r.id + '|' + r.url + ']' : r.id) + (r.title ? ' ' + r.title : '');
+  }));
+  lines.push(links.length ? links.join('\n') : '–');
   return lines.join('\n');
 }
 

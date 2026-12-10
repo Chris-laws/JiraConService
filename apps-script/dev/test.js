@@ -629,8 +629,10 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   w.rt.abgleichEinrichten();
   const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Kontakt: max@firma.at'], modus: ['wunsch'], country: ['AT'] }).ctx.result;
   assert.strictEqual(res.draft.source, 'gemini');
-  assert.ok(/h3\. 1\. Ziel der Anforderung/.test(res.draft.markup) && /Land: AT/.test(res.draft.markup));
-  assert.ok(/Stream: Disposition/.test(res.draft.markup) && /Epic: ADF-100/.test(res.draft.markup), res.draft.markup);
+  assert.ok(/h3\. 1\. Ziel der Anforderung/.test(res.draft.markup) && /h3\. 6\. Links/.test(res.draft.markup));
+  // fertig zum Einfügen: Einordnung (Land, Stream, Epic, Priorität) und offene Fragen sind Jira-Felder bzw. Oberfläche
+  assert.ok(!/Land: AT|Stream: |Epic: |Offene Fragen|Einordnung/.test(res.draft.markup), res.draft.markup);
+  assert.ok(res.draft.priority, 'Priorität als eigenes Feld');
   assert.deepStrictEqual(res.draft.open_questions, ['Welche Länder zuerst?']);
   assert.ok(res.guide.examples.length >= 2 && res.guide.examples[0].sections.includes('1. Ziel'), JSON.stringify(res.guide));
   assert.ok(res.guide.sections.some((s) => s.name === '2. Mehrwert' && s.n >= 2));

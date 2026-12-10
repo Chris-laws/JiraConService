@@ -625,6 +625,16 @@ function streamSplitPlan_(c, text, sc, points, rows) {
 }
 
 /** Abgrenzung für den Ticket-Entwurf: was es schon gibt, mit Verweis. */
+/** Verwandte Tickets des Entwurfs (vorhanden, teilweise, Widerspruch), je Ticket einmal, für den Abschnitt Links. */
+function refsOf_(points) {
+  var seen = {};
+  return ((points && points.items) || []).filter(function (it) {
+    if (!it.ref || !(it.status === 'exists' || it.status === 'partial' || it.verdict === 'widerspruechlich') || seen[it.ref.id]) return false;
+    seen[it.ref.id] = true;
+    return true;
+  }).map(function (it) { return { id: it.ref.id, url: it.ref.url, title: it.ref.title }; });
+}
+
 function scopeMarkup_(points, onlyNew) {
   var link = function (it) { return it.ref.url ? '[' + it.ref.id + '|' + it.ref.url + ']' : it.ref.id; };
   var known = points.items.filter(function (it) { return it.ref && (it.status === 'exists' || it.status === 'partial'); });

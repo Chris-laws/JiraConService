@@ -250,7 +250,7 @@ function ragAnalyse_(c, text, modus, opts) {
     out.draft = { title: draft.title, source: draft.source, notice: draft.notice || '', open_questions: draft.open_questions, country: country,
       story: qualityStory_(draft), criteria: criteria, issues: issues, quality: qualityState_(issues, criteria),
       scope: { only_new: onlyNew, fresh: fresh.length, known: out.points.items.length - fresh.length },
-      markup: toJiraMarkup(draft, streams.length ? streams[0].name : '', out.epics.length ? out.epics[0].id : '') + scopeMarkup_(out.points, onlyNew) };
+      priority: draft.priority, markup: toJiraMarkup(draft, refsOf_(out.points)) };
   }
   out.search.ms = Date.now() - started;
   timing.rest = Math.max(0, out.search.ms - (timing.build || 0) - (timing.embed || 0) - (timing.score || 0) - timing.expand - timing.rerank);
