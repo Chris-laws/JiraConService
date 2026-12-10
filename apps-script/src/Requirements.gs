@@ -349,12 +349,13 @@ function rqMatchLlm_(c, parts, cands, opts) {
       if (verbatim && opts.rq === 2 && distinct_(tokens(quote)).length < 2) verbatim = false; // ein einzelnes Fachwort ist kein Beleg
       if (!verbatim) quote = quoteFor_(parts[i].text, opts.rq === 2 ? { text: rqPlain_(whole || ref.row.text) } : ref.row);
       // Zitat der KI nicht wörtlich im Ticket: der Beleg ist ersetzt, also höchstens „teilweise“ (Leitplanke, fest)
+      var said = v; // Urteil der KI vor der Beleg-Leitplanke: ein gesenktes „identisch“ bleibt teilweise
       if (!verbatim && v === 'identisch') v = 'teilweise';
       if (!quote) { out[i] = { verdict: 'unklar', row: null, quote: '', same: [], why: 'kein Beleg im Kandidaten' }; return; }
       var same = (Array.isArray(it.same) ? it.same : []).filter(function (x) { return RQ_FIELDS_.indexOf(x) >= 0; }), why = '';
       // v2: „teilweise“ heißt dieselbe Änderung. Nennt die KI selbst weder Aktion noch Zielzustand als gleich, ist es nur das Thema.
       // Bezugsteile ausgenommen: dort bleibt teilweise wegen engerem Geltungsbereich.
-      if (opts.rq === 2 && v === 'teilweise' && same.length && same.indexOf('action') < 0 && same.indexOf('target') < 0 && !rqIsRef_(parts[i])) { v = 'verwandt'; why = 'nur Thema gleich'; }
+      if (opts.rq === 2 && v === 'teilweise' && said === 'teilweise' && same.length && same.indexOf('action') < 0 && same.indexOf('target') < 0 && !rqIsRef_(parts[i])) { v = 'verwandt'; why = 'nur Thema gleich'; }
       out[i] = { verdict: v, row: ref.row, quote: quote, auto: !verbatim, same: same, why: why };
     } else {
       out[i] = { verdict: v, row: null, quote: '', same: [] };
