@@ -108,7 +108,18 @@ module.exports = function (test) {
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen, wöchentlich', fields: {} }, { text: 'Pflege im Dispo-System', fields: {} }];
     const run = () => rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, wöchentlich, im Dispo-System.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
     answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    assert.ok(!run().overall.dup, 'offener Punkt ohne eigene Stelle im Ticket: kein Duplikat');
+    assert.ok(/nicht im Ticket belegt/.test(run().overall.dup_no.text));
+    answer.covered = [{ point: 1, quote: 'Steht nicht im Ticket.' }];
+    assert.ok(!run().overall.dup, 'Stelle zum offenen Punkt nicht wörtlich');
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.', covered: [{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }] };
+    answer = Object.assign({}, answer, { covered: [{ point: 1, quote: answer.quote }] });
+    assert.ok(!run().overall.dup, 'Ziel-Beleg als Stelle für den offenen Punkt zählt nicht');
+    answer = Object.assign({}, answer, { covered: [{ point: 1, quote: 'Dispo-System' }] });
+    assert.ok(!run().overall.dup, 'zwei Wörter sind keine eigene Stelle');
+    answer = Object.assign({}, answer, { covered: [{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }] });
     let r = run();
+    assert.ok(r.overall.via && r.overall.via.dup && !r.overall.via.lift, 'Weg gemessen');
     assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
     assert.strictEqual(r.overall.dup.id, 'ADFCR-9');
     assert.strictEqual(JSON.stringify(r.overall.dup.details), '["Wöchentlich"]');
@@ -116,7 +127,7 @@ module.exports = function (test) {
     assert.ok(/Duplikat von ADFCR-9/.test(r.overall.label));
     // eine Zusatzanforderung, ein Gegensatz, unbekannte Art oder anderes Ziel: kein Duplikat
     [[{ text: 'nur an Feiertagen', kind: 'extra' }], [{ text: 'monatlich statt je Store', kind: 'conflict' }], [{ text: 'x', kind: 'vielleicht' }], ['wöchentlich']].forEach((d) => {
-      answer = { same_goal: true, differences: d, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+      answer = { same_goal: true, differences: d, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', covered: [{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }] };
       assert.strictEqual(run().overall.state, 'teilweise', JSON.stringify(d));
     });
     answer = { same_goal: false, differences: [], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
@@ -128,7 +139,7 @@ module.exports = function (test) {
     answer = { same_goal: true, differences: [], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
     assert.strictEqual(run().overall.state, 'teilweise', 'ein „teilweise“-Teil muss als Unterschied eingeordnet sein');
     // nur Teile mit Beleg der KI zählen; jeder eigene Teil muss in diesem Ticket stehen
-    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    answer = { same_goal: true, differences: [{ text: 'wöchentlich', kind: 'detail' }], quote: 'Der Safety Stock wird je Store für O+G gepflegt.', covered: [{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }] };
     calls = 0; verdicts = ['identisch', 'kein_treffer'];
     assert.strictEqual(run().overall.state, 'teilweise'); assert.strictEqual(calls, 0, 'ein Teil fehlt im Ticket: keine Prüfung');
     verdicts = ['teilweise', 'identisch'];
@@ -154,6 +165,9 @@ module.exports = function (test) {
     verdicts = ['teilweise', 'kein_treffer', 'kein_treffer'];
     rt.requirementsAnalyse_(c, 'Wunsch kurz.', [], [], rt.RAG_SOURCES_, { parts: three, rq: 2 });
     assert.strictEqual(calls, 0, 'weniger als die Hälfte der Teile abgedeckt: keine Prüfung');
+    verdicts = ['teilweise', 'teilweise'];
+    rt.requirementsAnalyse_(c, 'Wunsch kurz.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    assert.strictEqual(calls, 0, 'weniger als die Hälfte der Teile identisch: keine Prüfung');
     // Urteil v1: keine Duplikat-Prüfung
     verdicts = ['teilweise', 'identisch'];
     rt.requirementsAnalyse_(c, 'Wunsch kurz.', [], [], rt.RAG_SOURCES_, { parts });
@@ -166,10 +180,15 @@ module.exports = function (test) {
   test('Beleg aus mehreren Stellen einer Aufzählung: jede Stelle wörtlich, mit „…“ verbunden, Aufzählungszeichen zählen nicht', () => {
     const rt = rankWorld().rt;
     const hay = 'The panel should look as follows: 1) WH - maintenance per warehouse 2) item no - more granular than now 8) values between 0 and 5 should be possible 9) Bulk operation - to allow mass maintenance.';
-    assert.ok(rt.rqQuoteIn_('maintenance per warehouse … values between 0 and 5 should be possible … to allow mass maintenance', hay));
-    assert.ok(rt.rqQuoteIn_('1) WH maintenance per warehouse', hay.replace('WH - ', 'WH ')), 'Aufzählungszeichen zählen nicht');
-    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … values between 1 and 9', hay), 'jede Stelle muss wörtlich stehen');
-    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … WH', hay), 'jede Stelle mindestens zwei Wörter');
+    const q3 = 'maintenance per warehouse … values between 0 and 5 should be possible … to allow mass maintenance';
+    assert.strictEqual(rt.rqQuoteIn_(q3, hay, true), 2);
+    assert.strictEqual(rt.rqQuoteIn_(q3, hay), 0, 'ohne Erlaubnis keine verbundenen Stellen');
+    assert.strictEqual(rt.rqQuoteIn_('1) WH maintenance per warehouse', hay.replace('WH - ', 'WH ')), 1, 'Aufzählungszeichen zählen nicht');
+    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … values between 1 and 9', hay, true), 'jede Stelle muss wörtlich stehen');
+    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … more granular', hay, true), 'jede Stelle mindestens drei Wörter');
+    const far = hay + ' ' + 'Füllwort '.repeat(120) + 'Lieferung erfolgt am Montag früh.';
+    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … Lieferung erfolgt am Montag', far, true), 'Stellen weit auseinander: kein Beleg');
+    assert.ok(!rt.rqQuoteIn_('allow mass maintenance … allow mass maintenance … allow mass maintenance … allow mass maintenance … allow mass maintenance', hay, true), 'höchstens vier Stellen');
     assert.ok(!rt.rqQuoteIn_('panel', hay), 'ein Wort ist kein Beleg');
     assert.ok(rt.rqQuoteIn_('… more granular than now', hay), 'Auslassung vorn');
   });
@@ -185,12 +204,84 @@ module.exports = function (test) {
     assert.strictEqual(out[1].verdict, 'identisch', JSON.stringify(out[1]));
   });
 
+  test('Nachprüfung: Teil ohne Treffer und fehlende Anforderung nur mit einer zusammenhängenden Stelle (keine verbundenen Stellen)', () => {
+    const rt = rankWorld().rt;
+    const row = { source: 'jira', doc_id: 'ADFCR-1', title: 'Panel', heading: '', text: 'x' };
+    const full = { 'jira:ADFCR-1': 'Panel: 1) maintenance per warehouse 2) item level instead of supplier level 9) Bulk operation - to allow mass maintenance.' };
+    const parts = [{ text: 'Pflege je Lager', fields: {} }, { text: 'Freigabe durch die Bereichsleitung', fields: {} }];
+    const mk = (quote) => { const out = [{ verdict: 'identisch', row, quote: 'maintenance per warehouse', same: [] }, { verdict: 'kein_treffer', row: null, quote: '', same: [] }];
+      out.missing = ['Export als CSV'];
+      rt.rqAnchorCheck_({ llm: { generate: () => JSON.stringify({ items: [{ point: 1, verdict: 'identisch', quote }, { point: 2, verdict: 'identisch', quote }] }) } }, parts, out, full, { wish: 'w' });
+      return out; };
+    let out = mk('item level instead of supplier level … to allow mass maintenance');
+    assert.strictEqual(out[1].verdict, 'kein_treffer', 'verbundene Stellen heben keinen Teil ohne Treffer');
+    assert.strictEqual(out.missing.length, 1, 'und streichen keine fehlende Anforderung');
+    out = mk('item level instead of supplier level');
+    assert.strictEqual(out[1].verdict, 'identisch'); assert.ok(out[1].lifted);
+    assert.strictEqual(out.missing.length, 0); assert.strictEqual(out.dropped, 1);
+  });
+
+  test('Prüfung 10.12.: Bezugsteil ohne Abdeckung ist offener Punkt der Duplikat-Prüfung; Zusatz im Satz eines Teils bleibt fehlend', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
+    let prompt = '';
+    const realMatch = rt.rqMatchLlm_;
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => i ? { verdict: 'kein_treffer', row: null, quote: '', same: [] } : { verdict: 'identisch', row, quote: 'Der Safety Stock wird gepflegt.', same: ['action'] });
+      o.missing = []; o.full = { 'jira:ADFCR-9': 'Der Safety Stock wird gepflegt.' }; return o; };
+    c.llm = { available: true, generate: (p) => { prompt = p; return JSON.stringify({ same_goal: true, differences: [{ text: 'nur für Österreich', kind: 'detail' }], quote: 'Der Safety Stock wird gepflegt.', covered: [] }); } };
+    const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [{ text: 'Safety Stock je Filiale pflegen', fields: {} }, { text: 'Dies soll nur für Österreich gelten', fields: {} }], rq: 2 });
+    assert.ok(/Offen[^\n]*\n1\. Dies soll nur für Österreich gelten/.test(prompt), prompt.slice(0, 400));
+    assert.ok(!r.overall.dup && r.overall.state !== 'abgedeckt', JSON.stringify(r.overall));
+    // Meldung „Teil + Zusatz“ wird nicht als schon geprüfter Teil gestrichen
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', 'Der Safety Stock wird je Store für O+G gepflegt.']] };
+    const c2 = { llm: { generate: (p) => { if (/Ein Ticket enthält schon Teile/.test(p)) return JSON.stringify({ items: [] });
+        const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(p) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict: 'identisch', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }], missing: ['Safety Stock pflegen nur für Filialen in Österreich und mit Freigabe', 'Safety Stock pflegen'] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] } };
+    const out = realMatch(c2, [{ text: 'Safety Stock pflegen', fields: {} }], [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(JSON.stringify(out.missing), JSON.stringify(['Safety Stock pflegen nur für Filialen in Österreich und mit Freigabe']));
+  });
+
+  test('Prüfung 10.12. (Runde 2): Stellen für offene Punkte sind eigene, passende Stellen; Zusatzwort hält die Meldung fest', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
+    const full = { 'jira:ADFCR-9': 'Der Safety Stock wird je Store für O+G gepflegt. Die Pflege erfolgt im Dispo-System. Weitere Details folgen später.' };
+    const realMatch = rt.rqMatchLlm_;
+    let verdicts, quotes, answer;
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => ({ verdict: verdicts[i], row, quote: quotes[i], same: ['action'] })); o.missing = []; o.full = full; return o; };
+    c.llm = { available: true, generate: () => JSON.stringify(answer) };
+    const MAIN = 'Der Safety Stock wird je Store für O+G gepflegt.';
+    const four = [{ text: 'Safety Stock je Filiale pflegen', fields: {} }, { text: 'Pflege nur für Österreich', fields: {} }, { text: 'Freigabe durch Bereichsleitung', fields: {} }, { text: 'Pflege im Dispo-System', fields: {} }];
+    const run = (parts) => rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 }).overall;
+    verdicts = ['identisch', 'teilweise', 'teilweise', 'identisch']; quotes = [MAIN, MAIN, MAIN, 'Die Pflege erfolgt im Dispo-System.'];
+    const ans = (covered) => ({ same_goal: true, differences: [{ text: 'Österreich', kind: 'detail' }, { text: 'Freigabe', kind: 'detail' }], quote: MAIN, covered });
+    answer = ans([{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System' }, { point: 2, quote: 'Pflege erfolgt im Dispo-System.' }]);
+    assert.ok(!run(four).dup, 'zwei überlappende Ausschnitte desselben Satzes');
+    answer = ans([{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }, { point: 2, quote: 'Safety Stock wird je Store … Weitere Details folgen später' }]);
+    assert.ok(!run(four).dup, 'Teil des Ziel-Belegs mit „…“ verbunden');
+    answer = ans([{ point: 1, quote: 'Die Pflege erfolgt im Dispo-System.' }, { point: 2, quote: 'Weitere Details folgen später' }]);
+    assert.ok(!run(four).dup, 'Stelle ohne Wort des Punkts');
+    // Bezugsteil, der nur den Satz eines anderen Teils als Beleg hat, ist offen
+    verdicts = ['identisch', 'identisch']; quotes = [MAIN, MAIN];
+    answer = { same_goal: true, differences: [], quote: MAIN, covered: [] };
+    assert.ok(!run([{ text: 'Safety Stock je Filiale pflegen', fields: {} }, { text: 'Dies soll nur für Österreich gelten', fields: {} }]).dup);
+    rt.rqMatchLlm_ = realMatch;
+    // „Teil + nur für Österreich“ / „aber nicht in Österreich“ bleiben fehlend
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', MAIN]] };
+    const c2 = { llm: { generate: (p) => { if (/Ein Ticket enthält schon Teile/.test(p)) return JSON.stringify({ items: [] });
+        const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(p) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict: 'identisch', source: n, quote: MAIN }], missing: ['Safety Stock pflegen nur für Österreich', 'Safety Stock pflegen, aber nicht in Österreich', 'Safety Stock pflegen.'] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] } };
+    const out = realMatch(c2, [{ text: 'Safety Stock pflegen', fields: {} }], [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(JSON.stringify(out.missing), JSON.stringify(['Safety Stock pflegen nur für Österreich', 'Safety Stock pflegen, aber nicht in Österreich']));
+  });
+
   test('Duplikat-Prüfung: geprüft und abgelehnt nennt den Grund (Anzeige „Kein Duplikat von …“)', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
-    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map(() => ({ verdict: 'teilweise', row, quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = { 'jira:ADFCR-9': 'Der Safety Stock wird gepflegt.' }; return o; };
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => ({ verdict: i ? 'teilweise' : 'identisch', row, quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = { 'jira:ADFCR-9': 'Der Safety Stock wird gepflegt.' }; return o; };
     c.llm = { available: true, generate: () => JSON.stringify({ same_goal: true, differences: [{ text: 'nur an Feiertagen', kind: 'extra' }], quote: 'Der Safety Stock wird gepflegt.' }) };
-    const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [{ text: 'Safety Stock an Feiertagen pflegen', fields: {} }], rq: 2 });
+    const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [{ text: 'Safety Stock pflegen', fields: {} }, { text: 'Safety Stock an Feiertagen pflegen', fields: {} }], rq: 2 });
     assert.ok(!r.overall.dup);
     assert.strictEqual(r.overall.dup_no.id, 'ADFCR-9');
     assert.ok(/zusätzlich zu bauen: „Nur an Feiertagen“/.test(r.overall.dup_no.text), r.overall.dup_no.text);
