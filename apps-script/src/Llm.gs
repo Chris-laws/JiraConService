@@ -22,7 +22,8 @@ function vertexHeaders(project) {
 }
 
 function generateBody(prompt, jsonMode, fast) {
-  var config = { temperature: 0.2 };
+  // JSON-Aufrufe (Zerlegen, Reranker, Urteil, Nachprüfung) mit Temperatur 0: derselbe Wunsch soll dasselbe Ergebnis geben
+  var config = { temperature: jsonMode ? 0 : 0.2 };
   if (jsonMode) config.responseMimeType = 'application/json';
   // Schnell: ohne „Nachdenken“ des Modells (spart bei kurzen Bewertungsaufgaben wie dem Reranker den Großteil der Wartezeit).
   if (fast) config.thinkingConfig = { thinkingBudget: 0 };

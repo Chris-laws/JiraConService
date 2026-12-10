@@ -1388,7 +1388,8 @@ function vertexHeaders(project) {
 }
 
 function generateBody(prompt, jsonMode, fast) {
-  var config = { temperature: 0.2 };
+  // JSON-Aufrufe (Zerlegen, Reranker, Urteil, Nachprüfung) mit Temperatur 0: derselbe Wunsch soll dasselbe Ergebnis geben
+  var config = { temperature: jsonMode ? 0 : 0.2 };
   if (jsonMode) config.responseMimeType = 'application/json';
   // Schnell: ohne „Nachdenken“ des Modells (spart bei kurzen Bewertungsaufgaben wie dem Reranker den Großteil der Wartezeit).
   if (fast) config.thinkingConfig = { thinkingBudget: 0 };
@@ -4493,20 +4494,27 @@ var RQ_ANCHOR_PROMPT_ = 'Ein Ticket enthält schon Teile eines Wunsches. Prüfe 
 /**
  * Urteil v2, Nachprüfung (10.12.2026): Deckt ein Ticket schon Teile des Wunsches identisch ab, werden die übrigen Teile
  * (kein Treffer, verwandt, unklar) und die gemeldeten fehlenden Anforderungen noch einmal gegen den ganzen Text genau
- * dieses Ticket geprüft. Ein isolierter Teil („Der Nachtlauf soll unverändert bleiben“) findet sonst keinen Kandidaten.
+ * dieses Ticket geprüft. Ohne identisches Ticket: „teilweise“-Teile gegen ihr Ticket, nur Aufstufung auf identisch. Ein isolierter Teil („Der Nachtlauf soll unverändert bleiben“) findet sonst keinen Kandidaten.
  * Beleg wie im Urteil: wörtlich im Ticket und mindestens zwei Wörter, sonst ändert sich nichts. Fehler: nichts ändern.
  */
 function rqAnchorCheck_(c, parts, out, full, opts) {
   var count = {}, best = null;
-  out.forEach(function (x) {
-    if (x.verdict !== 'identisch' || !x.row) return;
-    var k = x.row.source + ':' + x.row.doc_id;
-    count[k] = (count[k] || 0) + 1;
-    if (!best || count[k] > count[best.k]) best = { k: k, row: x.row };
+  // Ticket mit den meisten identischen Teilen; gibt es keines, das mit den meisten „teilweise“ (das Urteil sah nur RQ_FULL_CHARS_)
+  ['identisch', 'teilweise'].forEach(function (lvl) {
+    if (best) return;
+    out.forEach(function (x) {
+      if (x.verdict !== lvl || !x.row) return;
+      var k = x.row.source + ':' + x.row.doc_id;
+      count[k] = (count[k] || 0) + 1;
+      if (!best || count[k] > count[best.k]) best = { k: k, row: x.row };
+    });
   });
   if (!best || !full[best.k]) return;
-  var open = [];
-  out.forEach(function (x, i) { if (['kein_treffer', 'verwandt', 'unklar'].indexOf(x.verdict) >= 0) open.push({ part: i, text: parts[i].text }); });
+  var open = [], key = function (x) { return x.row ? x.row.source + ':' + x.row.doc_id : ''; };
+  out.forEach(function (x, i) {
+    // „teilweise“ nur gegen dasselbe Ticket nachprüfen: hebt nur auf identisch, senkt nie
+    if (['kein_treffer', 'verwandt', 'unklar'].indexOf(x.verdict) >= 0 || (x.verdict === 'teilweise' && key(x) === best.k)) open.push({ part: i, text: parts[i].text, was: x.verdict });
+  });
   (out.missing || []).forEach(function (m, j) { open.push({ miss: j, text: m }); });
   if (!open.length) return;
   var ticket = String(full[best.k]).replace(/\s+/g, ' ').trim(), nonce = promptNonce_('N');
@@ -4527,6 +4535,7 @@ function rqAnchorCheck_(c, parts, out, full, opts) {
     var bare = redact(quote).replace(/^(?:…|\.{3})\s*/, '').replace(/\s*(?:…|\.{3})$/, '');
     if (!bare || distinct_(tokens(quote)).length < 2 || seen.indexOf(bare) < 0) return; // kein wörtlicher Beleg: nichts ändern
     if (o.miss !== undefined) { if (v === 'identisch') drop[o.miss] = true; return; }
+    if (o.was === 'teilweise' && v !== 'identisch') return;
     out[o.part] = { verdict: v, row: best.row, quote: quote, auto: false, same: [], why: '' };
   });
   if (out.missing) out.missing = out.missing.filter(function (m, j) { return !drop[j]; });

@@ -284,6 +284,31 @@ module.exports = function (test) {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(out.missing)), ['Export als CSV'], 'erfundener Beleg: bleibt fehlend');
   });
 
+  test('Urteil v2, Nachprüfung: „teilweise“ ohne identisches Ticket wird gegen das ganze Ticket geprüft; nur Aufstufung', () => {
+    const rt = rankWorld().rt;
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', 'Der Safety Stock wird je Store für O+G gepflegt. Gilt auch für Hot Convenience.']] };
+    const mk = (anchorVerdict, quote) => ({
+      llm: { generate: (prompt) => {
+        if (/Ein Ticket enthält schon Teile/.test(prompt)) return JSON.stringify({ items: [{ point: 1, verdict: anchorVerdict, quote }] });
+        const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict: 'teilweise', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }], missing: [] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+    });
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse und Hot Convenience pflegen', fields: {} }];
+    let out = rt.rqMatchLlm_(mk('identisch', 'Gilt auch für Hot Convenience.'), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'identisch', JSON.stringify(out[0]));
+    out = rt.rqMatchLlm_(mk('identisch', 'Gilt auch für Tiefkühlware.'), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise', 'erfundener Beleg: bleibt teilweise');
+    out = rt.rqMatchLlm_(mk('nein', ''), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise', 'nie herabstufen');
+  });
+
+  test('Gemini: JSON-Aufrufe mit Temperatur 0 (gleicher Wunsch, gleiches Urteil), Fließtext 0,2', () => {
+    const rt = rankWorld().rt;
+    assert.strictEqual(rt.generateBody('x', true, true).generationConfig.temperature, 0);
+    assert.strictEqual(rt.generateBody('x', false, false).generationConfig.temperature, 0.2);
+  });
+
   test('Zerlegen: Satzfetzen („Indem …“, „Und …“) bleiben beim Teil davor', () => {
     const rt = rankWorld().rt;
     const got = rt.rqSplitParse_(JSON.stringify({ items: [{ text: 'Projected Stock rollierend berechnen' }, { text: 'Indem offene Wareneingänge einbezogen werden' }, { text: 'Und Filialbestellungen abgezogen werden' }, { text: 'Artikel 80000 bis 84999 ausschließen' }] }));
