@@ -42,7 +42,7 @@ var OVR_COST_SAME_ = 1.25;           // bis zum 1,25-Fachen der heutigen Kosten 
 var OVR_NEAR_ = 0.01;                // so nah am Besten (1 Prozentpunkt) gilt als gleich gut: dann gewinnt billiger, schneller, einfacher
 var OVR_LIST_GAIN_ = 0.01;           // Liste (offline nur Borda-Näherung) gewinnt nur mit so viel Vorsprung vor der besten Kombination ohne Liste
 var OVR_NONE_MAX_ = 8;               // so viele Fälle in Folge ohne eine einzige Bewertung: Lauf bricht ab (Gemini kaputt, nicht nur Quote)
-var OVR_PRE_VER_ = 1;                // Version der Prompts für Karte und Zerlegung im Cache-Schlüssel (ovPreFor_)
+var OVR_PRE_VER_ = 2;                // Version der Prompts für Karte und Zerlegung im Cache-Schlüssel (ovPreFor_)
 var OVR_COVER_ = 0.9;                // Variante zählt nur, wenn sie in so vielen Fällen geantwortet hat
 var OVR_P2_GAIN_ = 0.03;             // Lauf 2 (Plätze 61–100), wenn dort so viele Ziele mehr liegen
 // Geschätzte Listenpreise je Million Tokens [Eingabe, Ausgabe inkl. Nachdenken]; unbekanntes Modell: wie ein Pro-Modell

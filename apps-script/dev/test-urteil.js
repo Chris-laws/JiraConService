@@ -262,4 +262,32 @@ module.exports = function (test) {
     assert.ok(/Bezug \(dazu gibt es schon\)/.test(rt.scopeMarkup_(pts, false)));
     assert.ok(/Widerspruch, vor der Umsetzung klären\n\* B: widerspricht ADFCR-2/.test(rt.scopeMarkup_(pts, true)));
   });
+
+  test('Urteil v2, Nachprüfung: ein Teil ohne Kandidat wird gegen das belegende Ticket geprüft; nur mit wörtlichem Beleg', () => {
+    const rt = rankWorld().rt, seen = [];
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', 'Der Safety Stock wird je Store für O+G gepflegt. Der Nachtlauf bleibt wie bisher.']] };
+    const c = {
+      llm: { generate: (prompt) => { seen.push(prompt);
+        if (/Ein Ticket enthält schon Teile/.test(prompt)) return JSON.stringify({ items: [
+          { point: 1, verdict: 'identisch', quote: 'Der Nachtlauf bleibt wie bisher.' },
+          { point: 2, verdict: 'identisch', quote: 'Export als CSV' }] });
+        const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict: 'identisch', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }, { part: 2, verdict: 'kein_treffer' }], missing: ['Der Nachtlauf soll unverändert bleiben.', 'Export als CSV'] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+    };
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {} }, { text: 'Der Nachtlauf soll unverändert bleiben', fields: {} }];
+    const out = rt.rqMatchLlm_(c, parts, [[ROW1], [ROW2]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(seen.length, 2, 'ein Aufruf mehr');
+    assert.ok(/Der Nachtlauf bleibt wie bisher/.test(seen[1]) && /1\. Der Nachtlauf soll unverändert bleiben\n2\. Export als CSV/.test(seen[1]));
+    assert.strictEqual(out[1].verdict, 'identisch', JSON.stringify(out[1]));
+    assert.strictEqual(out[1].row.doc_id, 'ADFCR-1');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(out.missing)), ['Export als CSV'], 'erfundener Beleg: bleibt fehlend');
+  });
+
+  test('Zerlegen: Satzfetzen („Indem …“, „Und …“) bleiben beim Teil davor', () => {
+    const rt = rankWorld().rt;
+    const got = rt.rqSplitParse_(JSON.stringify({ items: [{ text: 'Projected Stock rollierend berechnen' }, { text: 'Indem offene Wareneingänge einbezogen werden' }, { text: 'Und Filialbestellungen abgezogen werden' }, { text: 'Artikel 80000 bis 84999 ausschließen' }] }));
+    assert.strictEqual(got.length, 2);
+    assert.ok(/berechnen, indem offene .*, und Filialbestellungen/.test(got[0].text), got[0].text);
+  });
 };
