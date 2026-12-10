@@ -309,6 +309,38 @@ module.exports = function (test) {
     assert.strictEqual(rt.generateBody('x', false, false).generationConfig.temperature, 0.2);
   });
 
+  test('Urteil v2: „teilweise“ ohne gleiche Aktion und ohne gleichen Zielzustand ist nur verwandt (Thema gleich)', () => {
+    const rt = rankWorld().rt;
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', 'Der Safety Stock wird je Store für O+G gepflegt.']] };
+    const mk = (same) => ({
+      llm: { generate: (prompt) => { const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict: 'teilweise', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', same }], missing: [] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+    });
+    const parts = [{ text: 'Sicherheitsbestand vor Feiertagen automatisch an die Tafel melden', fields: {} }];
+    let out = rt.rqMatchLlm_(mk(['object', 'process']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'verwandt', JSON.stringify(out[0]));
+    out = rt.rqMatchLlm_(mk(['object', 'action']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise');
+    out = rt.rqMatchLlm_(mk(['object', 'process']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].why, 'nur Thema gleich');
+    out = rt.rqMatchLlm_(mk(['object', 'target']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise', 'gleicher Zielzustand reicht');
+    out = rt.rqMatchLlm_(mk([]), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise', 'ohne Merkmale der KI: keine Herabstufung');
+    out = rt.rqMatchLlm_(mk(['object', 'scope']), [{ text: 'Dies soll für alle Länder gelten', fields: {} }], [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'teilweise', 'Bezugsteil: engerer Geltungsbereich bleibt teilweise');
+    assert.ok(/"same": \["object", "process", "action"\]/.test(rt.RQ_MATCH2_PROMPT_), 'Beispiel im Prompt passt zur Leitplanke');
+  });
+
+  test('Umsetzungsstatus: Status „Rejected“ mit Lösung „Fertig“ ist abgelehnt, nicht umgesetzt', () => {
+    const rt = rankWorld().rt;
+    assert.strictEqual(rt.implStatus_({ source: 'jira', res: 'Fertig', status: 'Rejected' }).state, 'abgelehnt');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', res: 'Fertig', status: 'Done' }).state, 'umgesetzt');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', res: 'Duplicate', status: 'Rejected' }).state, 'duplikat');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', res: 'Storniert', status: 'Geschlossen' }).state, 'abgelehnt');
+  });
+
   test('Zerlegen: Satzfetzen („Indem …“, „Und …“) bleiben beim Teil davor', () => {
     const rt = rankWorld().rt;
     const got = rt.rqSplitParse_(JSON.stringify({ items: [{ text: 'Projected Stock rollierend berechnen' }, { text: 'Indem offene Wareneingänge einbezogen werden' }, { text: 'Und Filialbestellungen abgezogen werden' }, { text: 'Artikel 80000 bis 84999 ausschließen' }] }));

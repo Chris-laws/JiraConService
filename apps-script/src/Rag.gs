@@ -208,7 +208,20 @@ function ragAnalyse_(c, text, modus, opts) {
   Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
   var backed = {};
   points.items.forEach(function (it) { if (it.ref && it.verdict === 'identisch') backed[it.ref.source + ':' + it.ref.id] = true; });
-  hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
+  var wasDup = {}; // Vektor-Nähe über der Duplikat-Schwelle: ohne Beleg nur eine Stufe senken, nie verstecken
+  hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { wasDup[h.source + ':' + h.id] = true; h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
+  // Karte wie Urteil (nur mit Urteil der KI): „Sehr ähnlich“ ist ein Ticket, das einen Teil ganz oder teilweise belegt.
+  // Nähe allein (Vektor) ohne solchen Beleg ist „Verwandt“; sonst stehen in der Karte Tickets, die oben nicht vorkommen.
+  if (points.method === 'gemini') {
+    var part = {};
+    // Auch ein Ticket, dem der Wunsch widerspricht, ist im Urteil belegt und bleibt „Sehr ähnlich“
+    points.items.forEach(function (it) { if (it.ref && ['identisch', 'teilweise', 'widerspruechlich'].indexOf(it.verdict) >= 0) part[it.ref.source + ':' + it.ref.id] = true; });
+    hits.forEach(function (h) {
+      var k = h.source + ':' + h.id;
+      if (part[k] && h.level !== 'duplicate') { h.level = 'similar'; if (!wasDup[k]) delete h.level_note; }
+      else if (!part[k] && h.level === 'similar' && !wasDup[k]) h.level = 'related';
+    });
+  }
   var state = points.overall.state;
   // Karte wie Urteil: Ist der ganze Wunsch abgedeckt, ist das belegende Ticket ein Duplikat, auch wenn die Vektor-Nähe
   // allein unter der Duplikat-Schwelle liegt (anders formulierter Wunsch)
