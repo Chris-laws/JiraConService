@@ -59,7 +59,7 @@
       v_duplicate: 'Das gibt es sehr wahrscheinlich schon.', v_similar: 'Ähnliches ist schon da.', v_new: 'Dazu gibt es noch nichts.',
       p_duplicate: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Sieh dir das bitte zuerst an, bevor du ein neues Ticket schreibst.',
       p_similar: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Es deckt einen Teil deines Anliegens ab, aber nicht alles.', p_near: 'Am nächsten liegt {c} <b>{id}</b> „{title}“.', p_conflict: 'Widerspricht {c} <b>{id}</b> „{title}“.', p_unclear_top: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Ob es dein Anliegen abdeckt, ist offen.',
-      v_conflict_head: 'Ein Punkt widerspricht etwas, das es schon gibt.', v_all_checked: 'Was geprüft wurde, gibt es schon. Geprüft wurde aber nicht alles.', note_missing: 'Noch nicht geprüft: „{m}“.', note_capped: 'Der Wunsch wurde nicht vollständig geprüft, darum höchstens teilweise.',
+      v_conflict_head: 'Ein Punkt widerspricht etwas, das es schon gibt.', v_all_checked: 'Was geprüft wurde, gibt es schon. Geprüft wurde aber nicht alles.', note_missing: 'Noch nicht geprüft: „{m}“.', short_hint: 'Mit ein, zwei Sätzen mehr (was, wo, für wen) wird das Ergebnis genauer.', note_capped: 'Der Wunsch wurde nicht vollständig geprüft, darum höchstens teilweise.',
       p_new: 'Kein Ticket und keine Seite deckt dieses Anliegen ab.', p_new_rel: 'Am nächsten kommt {c} <b>{id}</b> „{title}“, deckt es aber nicht ab.',
       p_counts: 'Insgesamt gefunden: {list}.', n_dup: ['1 Duplikat', '{n} Duplikate'], n_sim: ['1 sehr ähnlicher Eintrag', '{n} sehr ähnliche Einträge'], n_rel: ['1 verwandter Eintrag', '{n} verwandte Einträge'], and: 'und',
       p_stream: 'Thematisch gehört das in den Stream <b>{name}</b> ({n} %).', split_lead: 'Der Wunsch gehört nicht eindeutig zu einem Stream. Vorschlag: in {n} Tickets aufteilen.', split_check: 'Einzeln prüfen', split_write: 'Einzeln formulieren', split_open: 'Stream offen', split_parts: 'Teilpunkt {list}', split_maybe: 'Am ehesten {list}', p_epic: 'Passendes Epic: <b>{id}</b>.',
@@ -141,7 +141,7 @@
       v_duplicate: 'This very likely exists already.', v_similar: 'Something similar exists.', v_new: 'There is nothing on this yet.',
       p_duplicate: 'The closest one is {c} <b>{id}</b> “{title}”. Please look at it first before writing a new ticket.',
       p_similar: 'The closest one is {c} <b>{id}</b> “{title}”. It covers part of your request, but not all of it.', p_near: 'The closest one is {c} <b>{id}</b> “{title}”.', p_conflict: 'Conflicts with {c} <b>{id}</b> “{title}”.', p_unclear_top: 'The closest one is {c} <b>{id}</b> “{title}”. Whether it covers your request is open.',
-      v_conflict_head: 'One point conflicts with something that exists.', v_all_checked: 'What was checked already exists. But not everything was checked.', note_missing: 'Not checked yet: “{m}”.', note_capped: 'The request was not checked completely, so at most partly.',
+      v_conflict_head: 'One point conflicts with something that exists.', v_all_checked: 'What was checked already exists. But not everything was checked.', note_missing: 'Not checked yet: “{m}”.', short_hint: 'One or two more sentences (what, where, for whom) make the result more precise.', note_capped: 'The request was not checked completely, so at most partly.',
       p_new: 'No ticket and no page covers this request.', p_new_rel: 'Closest is {c} <b>{id}</b> “{title}”, but it does not cover it.',
       p_counts: 'Found in total: {list}.', n_dup: ['1 duplicate', '{n} duplicates'], n_sim: ['1 very similar entry', '{n} very similar entries'], n_rel: ['1 related entry', '{n} related entries'], and: 'and',
       p_stream: 'Topic-wise this belongs to the stream <b>{name}</b> ({n}%).', split_lead: 'The request does not clearly belong to one stream. Suggestion: split it into {n} tickets.', split_check: 'Check separately', split_write: 'Write separately', split_open: 'Stream open', split_parts: 'Sub-point {list}', split_maybe: 'Most likely {list}', p_epic: 'Matching epic: <b>{id}</b>.',
@@ -387,6 +387,8 @@
     var miss = r.points && r.points.missing || [], capped = r.points && r.points.overall && r.points.overall.capped;
     if (miss.length) out += '<p class="fine">' + esc(t('note_missing', { m: miss.join('“, „') })) + '</p>';
     else if (capped && level !== 'duplicate' && allKnown(r)) out += '<p class="fine">' + t('note_capped') + '</p>';
+    // kurze Anfragen treffen seltener (Messung 10.12.: unter 120 Zeichen 50 bis 67 % unter den ersten 10)
+    if (level !== 'duplicate' && String(r.query || '').trim().length < 120) out += '<p class="fine">' + t('short_hint') + '</p>';
     if (v.state === 'widerspruch' || v.state === 'unklar') out += '<div class="note">' + icon('alert') + '<p>' + t(v.state === 'widerspruch' ? 'v_conflict' : 'v_unclear') + '</p></div>';
     if (r.split && r.split.proposed) out += splitHtml(turn);
     else if (r.streams && r.streams.length) {

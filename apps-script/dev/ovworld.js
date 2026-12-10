@@ -201,7 +201,10 @@ function gemini(prompt, model, opts) {
         : { part: +m[1], verdict: 'kein_treffer' });
     });
     // wie Gemini: eine angehängte Anforderung des Wunsches, die keine Teilanforderung ist, steht in missing
-    const partsText = parts[1] || '', missing = wish.split(/(?<=\.)\s+/).filter((x) => /^(Zusätzlich|Außerdem) /.test(x) && partsText.indexOf(x.slice(0, 30)) < 0);
+    // … und die kein Kandidat enthält, der eine Teilanforderung identisch abdeckt
+    const covering = items.filter((x) => x.verdict === 'identisch').map((x) => concepts(cands[x.source] || ''));
+    const inCover = (x) => { const c = [...concepts(x)]; return c.length && covering.some((h) => c.every((y) => h.has(y))); };
+    const partsText = parts[1] || '', missing = wish.split(/(?<=\.)\s+/).filter((x) => /^(Zusätzlich|Außerdem) /.test(x) && partsText.indexOf(x.slice(0, 30)) < 0 && !inCover(x));
     return { items, missing };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
