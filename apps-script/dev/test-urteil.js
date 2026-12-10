@@ -61,7 +61,7 @@ module.exports = function (test) {
     PARTS, [[ROW1, ROW2], [ROW1, ROW2]], { rq: 2, wish: 'w' });
     assert.deepStrictEqual(run('ADFCR-1').map((x) => x.verdict), ['identisch', 'identisch']);
     const other = run('ADFCR-2');
-    assert.deepStrictEqual(other.map((x) => x.verdict), ['identisch', 'teilweise'], 'Bezugsteil in einem anderen Ticket');
+    assert.deepStrictEqual(other.map((x) => x.verdict), ['identisch', 'verwandt'], 'Bezugsteil in einem anderen Ticket zählt nie allein (Rat R8)');
     assert.ok(rt.RQ_REF_RX_.test('Das soll auch für Österreich gelten') && !rt.RQ_REF_RX_.test('Das Bestellsystem soll Feiertage kennen'));
   });
 
@@ -291,7 +291,7 @@ module.exports = function (test) {
       llm: { generate: (prompt) => {
         if (/Ein Ticket enthält schon Teile/.test(prompt)) return JSON.stringify({ items: [{ point: 1, verdict: anchorVerdict, quote }] });
         const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
-        return JSON.stringify({ items: [{ part: 1, verdict: 'teilweise', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.' }], missing: [] }); } },
+        return JSON.stringify({ items: [{ part: 1, verdict: 'teilweise', source: n, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', same: ['object', 'action'] }], missing: [] }); } },
       retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
     });
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse und Hot Convenience pflegen', fields: {} }];
@@ -327,10 +327,45 @@ module.exports = function (test) {
     out = rt.rqMatchLlm_(mk(['object', 'target']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
     assert.strictEqual(out[0].verdict, 'teilweise', 'gleicher Zielzustand reicht');
     out = rt.rqMatchLlm_(mk([]), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
-    assert.strictEqual(out[0].verdict, 'teilweise', 'ohne Merkmale der KI: keine Herabstufung');
+    assert.strictEqual(out[0].verdict, 'verwandt', 'ohne Merkmale der KI: nicht belegt, also verwandt (Rat R5)');
     out = rt.rqMatchLlm_(mk(['object', 'scope']), [{ text: 'Dies soll für alle Länder gelten', fields: {} }], [[ROW1]], { rq: 2, wish: 'Wunsch' });
-    assert.strictEqual(out[0].verdict, 'teilweise', 'Bezugsteil: engerer Geltungsbereich bleibt teilweise');
-    assert.ok(/"same": \["object", "process", "action"\]/.test(rt.RQ_MATCH2_PROMPT_), 'Beispiel im Prompt passt zur Leitplanke');
+    assert.strictEqual(out[0].verdict, 'verwandt', 'Bezugsteil ohne Gegenstand im selben Ticket: nur verwandt (Rat R8)');
+    assert.strictEqual(out[0].why, 'Bezugsteil nicht im selben Ticket');
+    assert.ok(/"same": \["…"\]/.test(rt.RQ_MATCH2_PROMPT_), 'Beispiel im Prompt legt keine Merkmale nahe');
+    assert.ok(/Wareneingang/.test(rt.RQ_MATCH2_PROMPT_), 'Prozessrichtung im Prompt (Rat F4)');
+  });
+
+  test('Regelwerk (Rat 10.12.2026): Gesamturteil, Offline-Leitplanke, Widerspruch nur mit Beleg', () => {
+    const rt = rankWorld().rt;
+    const it = (verdict, id, why) => ({ verdict, why, ref: id ? { source: 'jira', id, title: 't', url: '' } : null });
+    // R11: technischer Ausfall zählt wie kein Treffer, nicht als „unklar“
+    assert.strictEqual(rt.rqOverall_([it('unklar', null, 'kein Beleg im Kandidaten'), it('unklar', null, 'ohne Urteil der KI')]).state, 'neu');
+    assert.strictEqual(rt.rqOverall_([it('unklar', null, 'zu kurz für ein Urteil'), it('unklar', null, 'zu kurz für ein Urteil')]).state, 'unklar');
+    // R13: ohne KI nie „gibt es schon“ oder „teilweise“
+    const c = { embedder: { name: 'default', embed: () => { throw new rt.LlmUnavailable('aus'); } } };
+    const row = { source: 'jira', doc_id: 'ADFCR-1', title: 'Safety Stock je Store pflegen', text: 'Der Safety Stock wird je Store für O+G gepflegt.' };
+    const off = rt.rqMatchOffline_(c, [{ text: 'Safety Stock je Store für O+G pflegen' }], [[row]]);
+    assert.ok(['verwandt', 'unklar'].indexOf(off[0].verdict) >= 0, JSON.stringify(off[0]));
+  });
+
+  test('Regelwerk (Rat 10.12.2026, F1): viele gemeinsame Fachwörter und ein dünnes Ein-Satz-Ticket ergeben kein „teilweise“', () => {
+    const rt = rankWorld().rt;
+    // Synthetischer Fall wie Tafel/Feiertag: gleiches Thema (O+G, Feiertag), andere Änderung (Spende statt Bestellung)
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', 'Vor Feiertagen wird die O+G-Bestellung erhöht.']] };
+    const mk = (verdict, same) => ({
+      llm: { generate: (prompt) => { const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+        return JSON.stringify({ items: [{ part: 1, verdict, source: n, quote: 'Vor Feiertagen wird die O+G-Bestellung erhöht.', same }], missing: [] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+    });
+    const parts = [{ text: 'Übrige O+G-Ware vor Feiertagen automatisch der Tafel als Spende melden', fields: {} }];
+    const out = rt.rqMatchLlm_(mk('teilweise', ['object', 'scope']), parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.strictEqual(out[0].verdict, 'verwandt', JSON.stringify(out[0]));
+    assert.strictEqual(rt.rqOverall_(out.map((x) => ({ verdict: x.verdict, ref: { source: 'jira', id: 'ADFCR-1' } }))).state, 'neu');
+    // R3: Widerspruch nur mit wörtlichem Beleg
+    const w = rt.rqMatchLlm_({ llm: { generate: (prompt) => { const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+      return JSON.stringify({ items: [{ part: 1, verdict: 'widerspruechlich', source: n, quote: 'Steht so nirgends im Ticket.', same: ['object'] }], missing: [] }); } },
+    retriever: mk('x', []).retriever }, parts, [[ROW1]], { rq: 2, wish: 'Wunsch' });
+    assert.notStrictEqual(w[0].verdict, 'widerspruechlich', JSON.stringify(w[0]));
   });
 
   test('Umsetzungsstatus: Status „Rejected“ mit Lösung „Fertig“ ist abgelehnt, nicht umgesetzt', () => {

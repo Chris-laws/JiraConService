@@ -206,26 +206,19 @@ function ragAnalyse_(c, text, modus, opts) {
   var points = requirementsAnalyse_(c, text, origRows, hits, sources, vOpts);
   timing.verdict = Date.now() - tVerdict;
   Object.keys(points.timing || {}).forEach(function (k) { timing['verdict_' + k] = points.timing[k]; });
-  var backed = {};
-  points.items.forEach(function (it) { if (it.ref && it.verdict === 'identisch') backed[it.ref.source + ':' + it.ref.id] = true; });
-  var wasDup = {}; // Vektor-Nähe über der Duplikat-Schwelle: ohne Beleg nur eine Stufe senken, nie verstecken
-  hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { wasDup[h.source + ':' + h.id] = true; h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
-  // Karte wie Urteil (nur mit Urteil der KI): „Sehr ähnlich“ ist ein Ticket, das einen Teil ganz oder teilweise belegt.
-  // Nähe allein (Vektor) ohne solchen Beleg ist „Verwandt“; sonst stehen in der Karte Tickets, die oben nicht vorkommen.
+  // Kartenstufe allein aus dem Urteil (Rat 10.12.2026, R16). Die Vektor-Nähe bestimmt nur, ob und wo ein Treffer erscheint.
+  // Duplikat: nur das Jira-Ticket, das bei Gesamturteil „abgedeckt“ alle Teile identisch belegt. Sehr ähnlich: belegt
+  // mindestens einen Teil identisch, teilweise oder widersprüchlich. Alles andere: Verwandt. Ohne Urteil der KI nie Duplikat.
+  var state = points.overall.state, top = points.overall.covering[0];
+  var whole = state === 'abgedeckt' && top && top.source === 'jira' && top.identisch === points.items.length ? top : null;
   if (points.method === 'gemini') {
     var part = {};
-    // Auch ein Ticket, dem der Wunsch widerspricht, ist im Urteil belegt und bleibt „Sehr ähnlich“
     points.items.forEach(function (it) { if (it.ref && ['identisch', 'teilweise', 'widerspruechlich'].indexOf(it.verdict) >= 0) part[it.ref.source + ':' + it.ref.id] = true; });
     hits.forEach(function (h) {
-      var k = h.source + ':' + h.id;
-      if (part[k] && h.level !== 'duplicate') { h.level = 'similar'; if (!wasDup[k]) delete h.level_note; }
-      else if (!part[k] && h.level === 'similar' && !wasDup[k]) h.level = 'related';
+      delete h.level_note;
+      h.level = whole && whole.source === h.source && whole.id === h.id ? 'duplicate' : part[h.source + ':' + h.id] ? 'similar' : 'related';
     });
-  }
-  var state = points.overall.state;
-  // Karte wie Urteil: Ist der ganze Wunsch abgedeckt, ist das belegende Ticket ein Duplikat, auch wenn die Vektor-Nähe
-  // allein unter der Duplikat-Schwelle liegt (anders formulierter Wunsch)
-  if (state === 'abgedeckt') hits.forEach(function (h) { if (backed[h.source + ':' + h.id]) { h.level = 'duplicate'; delete h.level_note; } });
+  } else hits.forEach(function (h) { if (h.level === 'duplicate') { h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
   var level = state === 'abgedeckt' ? 'duplicate' : state === 'teilweise' || state === 'widerspruch' ? 'similar' : 'new';
   var cover = points.overall.covering[0] || null;
   var tStream = Date.now();

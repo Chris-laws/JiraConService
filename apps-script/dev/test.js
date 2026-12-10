@@ -712,8 +712,9 @@ test('Was ist wirklich neu? Ohne KI: Punkte aus Sätzen, Beleg je Punkt, Entwurf
   const p = res.points;
   assert.strictEqual(p.method, 'offline');
   assert.deepStrictEqual(p.items.map((it) => [it.verdict, it.status, it.ref && it.ref.id]),
-    [['teilweise', 'partial', 'ADF-1021'], ['teilweise', 'partial', 'ADF-1059'], ['verwandt', 'new', 'ADF-1021']], JSON.stringify(p.items)); // ohne KI nie „identisch“ (Leitplanke)
-  assert.strictEqual(p.overall.state, 'teilweise', 'zwei von drei Teilen abgedeckt: kein pauschales Duplikat');
+    [['verwandt', 'new', 'ADF-1021'], ['verwandt', 'new', 'ADF-1059'], ['verwandt', 'new', 'ADF-1021']], JSON.stringify(p.items)); // ohne KI höchstens „verwandt“ (Rat 10.12.2026, R13)
+  assert.strictEqual(p.overall.state, 'neu');
+  assert.strictEqual(p.overall.label, 'Urteil ohne KI: nur Treffer gezeigt, nicht geprüft', 'ohne KI nicht „Keine Teilanforderung ist schon abgedeckt“');
   assert.deepStrictEqual(p.items.map((it) => it.impl && it.impl.state), ['in_umsetzung', 'geplant', 'in_umsetzung'], 'Umsetzungsstatus getrennt vom Urteil');
   p.items.filter((it) => it.ref).forEach((it) => {
     assert.ok(it.ref.quote.length > 20 && it.ref.hit >= 0 && res.hits[it.ref.hit].id === it.ref.id, JSON.stringify(it.ref));
@@ -901,16 +902,16 @@ test('Abgleich im Speicher (Testdaten): Duplikat nur bei voller Abdeckung, Strea
   const page = call(rt, 'GET', '/abgleich').ctx;
   assert.ok(page.examples.length >= 3 && page.result === null && page.store === 'memory');
   const ctx = call(rt, 'POST', '/abgleich', { text: [page.examples[2].text], modus: ['wunsch'], quelle: ['jira'] }).ctx;
-  // Zwei von drei Teilanforderungen gibt es schon, die dritte nicht: insgesamt ähnlich, kein pauschales Duplikat
-  assert.strictEqual(ctx.result.verdict.level, 'similar');
-  assert.strictEqual(ctx.result.verdict.state, 'teilweise');
-  assert.strictEqual(ctx.result.verdict.top.id, 'ADF-1021');
+  // Ohne KI (Testdaten) kein Urteil über Abdeckung (Rat 10.12.2026, R13): nur Treffer, Karte höchstens „Sehr ähnlich“
+  assert.strictEqual(ctx.result.verdict.level, 'new');
+  assert.strictEqual(ctx.result.verdict.label, 'Urteil ohne KI: nur Treffer gezeigt, nicht geprüft');
   assert.strictEqual(ctx.result.hits[0].id, 'ADF-1021');
   assert.notStrictEqual(ctx.result.hits[0].level, 'duplicate', 'ohne KI nie als Duplikat belegt (Leitplanke)');
   // Der ganze Wunsch besteht nur aus Vorhandenem: dann Duplikat
   const dup = call(rt, 'POST', '/abgleich', { text: ['Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.'], quelle: ['jira'] }).ctx.result;
-  // Ohne KI (Testdaten) heißt auch ein ganz vorhandener Wunsch höchstens „teilweise“: „gibt es schon“ nur mit Urteil der KI
-  assert.strictEqual(dup.verdict.state, 'teilweise', JSON.stringify(dup.points.items));
+  // Ohne KI heißt auch ein ganz vorhandener Wunsch nie „gibt es schon“: das sagt nur das Urteil der KI
+  assert.notStrictEqual(dup.verdict.state, 'abgedeckt', JSON.stringify(dup.points.items));
+  assert.ok(dup.hits.every((h) => h.level !== 'duplicate'));
   assert.ok(ctx.result.hits.every((h) => h.source === 'jira'), 'Quellenfilter');
   assert.strictEqual(ctx.result.streams[0].id, 'logistik');
   assert.ok(/h2\. /.test(ctx.result.draft.markup));
@@ -1226,7 +1227,7 @@ test('Leitplanke „gibt es schon“ (fest seit Paket 4): Urteil ohne KI sagt ni
   const cands = [[{ source: 'jira', doc_id: 'ADFCR-8', title: 'Bestellvorschlag an Feiertagen anpassen', text: 'Feiertage je Land im Bestellvorschlag berücksichtigen.' }]];
   const emb = { embed: () => { throw new rt.LlmUnavailable('aus'); }, name: 'hash' };
   const plain = rt.rqMatchOffline_({ embedder: emb, settings: {} }, parts, cands);
-  assert.strictEqual(plain[0].verdict, 'teilweise', 'ohne KI höchstens teilweise');
+  assert.strictEqual(plain[0].verdict, 'verwandt', 'ohne KI höchstens verwandt (Rat 10.12.2026, R13)');
   assert.ok(plain[0].quote.length > 0);
 });
 

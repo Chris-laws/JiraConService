@@ -46,7 +46,7 @@
       duplicate: 'Duplikat', similar: 'Sehr ähnlich', related: 'Verwandt', fresh_lvl: 'Neu',
       pts_title: 'Was ist wirklich neu?',
       pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen', pt_proof_auto: 'Passendsten Satz im Ticket zeigen', why_src: 'Quelle gehört nicht zu dieser Teilanforderung', why_noproof: 'kein Beleg im Ticket', why_noai: 'ohne Urteil der KI', why_short: 'zu kurz für ein Urteil', why_ref: 'gilt nur zusammen mit dem Gegenstand, und der steht nicht im selben Ticket', lvl_note: 'ähnlich, aber nicht als identischer Teilpunkt belegt',
-      pt_identisch: 'Gibt es schon', pt_teilweise: 'Teilweise da', pt_verwandt: 'Nur verwandt', pt_widerspruechlich: 'Widerspricht', pt_kein_treffer: 'Neu', pt_unklar: 'Unklar',
+      pt_identisch: 'Gibt es schon', pt_teilweise: 'Teilweise da', pt_verwandt: 'Nur verwandt', pt_widerspruechlich: 'Widerspricht', pt_kein_treffer: 'Neu', pt_unklar: 'Unklar', pt_rejected: 'Schon gewünscht, abgelehnt', pt_merged: 'Schon gewünscht, zusammengeführt',
       pt_near: 'nahe an', pt_against: 'zu', impl_umgesetzt: 'umgesetzt', impl_in_umsetzung: 'in Umsetzung', impl_geplant: 'geplant, noch offen', impl_abgelehnt: 'abgelehnt',
       impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
       v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
@@ -59,7 +59,7 @@
       v_duplicate: 'Das gibt es sehr wahrscheinlich schon.', v_similar: 'Ähnliches ist schon da.', v_new: 'Dazu gibt es noch nichts.',
       p_duplicate: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Sieh dir das bitte zuerst an, bevor du ein neues Ticket schreibst.',
       p_similar: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Es deckt einen Teil deines Anliegens ab, aber nicht alles.', p_near: 'Am nächsten liegt {c} <b>{id}</b> „{title}“.', p_conflict: 'Widerspricht {c} <b>{id}</b> „{title}“.', p_unclear_top: 'Am nächsten liegt {c} <b>{id}</b> „{title}“. Ob es dein Anliegen abdeckt, ist offen.',
-      v_conflict_head: 'Ein Punkt widerspricht etwas, das es schon gibt.', v_all_checked: 'Was geprüft wurde, gibt es schon. Geprüft wurde aber nicht alles.', note_missing: 'Noch nicht geprüft: „{m}“.', short_hint: 'Mit ein, zwei Sätzen mehr (was, wo, für wen) wird das Ergebnis genauer.', note_capped: 'Der Wunsch wurde nicht vollständig geprüft, darum höchstens teilweise.',
+      v_conflict_head: 'Ein Punkt widerspricht etwas, das es schon gibt.', v_all_checked: 'Was geprüft wurde, gibt es schon. Geprüft wurde aber nicht alles.', note_missing: 'In keinem gefundenen Ticket: „{m}“.', short_hint: 'Mit ein, zwei Sätzen mehr (was, wo, für wen) wird das Ergebnis genauer.', note_capped: 'Der Wunsch wurde nicht vollständig geprüft, darum höchstens teilweise.',
       p_new: 'Kein Ticket und keine Seite deckt dieses Anliegen ab.', p_new_rel: 'Am nächsten kommt {c} <b>{id}</b> „{title}“, deckt es aber nicht ab.',
       p_counts: 'Insgesamt gefunden: {list}.', n_dup: ['1 Duplikat', '{n} Duplikate'], n_sim: ['1 sehr ähnlicher Eintrag', '{n} sehr ähnliche Einträge'], n_rel: ['1 verwandter Eintrag', '{n} verwandte Einträge'], and: 'und',
       p_stream: 'Thematisch gehört das in den Stream <b>{name}</b> ({n} %).', split_lead: 'Der Wunsch gehört nicht eindeutig zu einem Stream. Vorschlag: in {n} Tickets aufteilen.', split_check: 'Einzeln prüfen', split_write: 'Einzeln formulieren', split_open: 'Stream offen', split_parts: 'Teilpunkt {list}', split_maybe: 'Am ehesten {list}', p_epic: 'Passendes Epic: <b>{id}</b>.',
@@ -128,7 +128,7 @@
       duplicate: 'Duplicate', similar: 'Very similar', related: 'Related', fresh_lvl: 'New',
       pts_title: 'What is really new?',
       pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence', pt_proof_auto: 'Show best matching sentence in the ticket', why_src: 'the source does not belong to this sub-requirement', why_noproof: 'no evidence in the ticket', why_noai: 'no verdict from the AI', why_short: 'too short for a verdict', why_ref: 'only counts together with its subject, which is not in the same ticket', lvl_note: 'similar, but not confirmed as an identical sub-point',
-      pt_identisch: 'Exists', pt_teilweise: 'Partly there', pt_verwandt: 'Only related', pt_widerspruechlich: 'Contradicts', pt_kein_treffer: 'New', pt_unklar: 'Unclear',
+      pt_identisch: 'Exists', pt_teilweise: 'Partly there', pt_verwandt: 'Only related', pt_widerspruechlich: 'Contradicts', pt_kein_treffer: 'New', pt_unklar: 'Unclear', pt_rejected: 'Requested before, rejected', pt_merged: 'Requested before, merged',
       pt_near: 'close to', pt_against: 'with', impl_umgesetzt: 'implemented', impl_in_umsetzung: 'in progress', impl_geplant: 'planned, still open', impl_abgelehnt: 'rejected',
       impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
       v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
@@ -141,7 +141,7 @@
       v_duplicate: 'This very likely exists already.', v_similar: 'Something similar exists.', v_new: 'There is nothing on this yet.',
       p_duplicate: 'The closest one is {c} <b>{id}</b> “{title}”. Please look at it first before writing a new ticket.',
       p_similar: 'The closest one is {c} <b>{id}</b> “{title}”. It covers part of your request, but not all of it.', p_near: 'The closest one is {c} <b>{id}</b> “{title}”.', p_conflict: 'Conflicts with {c} <b>{id}</b> “{title}”.', p_unclear_top: 'The closest one is {c} <b>{id}</b> “{title}”. Whether it covers your request is open.',
-      v_conflict_head: 'One point conflicts with something that exists.', v_all_checked: 'What was checked already exists. But not everything was checked.', note_missing: 'Not checked yet: “{m}”.', short_hint: 'One or two more sentences (what, where, for whom) make the result more precise.', note_capped: 'The request was not checked completely, so at most partly.',
+      v_conflict_head: 'One point conflicts with something that exists.', v_all_checked: 'What was checked already exists. But not everything was checked.', note_missing: 'In no ticket found: “{m}”.', short_hint: 'One or two more sentences (what, where, for whom) make the result more precise.', note_capped: 'The request was not checked completely, so at most partly.',
       p_new: 'No ticket and no page covers this request.', p_new_rel: 'Closest is {c} <b>{id}</b> “{title}”, but it does not cover it.',
       p_counts: 'Found in total: {list}.', n_dup: ['1 duplicate', '{n} duplicates'], n_sim: ['1 very similar entry', '{n} very similar entries'], n_rel: ['1 related entry', '{n} related entries'], and: 'and',
       p_stream: 'Topic-wise this belongs to the stream <b>{name}</b> ({n}%).', split_lead: 'The request does not clearly belong to one stream. Suggestion: split it into {n} tickets.', split_check: 'Check separately', split_write: 'Write separately', split_open: 'Stream open', split_parts: 'Sub-point {list}', split_maybe: 'Most likely {list}', p_epic: 'Matching epic: <b>{id}</b>.',
@@ -488,6 +488,9 @@
     var st = v === 'widerspruechlich' ? 'partial' : it.status === 'exists' || it.status === 'partial' ? it.status : 'new';
     var chip = st === 'exists' ? ['duplicate', 'pt_exists'] : st === 'partial' ? ['similar', 'pt_partial'] : ['new', 'pt_new'];
     if (v) chip[1] = 'pt_' + v;
+    // Schon gewünscht, aber abgelehnt oder zusammengeführt: nicht „gibt es schon“ (Rat 10.12.2026, R17)
+    var imp = it.impl && it.impl.state;
+    if ((v === 'identisch' || v === 'teilweise') && (imp === 'abgelehnt' || imp === 'duplikat')) chip = ['similar', imp === 'abgelehnt' ? 'pt_rejected' : 'pt_merged'];
     var ref = it.ref, line = '';
     if (ref) {
       var via = v === 'verwandt' ? 'pt_near' : v === 'widerspruechlich' ? 'pt_against' : 'pt_in';
