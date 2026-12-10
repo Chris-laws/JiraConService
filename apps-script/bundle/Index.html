@@ -1266,7 +1266,7 @@ impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
 v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
 v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres Urteil. Beschreibe sie genauer.',
 stream_open: 'Kein Stream liegt klar vorn. Am ehesten {name} ({n} %), bitte selbst entscheiden.',
-v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.', v_dup_of: 'Das ist ein Duplikat von {id}.', v_dup_rejected: 'Das wurde schon gewünscht und abgelehnt ({id}).', v_dup_merged: 'Das wurde schon gewünscht und mit einem anderen Ticket zusammengeführt ({id}).', note_dup_details: 'Nur in anderen Worten oder genauer beschrieben: „{m}“.',
+v_mixed: ['{k} von {n} Punkten ist schon ganz oder teilweise abgedeckt.', '{k} von {n} Punkten sind schon ganz oder teilweise abgedeckt.'], v_all_known: 'Alle {n} Punkte gibt es schon.', v_dup_of: 'Das ist ein Duplikat von {id}.', v_dup_rejected: 'Das wurde schon gewünscht und abgelehnt ({id}).', v_dup_merged: 'Das wurde schon gewünscht und mit einem anderen Ticket zusammengeführt ({id}).', note_dup_details: 'Nur in anderen Worten oder genauer beschrieben: „{m}“.', note_dup_no: 'Kein Duplikat von {id}: {m}.',
 pts_wish: 'Nur das Neue als Anforderung formulieren',
 draft_scope: ['Enthält nur den Punkt, den es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.', 'Enthält nur die {n} Punkte, die es noch nicht (ganz) gibt. Was es schon gibt, steht unter „Abgrenzung“ mit Verweis.'],
 draft_all_known: 'Alle Punkte gibt es schon. Ergänze lieber das vorhandene Ticket, statt ein neues anzulegen.',
@@ -1348,7 +1348,7 @@ impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
 v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
 v_unclear: 'For most parts the basis is not enough for a reliable verdict. Describe them in more detail.',
 stream_open: 'No stream is clearly ahead. Most likely {name} ({n} %), please decide yourself.',
-v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.', v_dup_of: 'This is a duplicate of {id}.', v_dup_rejected: 'This was requested before and rejected ({id}).', v_dup_merged: 'This was requested before and merged into another ticket ({id}).', note_dup_details: 'Only worded differently or in more detail: “{m}”.',
+v_mixed: ['{k} of {n} points already exists fully or partly.', '{k} of {n} points already exist fully or partly.'], v_all_known: 'All {n} points already exist.', v_dup_of: 'This is a duplicate of {id}.', v_dup_rejected: 'This was requested before and rejected ({id}).', v_dup_merged: 'This was requested before and merged into another ticket ({id}).', note_dup_details: 'Only worded differently or in more detail: “{m}”.', note_dup_no: 'Not a duplicate of {id}: {m}.',
 pts_wish: 'Turn only the new part into a requirement',
 draft_scope: ['Contains only the point that does not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.', 'Contains only the {n} points that do not (fully) exist yet. What exists is listed under “Abgrenzung” with a link.'],
 draft_all_known: 'All points already exist. Better extend the existing ticket than create a new one.',
@@ -1570,6 +1570,8 @@ if (parts.length > 1 && !wide()) p += ' ' + t('p_counts', { list: parts.slice(0,
 var out = '<p class="prose">' + p + '</p>';
 var miss = r.points && r.points.missing || [], capped = r.points && r.points.overall && r.points.overall.capped;
 if (dupOf(r) && dupOf(r).details.length) out += '<p class="fine">' + esc(t('note_dup_details', { m: dupOf(r).details.join('“, „') })) + '</p>';
+var dupNo = r.points && r.points.overall && r.points.overall.dup_no;
+if (dupNo && !dupOf(r)) out += '<p class="fine">' + esc(t('note_dup_no', { id: dupNo.id, m: dupNo.text })) + '</p>';
 if (miss.length) out += '<p class="fine">' + esc(t('note_missing', { m: miss.join('“, „') })) + '</p>';
 else if (capped && level !== 'duplicate' && allKnown(r)) out += '<p class="fine">' + t('note_capped') + '</p>';
 if (level !== 'duplicate' && String(r.query || '').trim().length < 120) out += '<p class="fine">' + t('short_hint') + '</p>';

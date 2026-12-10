@@ -163,6 +163,39 @@ module.exports = function (test) {
     assert.strictEqual(run().overall.state, 'teilweise');
   });
 
+  test('Beleg aus mehreren Stellen einer Aufzählung: jede Stelle wörtlich, mit „…“ verbunden, Aufzählungszeichen zählen nicht', () => {
+    const rt = rankWorld().rt;
+    const hay = 'The panel should look as follows: 1) WH - maintenance per warehouse 2) item no - more granular than now 8) values between 0 and 5 should be possible 9) Bulk operation - to allow mass maintenance.';
+    assert.ok(rt.rqQuoteIn_('maintenance per warehouse … values between 0 and 5 should be possible … to allow mass maintenance', hay));
+    assert.ok(rt.rqQuoteIn_('1) WH maintenance per warehouse', hay.replace('WH - ', 'WH ')), 'Aufzählungszeichen zählen nicht');
+    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … values between 1 and 9', hay), 'jede Stelle muss wörtlich stehen');
+    assert.ok(!rt.rqQuoteIn_('maintenance per warehouse … WH', hay), 'jede Stelle mindestens zwei Wörter');
+    assert.ok(!rt.rqQuoteIn_('panel', hay), 'ein Wort ist kein Beleg');
+    assert.ok(rt.rqQuoteIn_('… more granular than now', hay), 'Auslassung vorn');
+  });
+
+  test('Nachprüfung: Teil mit mehreren Regeln wird mit einem Beleg aus mehreren Stellen identisch', () => {
+    const rt = rankWorld().rt;
+    const row = { source: 'jira', doc_id: 'ADFCR-1', title: 'Panel', heading: '', text: 'x' };
+    const full = { 'jira:ADFCR-1': 'Panel: 1) maintenance per warehouse 2) item level instead of supplier level 9) Bulk operation - to allow mass maintenance.' };
+    const parts = [{ text: 'Pflege je Lager', fields: {} }, { text: 'Pflege je Artikel mit Massenpflege', fields: {} }];
+    const out = [{ verdict: 'identisch', row, quote: 'maintenance per warehouse', same: [] }, { verdict: 'teilweise', row, quote: 'to allow mass maintenance', same: ['action'] }];
+    const c = { llm: { generate: () => JSON.stringify({ items: [{ point: 1, verdict: 'identisch', quote: 'item level instead of supplier level … to allow mass maintenance' }] }) } };
+    rt.rqAnchorCheck_(c, parts, out, full, { wish: 'w' });
+    assert.strictEqual(out[1].verdict, 'identisch', JSON.stringify(out[1]));
+  });
+
+  test('Duplikat-Prüfung: geprüft und abgelehnt nennt den Grund (Anzeige „Kein Duplikat von …“)', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map(() => ({ verdict: 'teilweise', row, quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = { 'jira:ADFCR-9': 'Der Safety Stock wird gepflegt.' }; return o; };
+    c.llm = { available: true, generate: () => JSON.stringify({ same_goal: true, differences: [{ text: 'nur an Feiertagen', kind: 'extra' }], quote: 'Der Safety Stock wird gepflegt.' }) };
+    const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [{ text: 'Safety Stock an Feiertagen pflegen', fields: {} }], rq: 2 });
+    assert.ok(!r.overall.dup);
+    assert.strictEqual(r.overall.dup_no.id, 'ADFCR-9');
+    assert.ok(/zusätzlich zu bauen: „Nur an Feiertagen“/.test(r.overall.dup_no.text), r.overall.dup_no.text);
+  });
+
   test('Ticket als Wunsch: Text wie eingefügt (ohne HTML), mit Platz für die Zusatzanforderung unter der Grenze, Ticket und Verlinkte ausgeblendet', () => {
     const rt = rankWorld().rt;
     const body = '&lt;p dir=&quot;auto&quot;&gt;Feiertage je Land im Bestellvorschlag, siehe ADFCR-77.&lt;/p&gt; ' + 'Mehr Text. '.repeat(700);
