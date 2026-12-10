@@ -6,7 +6,7 @@
 
 var OV_T_ = {
   head: 'Nachtlauf Bericht (teilbar, ohne Firmendaten)',
-  words: 'Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
+  words: 'davon durch Prüfung Neu erfundene Zusatzanforderung fälschlich eigenes als ausgeblendet Paar erkannt Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
     'Bestand Tickets Seiten Vektoren Karten Länge Wörter Index MB Ladezeit Einbettung Gemini Ranking je Aufruf Aufrufe Datensätze ' +
     'Durchsatz Sekunden Fall Fälle Median heutiger heute Weg Wege Suchweg Stichwörter Abschnitte Wunschkarte Teilanforderungen Formulierungen ' +
     'Absicht Vollkarte Doc Query Aufbau Rest Budget Wunsch Wünsche Duplikat Paare ausgefallen Zwischenspeicher ohne Anzeigeschwelle maßgeblich ' +
@@ -181,6 +181,10 @@ function ovAbText_(L, name, r) {
   if (typeof a.live_own_all === 'number' || typeof b.live_own_all === 'number') L.push('  Ticket als Wunsch: Platz eins A ' + ovP_(a.live1) + ', B ' + ovP_(b.live1) +
     '; alle gibt es schon A ' + ovP_(a.live_own_all) + ', B ' + ovP_(b.live_own_all) + '; mit neuer Anforderung fälschlich alle gibt es schon A ' + ovP_(a.live_mut_all) + ', B ' + ovP_(b.live_mut_all) +
     '; ohne eigenes Ticket fälschlich alle gibt es schon A ' + ovP_(a.live_false_all) + ', B ' + ovP_(b.live_false_all) + '; länger als dreitausend Zeichen ' + ovP_(b.l_long));
+  // Eigene Duplikat-Prüfung (Requirements.gs rqDupCheck_): welcher Anteil von „gibt es schon“ allein durch sie entstand
+  if (typeof b.wish_own_dup === 'number' || typeof b.new_false_dup === 'number') L.push('  davon durch die Duplikat-Prüfung: Neu-Fall fälschlich B ' + ovP_(b.new_false_dup) +
+    '; erfundene Zusatzanforderung fälschlich B ' + ovP_(b.wish_mut_dup) + '; eigenes Ticket als Duplikat B ' + ovP_(b.wish_own_dup) +
+    '; Ticket als Wunsch ausgeblendet fälschlich B ' + ovP_(b.live_false_dup) + '; Duplikat-Paar erkannt B ' + ovP_(b.dup_app_dup));
   L.push('  Laufzeit p95 ms A ' + (a.ms_p95 || 0) + ', B ' + (b.ms_p95 || 0) + (a.ms_full_p95 || b.ms_full_p95 ? '; Ende zu Ende mit Urteil A ' + (a.ms_full_p95 || 0) + ', B ' + (b.ms_full_p95 || 0) : ''));
   var bad = (r.guards || []).filter(function (g) { return g.bad; }).map(function (g) { return g.name.replace(/_/g, ' '); });
   if (bad.length) L.push('  Schutzkennzahl schlechter: ' + bad.join(', '));
