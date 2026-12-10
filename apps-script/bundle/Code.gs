@@ -3781,6 +3781,9 @@ function ragAnalyse_(c, text, modus, opts) {
   points.items.forEach(function (it) { if (it.ref && it.verdict === 'identisch') backed[it.ref.source + ':' + it.ref.id] = true; });
   hits.forEach(function (h) { if (h.level === 'duplicate' && !backed[h.source + ':' + h.id]) { h.level = 'similar'; h.level_note = 'ähnlich, aber nicht als identische Teilanforderung belegt'; } });
   var state = points.overall.state;
+  // Karte wie Urteil: Ist der ganze Wunsch abgedeckt, ist das belegende Ticket ein Duplikat, auch wenn die Vektor-Nähe
+  // allein unter der Duplikat-Schwelle liegt (anders formulierter Wunsch)
+  if (state === 'abgedeckt') hits.forEach(function (h) { if (backed[h.source + ':' + h.id]) { h.level = 'duplicate'; delete h.level_note; } });
   var level = state === 'abgedeckt' ? 'duplicate' : state === 'teilweise' || state === 'widerspruch' ? 'similar' : 'new';
   var cover = points.overall.covering[0] || null;
   var tStream = Date.now();
