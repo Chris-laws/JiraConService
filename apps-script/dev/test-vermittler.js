@@ -71,3 +71,37 @@ module.exports.chat = function (test) {
     assert.throws(() => chatZuGemini('kaputt'));
   });
 };
+
+// Prüfstand mit Claude (Messages API): Übersetzung hin und zurück
+module.exports.claude = function (test) {
+  const { geminiZuClaude, claudeZuGemini } = require('./pruefstand');
+  test('Prüfstand: Gemini-Anfrage → Claude (System, Rollen, JSON-Hinweis, max_tokens) und Claude-Antwort → Gemini', () => {
+    const g = JSON.stringify({ systemInstruction: { parts: [{ text: 'S' }] }, contents: [{ role: 'user', parts: [{ text: 'a' }, { text: 'b' }] }, { role: 'model', parts: [{ text: 'c' }] }, { role: 'user', parts: [{ text: 'd' }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 900 } });
+    const c = geminiZuClaude(g, 'm');
+    assert.strictEqual(c.model, 'm');
+    assert.strictEqual(c.max_tokens, 900);
+    assert.strictEqual(c.temperature, 0);
+    assert.deepStrictEqual(c.messages, [{ role: 'user', content: 'ab' }, { role: 'assistant', content: 'c' }, { role: 'user', content: 'd' }]);
+    assert.ok(c.system.startsWith('S') && /JSON/.test(c.system), 'JSON-Modus wird als Anweisung im System-Text verlangt');
+    // ohne System und ohne JSON-Modus: kein System-Feld, Standard-max_tokens, Standard-Temperatur 0.2 wie beim Chat-Weg
+    const plain = geminiZuClaude(JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'x' }] }] }), 'm');
+    assert.strictEqual(plain.system, undefined);
+    assert.ok(plain.max_tokens >= 4096);
+    assert.strictEqual(plain.temperature, 0.2);
+    // Claude verlangt, dass die erste Nachricht vom Nutzer kommt: leere Inhalte werden übersprungen
+    assert.deepStrictEqual(geminiZuClaude(JSON.stringify({ contents: [{ role: 'user', parts: [{ text: '' }] }, { role: 'user', parts: [{ text: 'q' }] }] }), 'm').messages, [{ role: 'user', content: 'q' }]);
+  });
+  test('Prüfstand: Claude-Antwort → Gemini (nur Text-Blöcke, Markdown-Zaun um JSON weg, Abbruchgrund, Tokens)', () => {
+    const back = JSON.parse(claudeZuGemini(JSON.stringify({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '```json\n{"x":1}\n```' }], stop_reason: 'max_tokens', usage: { input_tokens: 5, output_tokens: 2 } })));
+    assert.strictEqual(back.candidates[0].content.parts[0].text, '{"x":1}');
+    assert.strictEqual(back.candidates[0].finishReason, 'MAX_TOKENS');
+    assert.deepStrictEqual(back.usageMetadata, { promptTokenCount: 5, candidatesTokenCount: 2 });
+    const ok = JSON.parse(claudeZuGemini(JSON.stringify({ content: [{ type: 'text', text: 'Hallo' }], stop_reason: 'end_turn', usage: {} })));
+    assert.strictEqual(ok.candidates[0].content.parts[0].text, 'Hallo');
+    assert.strictEqual(ok.candidates[0].finishReason, 'STOP');
+    const refused = JSON.parse(claudeZuGemini(JSON.stringify({ content: [], stop_reason: 'refusal', usage: {} })));
+    assert.strictEqual(refused.candidates[0].finishReason, 'SAFETY');
+    assert.throws(() => claudeZuGemini('kaputt'));
+  });
+};

@@ -10,6 +10,8 @@
 //        cases: [{id, art, wish, truth, gold, hide, note}]}. Die Welt gehört nicht ins Repo.
 // Modelle: wie in der App (Script Properties); PRUEFSTAND_MODELLE='{"app-modell":"api-modell"}' ersetzt Namen,
 // die die Gemini API nicht kennt; PRUEFSTAND_EMB = Einbettungsmodell der Gemini API (Standard gemini-embedding-001).
+// Sprachmodell statt Gemini: CLAUDE_PRUEFSTAND_KEY → Claude (PRUEFSTAND_CLAUDE_MODELL, Standard claude-sonnet-4-6);
+// sonst PRUEFSTAND_LLM_KEY/MISTRAL_API_KEY → OpenAI-kompatibel. Einbettungen bleiben Gemini (Index liegt im Zwischenspeicher).
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -179,12 +181,83 @@ function viaChat(req, cacheDir) {
   return r;
 }
 
+/** Claude über die Messages API (Schlüssel CLAUDE_PRUEFSTAND_KEY; nicht ANTHROPIC_API_KEY, den würde Claude Code selbst nehmen).
+ *  Modell PRUEFSTAND_CLAUDE_MODELL, Standard claude-sonnet-4-6 (ähnlich stark wie die Flash-Modelle der App). Ohne Denken, Temperatur wie die App. */
+function claudeAnbieter() {
+  const key = process.env.CLAUDE_PRUEFSTAND_KEY || '';
+  return key ? { key, url: 'https://api.anthropic.com/v1/messages', model: process.env.PRUEFSTAND_CLAUDE_MODELL || 'claude-sonnet-4-6' } : null;
+}
+
+const JSON_HINWEIS = 'Antworte ausschließlich mit einem gültigen JSON-Objekt, ohne Markdown-Zaun und ohne Text davor oder danach.';
+
+/** Gemini-Anfrage der App → Claude-Messages-Anfrage (reine Funktion, getestet). */
+function geminiZuClaude(payload, model) {
+  const g = JSON.parse(payload), cfg = g.generationConfig || {}, text = (c) => (c.parts || []).map((p) => p.text || '').join('');
+  const messages = [];
+  (g.contents || []).forEach((c) => {
+    const t = text(c), role = c.role === 'model' ? 'assistant' : 'user';
+    if (!t) return; // Claude lehnt leere Nachrichten ab
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) last.content += '\n\n' + t; else messages.push({ role, content: t });
+  });
+  const sys = [g.systemInstruction ? text(g.systemInstruction) : '', cfg.responseMimeType === 'application/json' ? JSON_HINWEIS : ''].filter(Boolean).join('\n\n');
+  const out = { model, max_tokens: cfg.maxOutputTokens || 8192, temperature: typeof cfg.temperature === 'number' ? cfg.temperature : 0.2, messages };
+  if (sys) out.system = sys;
+  return out;
+}
+
+/** Claude-Antwort → Gemini-Antwort, damit die App sie wie von Vertex liest (reine Funktion, getestet). */
+function claudeZuGemini(text) {
+  const d = JSON.parse(text), u = d.usage || {};
+  let t = (d.content || []).filter((b) => b.type === 'text').map((b) => b.text || '').join('').trim();
+  const zaun = /^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```$/.exec(t);
+  if (zaun) t = zaun[1].trim();
+  const fin = { end_turn: 'STOP', stop_sequence: 'STOP', max_tokens: 'MAX_TOKENS', refusal: 'SAFETY' }[d.stop_reason] || 'STOP';
+  return JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: t }] }, finishReason: fin }],
+    usageMetadata: { promptTokenCount: u.input_tokens || 0, candidatesTokenCount: u.output_tokens || 0 } });
+}
+
+let CLAUDE_HDR = null;
+function viaClaude(req, cacheDir) {
+  const a = claudeAnbieter(), body = JSON.stringify(geminiZuClaude(req.payload, a.model));
+  const id = crypto.createHash('sha256').update(a.url + '\n' + body).digest('hex'), file = cacheDir && path.join(cacheDir, id.slice(0, 2), id + '.json');
+  if (file && fs.existsSync(file)) { STATS.cached += 1; return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  if (!CLAUDE_HDR) {
+    CLAUDE_HDR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ps-')), 'h');
+    fs.writeFileSync(CLAUDE_HDR, 'x-api-key: ' + a.key + '\nanthropic-version: 2023-06-01\nContent-Type: application/json\n', { mode: 0o600 });
+  }
+  let r;
+  for (let n = 0; n < 8; n++) {
+    let out;
+    try {
+      out = execFileSync('curl', ['-sS', '--max-time', '300', '-H', '@' + CLAUDE_HDR, '--data-binary', '@-', '-w', '\n%{http_code}', a.url], { input: body, maxBuffer: 64 << 20 }).toString();
+    } catch (e) { out = '\n599'; }
+    const cut = out.lastIndexOf('\n');
+    r = { code: +out.slice(cut + 1) || 599, text: out.slice(0, cut) };
+    if (r.code !== 429 && r.code !== 529 && r.code < 500) break;
+    STATS.retries += 1;
+    execFileSync('sleep', [String(Math.min(60, 2 * Math.pow(2, n)) + Math.random() * 2)]);
+  }
+  STATS.calls += 1;
+  if (r.code !== 200) {
+    process.stderr.write('Claude HTTP ' + r.code + ': ' + r.text.slice(0, 300) + '\n');
+    // Schlüssel ungültig, ohne Guthaben oder ohne Rechte: jeder weitere Aufruf scheitert gleich.
+    if (r.code === 401 || r.code === 402 || r.code === 403 || (r.code === 400 && /credit balance/i.test(r.text))) { process.stderr.write('Abbruch: Claude-Schlüssel ohne Zugang oder Guthaben (HTTP ' + r.code + ').\n'); process.exit(3); }
+    return r;
+  }
+  try { r = { code: 200, text: claudeZuGemini(r.text) }; } catch (e) { return { code: 502, text: 'Antwort nicht lesbar' }; }
+  try { const u = JSON.parse(r.text).usageMetadata; STATS.inTok += u.promptTokenCount; STATS.outTok += u.candidatesTokenCount; } catch (e) { /* egal */ }
+  if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(r)); }
+  return r;
+}
+
 /** Vertex-Aufrufe der App in Aufrufe der Gemini API übersetzen. */
 function vertex(url, req, cacheDir) {
   if (process.env.PRUEFSTAND_ATTRAPPE) return attrappe(url, req); // nur zum Prüfen des Prüfstands ohne Schlüssel
   if (process.env.PRUEFSTAND_VERMITTLER) return viaVermittler(url, req, cacheDir); // Vertex wie in QAS, über die Apps-Script-Web-App
   const map = JSON.parse(process.env.PRUEFSTAND_MODELLE || '{}');
   let m = /models\/([^:/]+):generateContent$/.exec(url);
+  if (m && claudeAnbieter()) return viaClaude(req, cacheDir); // Claude (Messages API), Einbettungen bleiben Gemini
   if (m && llmAnbieter()) return viaChat(req, cacheDir); // anderes Sprachmodell (OpenAI-kompatibel), Einbettungen bleiben Gemini
   if (m) {
     const model = map[m[1]] || m[1];
@@ -363,4 +436,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { vertex, issue, runtime, runCase, report, loadWorld, geminiZuChat, chatZuGemini };
+module.exports = { vertex, issue, runtime, runCase, report, loadWorld, geminiZuChat, chatZuGemini, geminiZuClaude, claudeZuGemini };
