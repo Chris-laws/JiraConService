@@ -174,7 +174,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var ov = opts.ov !== undefined ? opts.ov : ovActiveCfg_(c);
   if (ov && ov.cfg) {
     try {
-      var o = ovRetrieve_(c, text, ov.cfg, { sources: sources });
+      var o = ovRetrieve_(c, text, ov.cfg, { sources: sources, exclude: opts.exclude || [] });
       found = o.found; rr = o.rr; parts = o.ch.parts && o.ch.parts.length > 1 ? o.ch.parts : null; ovUsed = true;
       found.timing.expand = o.ms.channels; found.timing.rerank = o.ms.rank + o.ms.legacy;
     } catch (exc) {
@@ -183,7 +183,7 @@ function ragAnalyse_(c, text, modus, opts) {
     }
   }
   if (!ovUsed) {
-    found = c.retriever.search(text, { sources: sources });
+    found = c.retriever.search(text, { sources: sources, exclude: opts.exclude || [] });
     found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
     tRank = Date.now();
     rr = rerank_(c, text, found.rows);
@@ -191,6 +191,14 @@ function ragAnalyse_(c, text, modus, opts) {
     found.timing = found.timing || {};
     found.timing.expand = 0;
     found.timing.rerank = Date.now() - tRank;
+  }
+  // Prüfsatz (Pruefsatz.gs): Tickets ausblenden, die der Fall nicht sehen darf (das gefragte Ticket selbst); die Suche
+  // blendet sie schon aus, hier zweite Sicherung
+  var ex = {};
+  (opts.exclude || []).forEach(function (k) { ex[k] = true; });
+  if (opts.exclude && opts.exclude.length) {
+    var keep = function (rows) { return (rows || []).filter(function (r) { return !ex[r.source + ':' + r.doc_id]; }); };
+    found.rows = keep(found.rows); rr.rows = keep(rr.rows); rr.orig = keep(rr.orig);
   }
   var timing = found.timing || {};
   var origRows = rr.orig;
@@ -202,6 +210,7 @@ function ragAnalyse_(c, text, modus, opts) {
   // Das Urteil bekommt die ursprünglichen Kandidaten (wie vor der Erweiterung) und die schon gemachte Zerlegung: sein
   // Ergebnis ändert sich dadurch nicht, die Paket-4-Messung seiner Schutzkennzahlen gilt weiter.
   var vOpts = parts ? { parts: parts } : {};
+  if (opts.exclude && opts.exclude.length) vOpts.exclude = opts.exclude;
   vOpts.rq = 2; // Urteil v2 (Requirements.gs) ist in der App fest der Standard (Entscheidung 10.12.2026)
   var points = requirementsAnalyse_(c, text, origRows, hits, sources, vOpts);
   timing.verdict = Date.now() - tVerdict;

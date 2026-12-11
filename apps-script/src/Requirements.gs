@@ -552,7 +552,7 @@ function rqDupCheck_(c, parts, out, full, wish) {
       open: redact(b.open.length ? b.open.map(function (t, n) { return (n + 1) + '. ' + t; }).join('\n') : '-'),
       ticket: redact(String(full[b.k]).replace(/\s+/g, ' ').trim().slice(0, RQ_ANCHOR_CHARS_)), nonce: redact(nonce) });
   });
-  var got = c.llm.generateAll ? c.llm.generateAll(prompts, true, { fast: true }) : prompts.map(function (q) { try { return c.llm.generate(q, true, { fast: true }); } catch (e) { return e; } });
+  var got = c.llm.generateAll ? c.llm.generateAll(prompts, true, { fast: true }) : prompts.map(function (prompt) { try { return c.llm.generate(prompt, true, { fast: true }); } catch (e) { return e; } });
   for (var n = 0; n < picks.length; n++) {
     var data = null, b = picks[n];
     if (got[n] instanceof Error) { if (!(got[n] instanceof LlmUnavailable)) throw got[n]; continue; }

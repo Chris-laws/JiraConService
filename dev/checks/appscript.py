@@ -113,6 +113,7 @@ SCOPES_ALLOWED = {
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/drive",  # lesen; schreiben nur eigene Speicherdateien (Store.gs)
     "https://www.googleapis.com/auth/script.scriptapp",  # nur für den Zeitauslöser des Abgleichs
+    "https://www.googleapis.com/auth/spreadsheets",  # nur die Prüfsatz-Tabelle im Speicher-Ordner (Pruefsatz.gs)
 }
 
 

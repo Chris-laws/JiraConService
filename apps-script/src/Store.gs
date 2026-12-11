@@ -91,6 +91,18 @@ DriveStore.prototype.folder_ = function () {
   }
   return this.folder;
 };
+/**
+ * Google-Tabelle mit diesem Namen im Speicher-Ordner (Prüfsatz, Pruefsatz.gs) oder null; create legt sie dort an.
+ * Nur Tabellen in diesem Ordner, nie anderswo.
+ */
+DriveStore.prototype.sheet_ = function (name, create) {
+  var it = this.folder_().searchFiles("title = '" + String(name).replace(/'/g, "\\'") + "' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false");
+  if (it.hasNext()) return SpreadsheetApp.openById(it.next().getId());
+  if (!create) return null;
+  var ss = SpreadsheetApp.create(name);
+  DriveApp.getFileById(ss.getId()).moveTo(this.folder_());
+  return ss;
+};
 /** Die Datei mit diesem Namen oder null. Der Ordner wird dafür ein einziges Mal aufgelistet (nur eigene Dateinamen zählen). */
 DriveStore.prototype.file_ = function (name) {
   if (!this.listed) {
