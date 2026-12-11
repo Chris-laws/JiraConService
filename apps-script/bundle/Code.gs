@@ -8559,12 +8559,11 @@ function pruefsatzAnlegen() {
 }
 
 /** Im Editor ausführen: die App prüft jede Zeile mit Wunsch, die noch kein App-Urteil hat. Läuft in Etappen weiter. */
-function pruefsatzPruefen() { psUse_(PS_NAME_); psClearStall_(); return psRun_(); }
+function pruefsatzPruefen() { psClearStall_(); return psRun_(); } // setzt die zuletzt angelegte Tabelle fort (schaltet nicht um)
 /** Im Editor ausführen (nach einem neuen Paket): alle App-Ergebnisse löschen und neu prüfen. Die Wahrheit bleibt. */
 function pruefsatzNeuPruefen() {
-  psUse_(PS_NAME_);
   var sh = psSheet_(buildContainer(), false);
-  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Prüfsatz fehlt: zuerst Pruefsatz.gs → pruefsatzAnlegen ausführen.');
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
   sh.getRange(2, PS_C_['App-Urteil'] + 1, sh.getLastRow() - 1, PS_COLS_.length - PS_C_['App-Urteil']).clearContent();
   psClearStall_();
   return psRun_();
@@ -8654,7 +8653,7 @@ function psRun_() {
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)
     psNext_(true, PS_GUARD_MS_); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
     var ovOn = !!ovActiveCfg_(c);
-    if (!sh || sh.getLastRow() < 2) throw new ConfigError('Prüfsatz fehlt: zuerst Pruefsatz.gs → pruefsatzAnlegen ausführen.');
+    if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
     var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues(), done = 0, failed = 0, open = 0;
     for (var i = 0; i < data.length; i++) {
       var r = data[i], wish = String(r[PS_C_.Wunsch] || '').trim();
@@ -8696,7 +8695,7 @@ function psRun_() {
     if (!open && psName_() === PS_AUTO_NAME_) Logger.log(pruefsatzAuswerten()); // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz: ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
       (again ? 'Nächste Etappe in einer Minute (pruefsatzWeiter).' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
-        : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
+        : psName_() === PS_AUTO_NAME_ ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
     return { done: done, failed: failed, open: open, again: again };
   } finally { lock.releaseLock(); }
 }
@@ -8773,7 +8772,7 @@ function psStats_(rows) {
 /** Im Editor ausführen: Kennzahlen gegen die eingetragene Wahrheit. Nur Zahlen, teilbar. */
 function pruefsatzAuswerten() {
   var sh = psSheet_(buildContainer(), false);
-  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Prüfsatz fehlt: zuerst Pruefsatz.gs → pruefsatzAnlegen ausführen.');
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
   var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim(); });
   var rows = data.map(function (r) {
     return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), ticket: String(r[PS_C_['Richtiges Ticket']] || ''),

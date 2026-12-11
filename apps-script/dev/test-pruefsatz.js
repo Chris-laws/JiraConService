@@ -135,6 +135,10 @@ module.exports = function (test) {
     assert.ok(r2.some((x) => !firstKeys.has(x[C['Richtiges Ticket']])) || firstKeys.size < 20, 'Runde 2 nimmt andere Tickets');
     assert.strictEqual(rt.psWhy_('Alle Teilanforderungen gibt es schon, aber verteilt auf 2 Tickets oder Seiten; keins deckt den ganzen Wunsch'), 'Teile verteilt auf mehrere Tickets');
     assert.strictEqual(rt.psWhy_('X deckt sich nicht damit (Geheimer Fachtext)'), 'Gegenprobe am ganzen Ticket lehnt ab (Unterschied genannt)');
+    // Fortsetzen und Auswerten bleiben bei der automatischen Tabelle (QAS 11.12.: pruefsatzPruefen schaltete auf die Hand-Tabelle um)
+    rt.pruefsatzPruefen();
+    assert.strictEqual(rt.psName_(), 'Prüfsatz automatisch');
+    assert.ok(/Prüfsatz automatisch/.test(rt.pruefsatzAuswerten()));
     // die manuelle Tabelle wird danach wieder gewählt
     rt.pruefsatzAnlegen();
     assert.strictEqual(rt.psName_(), 'Prüfsatz');
