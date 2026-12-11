@@ -110,14 +110,14 @@ module.exports = function (test) {
       duplikat: 'Wir möchten genau das, was hier beschrieben ist, nur in unseren eigenen Worten formuliert.', erweitert: 'Wir möchten das Beschriebene vollständig und zusätzlich noch eine weitere neue Funktion dazu.', verwandt: 'Derselbe Gegenstand, aber wir brauchen dafür eine ganz andere Funktion als bisher.',
       irrefuehrend: 'Ein Wunsch aus einem ganz anderen Fachgebiet, der nur dieselben Fachwörter benutzt wie ADFCR-1.' })); } }; return c; };
     rt.ragAnalyse_ = (c, text) => ({ verdict: /eigenen Worten/.test(text) ? { state: 'teilweise', label: 'Alle Teilanforderungen stehen in ADFCR-1, aber der ganze Wunsch deckt sich nicht damit (anderer Zusammenhang)' } : { state: 'neu', label: 'L' },
-      search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts, overall: { whole: { checked: 2, context_no: ['ADFCR-999'], dup: '' } } } });
+      search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts, overall: { whole: { checked: 2, context_no: ['ADFCR-999'], dup: '', quote_no: 2, loose: 1, near: '' } } } });
     logs.length = 0; rt.Logger.log = (x) => { logs.push(String(x)); };
     const q = rt.pruefsatzSchnell();
     const qr = sh.cells.slice(1), qa = (a) => qr.filter((x) => x[C.Art] === a);
     assert.ok(qr.length >= 4 && qr.length % 4 === 0 && qr.length <= 60, 'Richtungstest: ' + qr.length);
     assert.strictEqual(qa('Variante Duplikat').length, qr.length / 4);
     qa('Variante Ticket plus Funktion').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(x[C['Richtiges Ticket']]); });
-    assert.ok(qr.every((x) => / gp=2 gx=1 gd=0 gg=0$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
+    assert.ok(qr.every((x) => / gp=2 gx=1 gd=0 gg=0 gq=2 gu=1 gi=0$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
     qa('Variante Duplikat').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.ok(x[C['Richtiges Ticket']]); assert.strictEqual(x[C.Ausgeblendet], ''); });
     qa('Variante verwandt').concat(qa('Variante irreführend')).forEach((x) => assert.strictEqual(x[C['Richtiges Urteil']], 'neu'));
     qr.forEach((x) => { assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch'); assert.ok(/^R\d+-\d{3}$/.test(x[C.Fall])); assert.ok(x[C['App-Urteil']]); });

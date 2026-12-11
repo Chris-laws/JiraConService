@@ -4798,7 +4798,7 @@ function rqDupCheck_(c, parts, out, full, wish, confirm) {
  *                         und die KI es als Duplikat bestätigt
  * Kommt von keinem Ticket eine brauchbare Antwort, bleibt das bisherige Urteil stehen.
  */
-var RQ_WHOLE_MAX_ = 3;
+var RQ_WHOLE_MAX_ = 5;
 var RQ_WHOLE_PROMPT_ = 'Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält. Deutsche und englische Fachwörter für dieselbe Sache ' +
   'gelten als gleich; es zählt die Bedeutung, nicht der Wortlaut.\n' +
   '1. "ticket_context" und "wish_context": je ein Satz, WER (Rolle oder System) WAS an WELCHEM Gegenstand in WELCHEM Ablauf ändern will.\n' +
@@ -4817,6 +4817,25 @@ var RQ_WHOLE_PROMPT_ = 'Prüfe, ob ein vorhandenes Ticket einen Wunsch schon ent
   '<<<{nonce}\nWunsch:\n{wish}\n\nHauptgegenstand des Wunsches: {main}\n\nTeilanforderungen:\n{parts}\n\nTicket {id} „{title}“:\n{ticket}\n{nonce}>>>';
 
 /**
+ * Beleg der Ganzprüfung: jedes Stück des Zitats (getrennt durch …, ... oder […]) steht Wort für Wort in dieser Reihenfolge im Ticket.
+ * Satzzeichen, Tabellenstriche und Groß-/Kleinschreibung zählen nicht (aus „Max. Menge | 6 Wochen“ zitiert das Modell
+ * „Max. Menge: 6 Wochen“). Höchstens vier Stücke, zusammen mindestens drei Wörter, mindestens ein Stück mit zwei Wörtern.
+ * Der Abstand der Stücke ist frei: geprüft wird gegen das ganze Ticket.
+ */
+function rqQuoteWhole_(quote, hay) {
+  var norm = function (x) { return ' ' + String(x || '').toLowerCase().replace(/[^0-9a-z\u00c0-\u024f<>_]+/g, ' ').trim() + ' '; };
+  var h = norm(hay), pieces = String(quote || '').split(/\s*\[?\s*(?:…|\.{3})\s*\]?\s*/).map(norm).filter(function (x) { return x.trim(); });
+  if (!pieces.length || pieces.length > 4) return false;
+  var words = 0, two = false;
+  for (var i = 0; i < pieces.length; i++) {
+    if (h.indexOf(pieces[i]) < 0) return false;
+    var n = pieces[i].trim().split(' ').length;
+    words += n; if (n >= 2) two = true;
+  }
+  return two && words >= 3;
+}
+
+/**
  * Führt die Ganzprüfung aus. rows: Kandidaten-Zeilen (Jira) in der Reihenfolge, in der sie geprüft werden sollen.
  * Liefert je Ticket {k, row, ctx (true/false), parts: [{v, quote}], extra: [..], dup} oder null bei unbrauchbarer Antwort.
  */
@@ -4833,17 +4852,18 @@ function rqWhole_(c, parts, rows, full, wish) {
     if (got[n] instanceof Error) { if (!(got[n] instanceof LlmUnavailable)) throw got[n]; return null; }
     try { data = JSON.parse(got[n]); } catch (exc) { if (!(exc instanceof SyntaxError)) throw exc; return null; }
     if (!data || typeof data.same_context !== 'boolean' || !Array.isArray(data.parts)) return null;
-    var hay = redact((String(full[k]) + ' ' + String(r.title || '')).replace(/\s+/g, ' ')), res = parts.map(function () { return { v: 'fehlt', quote: '' }; });
+    var hay = redact((String(full[k]) + ' ' + String(r.title || '')).replace(/\s+/g, ' ')), res = parts.map(function () { return { v: 'fehlt', quote: '' }; }), qno = 0;
     if (data.same_context) data.parts.forEach(function (it) {
       var i = Number(it && it.part) - 1, v = String((it && it.verdict) || '').toLowerCase();
       if (!(i >= 0 && i < parts.length) || (v !== 'identisch' && v !== 'teilweise')) return;
       var quote = String((it && it.quote) || '').replace(/\s+/g, ' ').trim().slice(0, POINT_QUOTE_CHARS_);
       // Beleg wörtlich im Ticket (auch mehrere nahe Stellen), mindestens zwei Wörter; sonst kein Treffer
-      if (!quote || distinct_(tokens(quote)).length < 2 || !rqQuoteIn_(redact(quote), hay, true)) return;
+      if (!quote || distinct_(tokens(quote)).length < 2 || !rqQuoteWhole_(redact(quote), hay)) { qno += 1; return; }
       res[i] = { v: v, quote: quote };
     });
-    var extra = (Array.isArray(data.extra) ? data.extra : []).map(function (x) { return cleanPoint_(typeof x === 'string' ? x : (x && x.text) || '').slice(0, 200); }).filter(Boolean);
-    return { k: k, row: r, ctx: data.same_context, parts: res, extra: extra, dup: data.duplicate === true };
+    var extra = (Array.isArray(data.extra) ? data.extra : []).map(function (x) { return cleanPoint_(typeof x === 'string' ? x : (x && x.text) || '').slice(0, 200); })
+      .filter(function (x) { return x && !/^(keine?[rn]?\b|nichts\b|none\b|no\b|n\/a\b|-+$)/i.test(x); }); // „Keine zusätzlichen Anforderungen“ ist kein Zusatz
+    return { k: k, row: r, ctx: data.same_context, parts: res, extra: extra, dup: data.duplicate === true, qno: qno };
   });
 }
 
@@ -5012,15 +5032,25 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   if (opts.rq === 2 && method === 'gemini' && matches && matches.full && c.llm.available) {
     var wRows = [], wSeen = {}, wAdd = function (r) {
       var k = r && r.source + ':' + r.doc_id;
-      if (!r || r.source !== 'jira' || wSeen[k] || !matches.full[k] || wRows.length >= RQ_WHOLE_MAX_) return;
+      if (!r || wSeen[k] || !matches.full[k] || wRows.length >= RQ_WHOLE_MAX_) return;
       wSeen[k] = true; wRows.push(r);
     };
     var wCount = {};
     matches.forEach(function (m) { if (m && m.row && ['identisch', 'teilweise'].indexOf(m.verdict) >= 0) { var k = m.row.source + ':' + m.row.doc_id; wCount[k] = (wCount[k] || 0) + 1; } });
     matches.slice().filter(function (m) { return m && m.row && wCount[m.row.source + ':' + m.row.doc_id]; })
       .sort(function (a, b) { return wCount[b.row.source + ':' + b.row.doc_id] - wCount[a.row.source + ':' + a.row.doc_id]; }).slice(0, 1).forEach(function (m) { wAdd(m.row); });
-    var wTop = {}; // die ersten zwei Jira-Tickets der Gesamtsuche (Zeilen sind Abschnitte: je Ticket einmal)
-    rows.filter(function (r) { var k = r.source + ':' + r.doc_id; if (r.source !== 'jira' || wTop[k]) return false; wTop[k] = true; return true; }).slice(0, 2).forEach(wAdd);
+    // die ersten zwei Jira-Tickets der Trefferliste, wie der Nutzer sie sieht (dort steht das Ziel fast immer); ihr ganzer Text wird nachgeladen
+    var wTop = (hits || []).filter(function (h) { return h && h.source === 'jira' && h.id; }).slice(0, 2).map(function (h) {
+      return rows.filter(function (r) { return r.source === h.source && r.doc_id === h.id; })[0] || { source: h.source, doc_id: h.id, title: h.title || '' };
+    });
+    var wMiss = wTop.filter(function (r) { return !matches.full[r.source + ':' + r.doc_id]; });
+    if (wMiss.length) {
+      var wCh = rqFullTexts_(c, wMiss);
+      Object.keys(wCh).forEach(function (k) { matches.full[k] = rqChunksText_(wCh[k].map(function (ch) { return [ch[0], ch[1], rqPlain_(ch[2])]; }), {}, 0); });
+    }
+    wTop.forEach(wAdd);
+    // jedes Ticket und jede Seite mit einem Teil-Treffer: ein Treffer zählt nur, wenn seine Quelle die Ganzprüfung besteht
+    matches.forEach(function (m) { if (m && m.row && ['identisch', 'teilweise'].indexOf(m.verdict) >= 0) wAdd(m.row); });
     matches.forEach(function (m) { if (m && m.row && ['identisch', 'teilweise', 'verwandt'].indexOf(m.verdict) >= 0) wAdd(m.row); });
     var wRes = wRows.length ? rqWhole_(c, parts, wRows, matches.full, text).filter(Boolean) : [];
     if (wRes.length) {
@@ -5031,9 +5061,11 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         var sc = function (w) { return w.parts.reduce(function (x, q) { return x + rank[q.v]; }, 0); };
         return sc(b) - sc(a);
       });
+      var wLoose = 0, rowOf = function (it) { var f = null; matches.forEach(function (m) { if (!f && m && m.row && m.row.doc_id === it.ref.id && m.row.source === it.ref.source) f = m.row; }); return f; };
       items.forEach(function (it, i) {
         var k = it.ref ? it.ref.source + ':' + it.ref.id : '', w = k && wBy[k], best = null;
-        var top = good.filter(function (g) { return g.parts[i].v === 'identisch'; })[0] || good.filter(function (g) { return g.parts[i].v === 'teilweise'; })[0] || best;
+        // das Ticket mit der besten Abdeckung trägt jeden Teil, den es hat (ein Ticket soll den Wunsch decken); andere nur für seine Lücken
+        var top = (good[0] && good[0].parts[i].v !== 'fehlt' ? good[0] : null) || good.filter(function (g) { return g.parts[i].v === 'identisch'; })[0] || good.filter(function (g) { return g.parts[i].v === 'teilweise'; })[0] || best;
         var set = function (v, row, quote, why) {
           it.verdict = v; it.verdict_label = RQ_LABELS_[v]; it.status = RQ_STATUS_[v] || 'new'; it.why = why || ''; it.same = [];
           it.ref = row ? pointRef_(row, quote) : null; it.impl = row ? implStatus_(row) : null;
@@ -5042,15 +5074,23 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         if (top) set(top.parts[i].v, top.row, top.parts[i].quote, '');
         else if (w && !w.ctx) set('kein_treffer', null, '', 'anderer Zusammenhang'); // das fremde Ticket taucht nicht auf
         else if (w && w.ctx) set('kein_treffer', null, '', 'im Ticket nicht enthalten'); // am ganzen Ticket geprüft: steht dort nicht
+        else if (it.ref && (it.verdict === 'identisch' || it.verdict === 'teilweise')) { wLoose += 1; var lr = rowOf(it); set(lr ? 'verwandt' : 'kein_treffer', lr, lr ? it.ref.quote || '' : '', 'am ganzen Ticket nicht geprüft'); } // Treffer ohne Ganzprüfung zählt nicht
       });
       counts = { exists: 0, partial: 0, 'new': 0 };
       items.forEach(function (it) { counts[it.status] += 1; });
       var was = overall, dupT = good.filter(function (g) {
         var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
-        return g.dup && !g.extra.length && hit === parts.length && ident * 2 >= parts.length;
+        return g.row.source === 'jira' && g.dup && !g.extra.length && hit === parts.length && ident === parts.length;
+      })[0];
+      // fast ein Duplikat: das Modell meldet es, aber mindestens ein Teil steht im Ticket nur teilweise (falsches „gibt es schon“ wiegt schwerer)
+      var nearT = dupT ? null : good.filter(function (g) {
+        return g.row.source === 'jira' && g.dup && !g.extra.length && g.parts.every(function (q) { return q.v !== 'fehlt'; });
       })[0];
       overall = rqOverall_(items);
-      overall.whole = { checked: wRes.length, context_no: wRes.filter(function (w) { return !w.ctx; }).map(function (w) { return w.row.doc_id; }), dup: dupT ? dupT.row.doc_id : '' };
+      overall.whole = { checked: wRes.length, context_no: wRes.filter(function (w) { return !w.ctx; }).map(function (w) { return w.row.doc_id; }), dup: dupT ? dupT.row.doc_id : '',
+        quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
+        tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup }; }),
+        near: nearT ? nearT.row.doc_id : '' };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
         overall.state = 'abgedeckt';
@@ -5064,6 +5104,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         if (overall.covering.length > 1) { overall.spread = overall.covering.map(function (x) { return x.id; }); overall.label = 'Alle Teilanforderungen gibt es schon, aber verteilt auf ' + overall.covering.length + ' Tickets oder Seiten; keins deckt den ganzen Wunsch'; }
         else { overall.unconfirmed = lead ? lead.row.doc_id : ''; overall.label = 'Alle Teilanforderungen stehen in ' + (lead ? lead.row.doc_id : 'einem Ticket') + ', aber der Wunsch verlangt mehr' + (lead && lead.extra[0] ? ' (zusätzlich: „' + lead.extra[0] + '“)' : ''); }
       }
+      else if (nearT && overall.state === 'teilweise') overall.label = 'Fast deckungsgleich mit ' + nearT.row.doc_id + ': mindestens ein Teil ist dort nur teilweise beschrieben';
       if (was.dup_no) overall.dup_no = was.dup_no;
     }
   }
@@ -8903,6 +8944,8 @@ function psParts_(items, ticket, whole) {
   if (whole) {
     n.gp = whole.checked || 0; n.gx = (whole.context_no || []).length; n.gd = whole.dup ? 1 : 0;
     n.gg = (whole.context_no || []).some(function (x) { return gold[norm(x)]; }) ? 1 : 0;
+    // gq Treffer der Ganzprüfung ohne wörtlichen Beleg (verworfen), gu Teil-Treffer ohne Ganzprüfung (zählen nicht), gi fast ein Duplikat (gemeldet, aber ein Teil nur teilweise)
+    n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0;
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
 }
@@ -8922,6 +8965,7 @@ function psWhy_(label) {
     var fixed = ['anderer Zusammenhang', 'anderes fachliches Ziel', 'kein wörtlicher Beleg im Ticket'].filter(function (x) { return s.indexOf(x) >= 0; })[0];
     return 'Gegenprobe am ganzen Ticket lehnt ab (' + (fixed || 'Unterschied genannt') + ')';
   }
+  if (/^Fast deckungsgleich/.test(s)) return 'Ganzprüfung: fast ein Duplikat, ein Teil nur teilweise';
   if (/verlangt mehr/.test(s)) return 'Ganzprüfung: Wunsch verlangt mehr als das Ticket';
   if (/deckt den ganzen Wunsch/.test(s)) return 'Ganzprüfung: als Duplikat bestätigt';
   if (/^Keine Teilanforderung/.test(s)) return 'kein Teil belegt';
@@ -9024,7 +9068,8 @@ function pruefsatzAuswerten() {
       var rs = gp.filter(function (r) { return r.art === a; }), sum = function (k) { return rs.reduce(function (x, r) { return x + (r.parts[k] || 0); }, 0); };
       if (!rs.length) return;
       L.push('  ' + a + ': gelaufen bei ' + rs.filter(function (r) { return r.parts.gp > 0; }).length + ' von ' + rs.length + ' Wünschen, ' + sum('gp') + ' Tickets geprüft, ' + sum('gx') +
-        ' wegen anderem Zusammenhang gestrichen; Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd'));
+        ' wegen anderem Zusammenhang gestrichen; Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi'));
+      L.push('    Treffer der Ganzprüfung ohne wörtlichen Beleg verworfen: ' + sum('gq') + '; Teil-Treffer ohne Ganzprüfung (zählen nicht): ' + sum('gu'));
     });
   }
   // Gründe der falschen Urteile als feste Kategorien (aus der Kopfzeile, ohne Inhalte)

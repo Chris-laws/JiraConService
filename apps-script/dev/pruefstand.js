@@ -409,7 +409,7 @@ function runCase(env, cs) {
     id: cs.id, art: cs.art, truth: cs.truth, gold: cs.gold || [], app: rt.psAppTruth_(out.verdict.state), label: out.verdict.label || '',
     method: p.method, ov: !!(out.search && out.search.ov), top: (out.hits || []).slice(0, 5).map((h) => h.id),
     dup: ov.dup ? ov.dup.id : '', dupNo: ov.dup_no ? String(ov.dup_no.text || '').slice(0, 200) : '',
-    lift: !!via.lift, stitch: !!via.stitch, multi: !!via.multi,
+    whole: ov.whole || null, lift: !!via.lift, stitch: !!via.stitch, multi: !!via.multi,
     parts: (p.items || []).map((it) => ({ text: String(it.text || '').slice(0, 160), state: it.verdict || '', ref: it.ref ? it.ref.id : '', quote: it.ref && it.ref.quote ? String(it.ref.quote).slice(0, 200) : '' })),
     missing: p.missing || [], note: p.note || '', ms: Date.now() - t0,
   };

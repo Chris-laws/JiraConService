@@ -584,6 +584,109 @@ module.exports = function (test) {
     assert.strictEqual(rt.generateBody('x', false, false).generationConfig.temperature, 0.2);
   });
 
+  test('Ganzprüfung: Treffer zählt nur, wenn sein Ticket sie besteht; anderer Zusammenhang streicht das Ticket; Duplikat nur mit wörtlichen Belegen für alle Teile', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const Q9 = 'Der Safety Stock wird je Store für O+G gepflegt.', Q9b = 'Die Pflege erfolgt im Dispo-System.', Q8 = 'Die Pflege der Tourenplanung erfolgt im Dispo-System.';
+    const r9 = { source: 'jira', doc_id: 'ADFCR-9', title: 'Sicherheitsbestand O+G', heading: '', text: 'x' };
+    const r8 = { source: 'jira', doc_id: 'ADFCR-8', title: 'Tourenplanung', heading: '', text: 'x' };
+    const full = { 'jira:ADFCR-9': Q9 + ' ' + Q9b, 'jira:ADFCR-8': Q8 };
+    rt.rqMatchLlm_ = (cc, parts) => {
+      const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object', 'action'] }, { verdict: 'teilweise', row: r8, quote: Q8, same: ['object', 'action'] }];
+      out.missing = []; out.full = full; return out;
+    };
+    let whole = {};
+    c.llm = { available: true, generate: (prompt) => {
+      if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
+      assert.ok(/Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt), 'Hauptsache im Prompt');
+      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1];
+      return typeof whole[id] === 'string' ? whole[id] : JSON.stringify(whole[id]);
+    } };
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }, { text: 'Pflege im Dispo-System', fields: {}, main: 'Sicherheitsbestand O+G' }];
+    const run = () => rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, im Dispo-System.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    const ok9 = (p2, extra, dup) => ({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q9 }, p2], extra: extra || [], duplicate: !!dup });
+    // 1. das zweite Ticket hat einen anderen Zusammenhang: es verschwindet, der Wunsch bleibt teilweise
+    whole = { 'ADFCR-9': ok9({ part: 2, verdict: 'fehlt', quote: '' }), 'ADFCR-8': { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false } };
+    let r = run();
+    assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
+    assert.strictEqual(r.items[1].verdict, 'kein_treffer');
+    assert.strictEqual(r.items[1].why, 'anderer Zusammenhang');
+    assert.strictEqual(r.items[1].ref, null, 'das fremde Ticket taucht nicht auf');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.context_no)), ['ADFCR-8']);
+    // 2. die Ganzprüfung des zweiten Tickets fällt aus: sein Treffer zählt nicht, bleibt aber als verwandt sichtbar
+    whole['ADFCR-8'] = 'kein JSON';
+    r = run();
+    assert.strictEqual(r.items[1].verdict, 'verwandt', JSON.stringify(r.items[1]));
+    assert.strictEqual(r.items[1].why, 'am ganzen Ticket nicht geprüft');
+    assert.strictEqual(r.overall.whole.loose, 1);
+    assert.strictEqual(r.items[0].verdict, 'identisch');
+    // 3. ein Ticket deckt alles mit wörtlichen Belegen: Duplikat
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, [], true);
+    r = run();
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(r.overall.confirmed.id, 'ADFCR-9');
+    assert.strictEqual(r.overall.whole.near, '');
+    assert.strictEqual(r.items[1].ref.id, 'ADFCR-9', 'der Teil zeigt auf das Ticket, das ihn wirklich deckt');
+    // 4. Beleg nicht wörtlich im Ticket: kein Treffer für den Teil, kein Duplikat; gezählt für den Bericht
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: 'Gepflegt wird im Dispositionssystem der Zentrale.' }, [], true);
+    r = run();
+    assert.notStrictEqual(r.overall.state, 'abgedeckt');
+    assert.strictEqual(r.overall.whole.quote_no, 1);
+    // 4a. das Modell meldet ein Duplikat, aber ein Teil steht nur teilweise im Ticket: kein „gibt es schon“, eigene Kopfzeile
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'teilweise', quote: Q9b }, [], true);
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
+    assert.ok(/^Fast deckungsgleich mit ADFCR-9/.test(r.overall.label), r.overall.label);
+    assert.strictEqual(r.overall.whole.near, 'ADFCR-9');
+    // 4b. „Keine zusätzlichen Anforderungen“ in extra ist kein Zusatz
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['Keine zusätzlichen Anforderungen.', '-'], true);
+    assert.strictEqual(run().overall.state, 'abgedeckt');
+    // 4c. Beleg mit Auslassung in eckigen Klammern über zwei Stellen zählt
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: 'Der Safety Stock wird je Store [...] Pflege erfolgt im Dispo-System.' }, [], true);
+    assert.strictEqual(run().overall.state, 'abgedeckt');
+    // 5. der Wunsch verlangt mehr als das Ticket: kein Duplikat, auch wenn das Modell duplicate meldet
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['wöchentliche Pflege'], true);
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise');
+    assert.ok(/verlangt mehr/.test(r.overall.label), r.overall.label);
+  });
+
+  test('Ganzprüfung: die ersten zwei Tickets der Trefferliste werden immer geprüft, auch wenn kein Teil sie nennt (Text wird nachgeladen)', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const Q7 = 'Der Safety Stock wird je Store für O+G gepflegt.';
+    const r9 = { source: 'jira', doc_id: 'ADFCR-9', title: 'Anderes', heading: '', text: 'x' };
+    rt.rqMatchLlm_ = () => { const out = [{ verdict: 'kein_treffer', row: null, quote: '', same: [] }]; out.missing = []; out.full = { 'jira:ADFCR-9': 'Etwas anderes steht hier.' }; return out; };
+    const loaded = [];
+    rt.rqFullTexts_ = (cc, rows) => { const o = {}; rows.forEach((r) => { loaded.push(r.doc_id); o[r.source + ':' + r.doc_id] = [[0, 'Ziel', Q7]]; }); return o; };
+    const asked = [];
+    c.llm = { available: true, generate: (prompt) => {
+      if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
+      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1]; asked.push(id);
+      return JSON.stringify(id === 'ADFCR-7' ? { ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q7 }], extra: [], duplicate: true }
+        : { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false });
+    } };
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }];
+    const hits = [{ source: 'jira', id: 'ADFCR-7', title: 'Sicherheitsbestand O+G' }, { source: 'confluence', id: 'C-1', title: 'Seite' }, { source: 'jira', id: 'ADFCR-9', title: 'Anderes' }, { source: 'jira', id: 'ADFCR-5', title: 'Drittes' }];
+    const r = rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen.', [r9], hits, rt.RAG_SOURCES_, { parts, rq: 2 });
+    assert.deepStrictEqual(asked.slice().sort(), ['ADFCR-7', 'ADFCR-9'], 'nur die ersten zwei Jira-Treffer');
+    assert.deepStrictEqual(loaded, ['ADFCR-7'], 'nur der fehlende Text wird nachgeladen');
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(r.items[0].ref.id, 'ADFCR-7');
+  });
+
+  test('Ganzprüfung: Beleg zählt Wort für Wort, Satzzeichen und Tabellenstriche nicht; erfundene oder zu kurze Belege fallen durch', () => {
+    const rt = rankWorld().rt, H = 'Vorkauf | Feld | Wert | | Max. Menge | 6 Wochen Bedarf lt. Prognose | | Freigabe | Category Lead | Der Safety Stock wird je Store gepflegt.';
+    assert.ok(rt.rqQuoteWhole_('Max. Menge: 6 Wochen Bedarf lt. Prognose', H), 'Tabellenzeile mit Doppelpunkt zitiert');
+    assert.ok(rt.rqQuoteWhole_('Freigabe: Category Lead', H));
+    assert.ok(rt.rqQuoteWhole_('Max. Menge | 6 Wochen […] Der Safety Stock wird je Store gepflegt.', H), 'Auslassung in eckigen Klammern');
+    assert.ok(rt.rqQuoteWhole_('max. menge 6 wochen ... safety stock wird', H));
+    assert.ok(!rt.rqQuoteWhole_('Max. Menge: 8 Wochen Bedarf', H), 'andere Zahl');
+    assert.ok(!rt.rqQuoteWhole_('Menge Wochen Prognose', H), 'Wörter nicht in Folge');
+    assert.ok(!rt.rqQuoteWhole_('Category', H) && !rt.rqQuoteWhole_('Category Lead', H), 'zu kurz');
+    assert.ok(!rt.rqQuoteWhole_('Freigabe … Category … Lead … Store … Wert', H), 'mehr als vier Stücke');
+    assert.ok(!rt.rqQuoteWhole_('Freigabe Category Lead … steht so nicht da', H), 'ein Stück fehlt');
+    assert.ok(!rt.rqQuoteWhole_('Stock wird je Stor', H), 'kein Teilwort');
+  });
+
   test('Hauptsache (Chris 11.12.): Funktion Y für eine andere Maske ist nur verwandt, für dieselbe Maske ein Treffer', () => {
     const rt = rankWorld().rt;
     const Q = 'Die Liste kann nach Excel exportiert werden.';
