@@ -208,14 +208,17 @@ module.exports = function (test) {
     const rt = rankWorld().rt;
     const row = { source: 'jira', doc_id: 'ADFCR-1', title: 'Panel', heading: '', text: 'x' };
     const full = { 'jira:ADFCR-1': 'Panel: 1) maintenance per warehouse 2) item level instead of supplier level 9) Bulk operation - to allow mass maintenance.' };
-    const parts = [{ text: 'Pflege je Lager', fields: {} }, { text: 'Freigabe durch die Bereichsleitung', fields: {} }];
+    const parts = [{ text: 'Pflege je Lager', fields: {} }, { text: 'Pflege auf item level statt supplier level', fields: {} }];
     const mk = (quote) => { const out = [{ verdict: 'identisch', row, quote: 'maintenance per warehouse', same: [] }, { verdict: 'kein_treffer', row: null, quote: '', same: [] }];
-      out.missing = ['Export als CSV'];
+      out.missing = ['Pflege auf item level'];
       rt.rqAnchorCheck_({ llm: { generate: () => JSON.stringify({ items: [{ point: 1, verdict: 'identisch', quote }, { point: 2, verdict: 'identisch', quote }] }) } }, parts, out, full, { wish: 'w' });
       return out; };
     let out = mk('item level instead of supplier level … to allow mass maintenance');
     assert.strictEqual(out[1].verdict, 'kein_treffer', 'verbundene Stellen heben keinen Teil ohne Treffer');
     assert.strictEqual(out.missing.length, 1, 'und streichen keine fehlende Anforderung');
+    out = mk('Bulk operation - to allow mass maintenance');
+    assert.strictEqual(out[1].verdict, 'kein_treffer', 'Beleg ohne ein Fachwort des Teils hebt nicht (QAS 11.12.)');
+    assert.strictEqual(out.missing.length, 1, 'und streicht nichts');
     out = mk('item level instead of supplier level');
     assert.strictEqual(out[1].verdict, 'identisch'); assert.ok(out[1].lifted);
     assert.strictEqual(out.missing.length, 0); assert.strictEqual(out.dropped, 1);
@@ -274,6 +277,37 @@ module.exports = function (test) {
       retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] } };
     const out = realMatch(c2, [{ text: 'Safety Stock pflegen', fields: {} }], [[ROW1]], { rq: 2, wish: 'Wunsch' });
     assert.strictEqual(JSON.stringify(out.missing), JSON.stringify(['Safety Stock pflegen nur für Österreich', 'Safety Stock pflegen, aber nicht in Österreich']));
+  });
+
+  test('Nachprüfung (Prüfung 11.12.): Beleg muss die eigenen Fachwörter des Punkts tragen, nicht nur Thema, Verhältniswörter oder Platzhalter', () => {
+    const rt = rankWorld().rt, topic = {};
+    rt.rqTerms_('Safety Stock je Lager pflegen').forEach((t) => { topic[t.length >= 5 ? t.slice(0, 5) : t] = true; });
+    // nur Thema: Land fehlt im Beleg
+    assert.strictEqual(rt.rqTermsHit_('Safety Stock is maintained per warehouse', 'Safety Stock pflegen nur für Österreich', topic), false);
+    assert.strictEqual(rt.rqTermsHit_('Der Safety Stock wird in Österreich gepflegt', 'Safety Stock pflegen nur für Österreich', topic), true);
+    // ein gemeinsames Verhältniswort reicht nicht
+    assert.strictEqual(rt.rqTermsHit_('Die Liste wird durch den Nachtlauf aktualisiert', 'Freigabe durch die Bereichsleitung', {}), false);
+    assert.strictEqual(rt.rqTermsHit_('Prices are shown per store', 'Versand per E-Mail', {}), false);
+    // Schwärzungs-Platzhalter zählen nicht als Wort
+    assert.strictEqual(rt.rqTermsHit_('Bei Fragen bitte an [E-Mail] wenden', 'Versand per E-Mail', {}), false);
+    // lange Zusatzanforderung: mindestens die Hälfte der eigenen Fachwörter
+    assert.strictEqual(rt.rqTermsHit_('Jede Änderung am Wert wird sofort übernommen', 'Jede Änderung mit Benutzer, Zeitpunkt und altem Wert protokollieren', {}), false);
+    // gebeugte Formen zählen (gleicher Anfang aus fünf Buchstaben)
+    assert.strictEqual(rt.rqTermsHit_('Der Nachtlauf bleibt wie bisher', 'Der Nachtlauf soll unverändert bleiben', {}), true);
+  });
+
+  test('Messung: „gibt es schon“ aus Teilen verschiedener Tickets wird als Weg ausgewiesen', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const r1 = { source: 'jira', doc_id: 'ADFCR-1', title: 'A', heading: '', text: 'x' }, r2 = { source: 'jira', doc_id: 'ADFCR-2', title: 'B', heading: '', text: 'y' };
+    let rows = [r1, r2];
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => ({ verdict: 'identisch', row: rows[i], quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = {}; return o; };
+    c.llm = { available: true, generate: () => '{}' };
+    const parts = [{ text: 'Safety Stock pflegen', fields: {} }, { text: 'Leergut zählen', fields: {} }];
+    let r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    assert.strictEqual(r.overall.state, 'abgedeckt'); assert.strictEqual(r.overall.via.multi, true);
+    rows = [r1, r1];
+    r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    assert.strictEqual(r.overall.via.multi, false);
   });
 
   test('Duplikat-Prüfung: geprüft und abgelehnt nennt den Grund (Anzeige „Kein Duplikat von …“)', () => {

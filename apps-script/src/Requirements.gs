@@ -477,7 +477,9 @@ function rqAnchorCheck_(c, parts, out, full, opts) {
     return;
   }
   if (!data || !Array.isArray(data.items)) return;
-  var seen = redact(ticket), drop = {};
+  var seen = redact(ticket), drop = {}, topic = {};
+  // Wörter, die das Ticket schon über die identischen Teile mit dem Wunsch teilt (das Thema), zählen beim Beleg nicht
+  out.forEach(function (x, i) { if (x.verdict === 'identisch' && key(x) === best.k) rqTerms_(parts[i].text).forEach(function (t) { topic[t.length >= 5 ? t.slice(0, 5) : t] = true; }); });
   data.items.forEach(function (it) {
     var o = open[Number(it && it.point) - 1], v = String((it && it.verdict) || '').toLowerCase();
     if (!o || (v !== 'identisch' && v !== 'teilweise')) return;
@@ -485,12 +487,39 @@ function rqAnchorCheck_(c, parts, out, full, opts) {
     // Verbundene Stellen nur für einen „teilweise“-Teil desselben Tickets; ein Teil ohne Treffer oder eine fehlende
     // Anforderung braucht eine zusammenhängende Stelle mit mindestens drei Wörtern (QAS-Urteilstest 10.12.2026)
     var weak = o.was !== 'teilweise', got = rqQuoteIn_(redact(quote), seen, !weak);
-    if (!got || (weak && distinct_(tokens(quote)).length < 3)) return; // kein wörtlicher Beleg: nichts ändern
+    if (!got || (weak && rqTerms_(quote).length < 3)) return; // kein wörtlicher Beleg: nichts ändern
+    // Ein Teil ohne Treffer oder eine fehlende Anforderung: der Beleg muss die eigenen Fachwörter des Punkts enthalten
+    // (rqTermsHit_). Sonst stufte ein beliebiger Satz des Tickets eine erfundene Zusatzanforderung hoch (QAS-Urteilstest
+    // 11.12.2026: rund die Hälfte der falschen „gibt es schon“).
+    // shortcut: Ticket englisch, Punkt deutsch ohne gemeinsames Wort = keine Aufstufung; erst mit Glossar lockern
+    if (weak && !rqTermsHit_(quote, o.text, topic)) return;
     if (o.miss !== undefined) { if (v === 'identisch') drop[o.miss] = true; return; }
     if (v !== 'identisch') return; // hebt nur auf identisch (Rat 10.12.2026, R7)
     out[o.part] = { verdict: v, row: best.row, quote: quote, auto: false, same: [], why: '', lifted: true, stitched: got === 2 };
   });
   if (out.missing) { out.dropped = Object.keys(drop).length; out.missing = out.missing.filter(function (m, j) { return !drop[j]; }); }
+}
+
+// Verhältniswörter und Mengenwörter, die keine Sache benennen (fehlen in STOP_, weil die Suche sie behalten darf)
+var RQ_FUNC_ = { durch: 1, per: 1, je: 1, jede: 1, jeder: 1, jedes: 1, jeden: 1, alle: 1, allen: 1, alles: 1, ueber: 1, ohne: 1, bevor: 1,
+  ausserdem: 1, pro: 1, bis: 1, unter: 1, sowie: 1, bzw: 1, each: 1, every: 1, via: 1, without: 1, before: 1, after: 1, over: 1, under: 1 };
+/** Fachwörter eines Textes: Wortstämme ohne Füllwörter, Verhältniswörter und Schwärzungs-Platzhalter ([Person], [E-Mail] …). */
+function rqTerms_(text) {
+  return distinct_(tokens(String(text || '').replace(/\[(Person|E-Mail|Telefon)\]/g, ' ')).filter(function (t) { return !RQ_FUNC_[t] && t.length > 2; }));
+}
+/**
+ * Trägt der Beleg die eigenen Fachwörter des Punkts? Eigene Fachwörter sind die, die nicht schon im Thema stehen (Teile, die
+ * dasselbe Ticket identisch belegt). Davon muss mindestens die Hälfte im Beleg stehen; hat der Punkt keine eigenen, zwei
+ * seiner Fachwörter (bei nur einem: dieses). Ein Satz, der nur das Thema nennt, belegt keine Bedingung wie ein Land oder eine Rolle.
+ */
+function rqTermsHit_(quote, point, topic) {
+  // Wortstämme gleich oder gleicher Anfang aus fünf Buchstaben (bleibt/bleiben, Änderung/ändern)
+  var head = function (t) { return t.length >= 5 ? t.slice(0, 5) : t; }, have = {}, want = rqTerms_(point);
+  var own = want.filter(function (t) { return !topic[head(t)]; });
+  rqTerms_(quote).forEach(function (t) { have[head(t)] = true; });
+  var hit = function (a) { return a.filter(function (t) { return have[head(t)]; }).length; };
+  if (own.length) return hit(own) >= Math.ceil(own.length / 2);
+  return want.length > 0 && hit(want) >= Math.min(2, want.length);
 }
 
 var RQ_DUP_MAX_ = 2; // so viele Tickets prüft die Duplikat-Prüfung höchstens
@@ -732,7 +761,10 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   // Messung (QAS-Urteilstest 10.12.2026): auf welchem Weg kam „gibt es schon“ zustande
   if (overall.state === 'abgedeckt' && opts.rq === 2 && matches) {
     var idn = function (f) { return matches.some(function (m) { return m && m.verdict === 'identisch' && m[f]; }); };
-    overall.via = { dup: !!overall.dup, lift: idn('lifted') || matches.dropped > 0, stitch: idn('stitched') || !!(overall.dup && /…|\.{3}/.test(overall.dup.quote)) };
+    var srcs = {};
+    items.forEach(function (it) { if (it.verdict === 'identisch' && it.ref) srcs[it.ref.source + ':' + it.ref.id] = true; });
+    overall.via = { dup: !!overall.dup, lift: idn('lifted') || matches.dropped > 0, stitch: idn('stitched') || !!(overall.dup && /…|\.{3}/.test(overall.dup.quote)),
+      multi: !overall.dup && Object.keys(srcs).length > 1 }; // Teile aus verschiedenen Tickets zusammengesetzt
   }
   // Ohne KI gibt es je Teil höchstens „verwandt“ (R13): nicht „Keine Teilanforderung ist schon abgedeckt“ behaupten
   if (method !== 'gemini' && overall.state === 'neu' && items.some(function (it) { return it.ref; })) overall.label = 'Urteil ohne KI: nur Treffer gezeigt, nicht geprüft';

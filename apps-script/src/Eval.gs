@@ -44,7 +44,7 @@ var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_m
   'live1', 'live10', 'live_own_all', 'live_mut_all', 'live_false_all', 'l_long', 'l_parts', 'l_cand', 'l_part_own', 'l_capped', 'l_rest', 'w_parts', 'w_cand', 'w_part_own', 'w_capped', 'w_rest',
   // seit 10.12. (eigene Duplikat-Prüfung, Requirements.gs rqDupCheck_): Anteil, den genau sie entschieden hat
   'new_false_dup', 'wish_own_dup', 'wish_mut_dup', 'live_false_dup', 'dup_app_dup',
-  'new_false_lift', 'new_false_stitch', 'wish_mut_lift', 'wish_mut_stitch', 'live_false_lift', 'live_false_stitch', 'wish_own_lift', 'wish_own_stitch', 'live_mut_dup', 'live_mut_lift', 'live_mut_stitch'];
+  'new_false_lift', 'new_false_stitch', 'wish_mut_lift', 'wish_mut_stitch', 'live_false_lift', 'live_false_stitch', 'wish_own_lift', 'wish_own_stitch', 'live_mut_dup', 'live_mut_lift', 'live_mut_stitch', 'new_false_multi', 'wish_mut_multi', 'live_mut_multi', 'wish_own_multi', 'live_false_multi'];
 var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
   wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
@@ -67,6 +67,7 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   wish_mut_lift: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ mit Nachprüfung', wish_mut_stitch: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ mit verbundenem Beleg',
   live_false_lift: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ mit Nachprüfung', live_false_stitch: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ mit verbundenem Beleg',
   live_mut_dup: 'Ticket als Wunsch plus neue Anforderung: fälschlich Duplikat durch die Duplikat-Prüfung', live_mut_lift: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ mit Nachprüfung', live_mut_stitch: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ mit verbundenem Beleg',
+  new_false_multi: 'Neu-Fall: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', wish_mut_multi: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', live_mut_multi: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', wish_own_multi: 'Gegenprobe: eigenes Ticket „gibt es schon“ aus Teilen verschiedener Tickets (Angabe)', live_false_multi: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets',
   wish_own_lift: 'Gegenprobe: eigenes Ticket „gibt es schon“ mit Nachprüfung (Angabe)', wish_own_stitch: 'Gegenprobe: eigenes Ticket „gibt es schon“ mit verbundenem Beleg (Angabe)',
   live_own_all: 'Ticket als Wunsch: „Alle Teilanforderungen gibt es schon“', live_false_all: 'Ticket als Wunsch, Ticket und Verlinkte ausgeblendet: fälschlich „Alle gibt es schon“',
   l_long: 'Ticket als Wunsch länger als 3000 Zeichen (früher immer gekappt)', live_mut_all: 'Ticket als Wunsch plus neue Anforderung: fälschlich „Alle gibt es schon“',
@@ -667,7 +668,7 @@ function evalRun_(c, opts) {
       if (withVerdict) {
         try {
           var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({ exclude: cs.hide }));
-          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0, new_false_dup: pn.overall.dup ? 1 : 0, new_false_lift: evalVia_(pn, 'lift'), new_false_stitch: evalVia_(pn, 'stitch') });
+          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0, new_false_dup: pn.overall.dup ? 1 : 0, new_false_lift: evalVia_(pn, 'lift'), new_false_stitch: evalVia_(pn, 'stitch'), new_false_multi: evalVia_(pn, 'multi') });
           stage('verdict', Date.now() - tn); full(tn);
         } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
       }
@@ -696,7 +697,7 @@ function evalRun_(c, opts) {
           var lRows = rr.orig.filter(function (r) { return !hl[r.source + ':' + r.doc_id]; });
           try {
             var tl = Date.now(), pl = requirementsAnalyse_(c, cs.text, lRows, groupHits_(lRows, th, found, rr.used !== 'none'), RAG_SOURCES_, vo({ exclude: cs.without }));
-            add({ live_false_all: pl.overall.state === 'abgedeckt' ? 1 : 0, live_false_dup: pl.overall.dup ? 1 : 0, live_false_lift: evalVia_(pl, 'lift'), live_false_stitch: evalVia_(pl, 'stitch') });
+            add({ live_false_all: pl.overall.state === 'abgedeckt' ? 1 : 0, live_false_dup: pl.overall.dup ? 1 : 0, live_false_lift: evalVia_(pl, 'lift'), live_false_stitch: evalVia_(pl, 'stitch'), live_false_multi: evalVia_(pl, 'multi') });
             stage('verdict', Date.now() - tl); full(tl);
           } catch (excL) { if (!(excL instanceof LlmUnavailable)) throw excL; }
         }
@@ -728,15 +729,15 @@ function evalRun_(c, opts) {
           var to = Date.now(), own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({})), ownSt = own.overall.state;
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
-          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0, wish_own_dup: own.overall.dup ? 1 : 0, wish_own_lift: evalVia_(own, 'lift'), wish_own_stitch: evalVia_(own, 'stitch') });
+          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0, wish_own_dup: own.overall.dup ? 1 : 0, wish_own_lift: evalVia_(own, 'lift'), wish_own_stitch: evalVia_(own, 'stitch'), wish_own_multi: evalVia_(own, 'multi') });
           if (cs.kind !== 'l') add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0 }); // wie die Schutzkennzahl: nur Wünsche
           add(evalSteps_(own, cs.from, cs.kind === 'l' ? 'l' : 'w'));
           if (cs.kind === 'l') add({ l_long: String(cs.text).length > 3000 ? 1 : 0 });
           if (cs.kind === 'l') add({ live_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
           var mt = evalMutate_(cs, opts.probeAll), mp = opts.probeAll ? evalMutParts_(c, mt) : null;
           var mut = requirementsAnalyse_(c, mt, rr.orig, hits, RAG_SOURCES_, rqo(mp ? { parts: mp } : {}));
-          add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, wish_mut_dup: mut.overall.dup ? 1 : 0, wish_mut_lift: evalVia_(mut, 'lift'), wish_mut_stitch: evalVia_(mut, 'stitch') });
-          if (cs.kind === 'l') add({ live_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, live_mut_dup: mut.overall.dup ? 1 : 0, live_mut_lift: evalVia_(mut, 'lift'), live_mut_stitch: evalVia_(mut, 'stitch') });
+          add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, wish_mut_dup: mut.overall.dup ? 1 : 0, wish_mut_lift: evalVia_(mut, 'lift'), wish_mut_stitch: evalVia_(mut, 'stitch'), wish_mut_multi: evalVia_(mut, 'multi') });
+          if (cs.kind === 'l') add({ live_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, live_mut_dup: mut.overall.dup ? 1 : 0, live_mut_lift: evalVia_(mut, 'lift'), live_mut_stitch: evalVia_(mut, 'stitch'), live_mut_multi: evalVia_(mut, 'multi') });
         } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).

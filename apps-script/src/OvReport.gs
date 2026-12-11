@@ -6,7 +6,7 @@
 
 var OV_T_ = {
   head: 'Nachtlauf Bericht (teilbar, ohne Firmendaten)',
-  words: 'mit Nachprüfung verbundenem Beleg Mit plus neue Anforderung davon durch Prüfung Neu erfundene Zusatzanforderung fälschlich eigenes als ausgeblendet Paar erkannt Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
+  words: 'Aus Teilen verschiedener Tickets mit Nachprüfung verbundenem Beleg Mit plus neue Anforderung davon durch Prüfung Neu erfundene Zusatzanforderung fälschlich eigenes als ausgeblendet Paar erkannt Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
     'Bestand Tickets Seiten Vektoren Karten Länge Wörter Index MB Ladezeit Einbettung Gemini Ranking je Aufruf Aufrufe Datensätze ' +
     'Durchsatz Sekunden Fall Fälle Median heutiger heute Weg Wege Suchweg Stichwörter Abschnitte Wunschkarte Teilanforderungen Formulierungen ' +
     'Absicht Vollkarte Doc Query Aufbau Rest Budget Wunsch Wünsche Duplikat Paare ausgefallen Zwischenspeicher ohne Anzeigeschwelle maßgeblich ' +
@@ -189,7 +189,9 @@ function ovAbText_(L, name, r) {
   if (typeof b.wish_mut_lift === 'number' || typeof b.new_false_lift === 'number') L.push('  davon mit Nachprüfung: Neu-Fall fälschlich B ' + ovP_(b.new_false_lift) +
     '; erfundene Zusatzanforderung fälschlich B ' + ovP_(b.wish_mut_lift) + '; Ticket plus neue Anforderung fälschlich B ' + ovP_(b.live_mut_lift) + '; eigenes Ticket B ' + ovP_(b.wish_own_lift) +
     '. Mit verbundenem Beleg: Neu-Fall B ' + ovP_(b.new_false_stitch) + '; Zusatzanforderung B ' + ovP_(b.wish_mut_stitch) + '; Ticket plus neue Anforderung B ' + ovP_(b.live_mut_stitch) + '; eigenes Ticket B ' + ovP_(b.wish_own_stitch) +
-    '. Duplikat-Prüfung bei Ticket plus neue Anforderung B ' + ovP_(b.live_mut_dup));
+    '. Duplikat-Prüfung bei Ticket plus neue Anforderung B ' + ovP_(b.live_mut_dup) +
+    (typeof b.wish_mut_multi === 'number' ? '. Aus Teilen verschiedener Tickets: Neu-Fall B ' + ovP_(b.new_false_multi) + '; Zusatzanforderung B ' + ovP_(b.wish_mut_multi) +
+      '; Ticket plus neue Anforderung B ' + ovP_(b.live_mut_multi) + '; Ticket ausgeblendet B ' + ovP_(b.live_false_multi) + '; eigenes Ticket B ' + ovP_(b.wish_own_multi) : ''));
   L.push('  Laufzeit p95 ms A ' + (a.ms_p95 || 0) + ', B ' + (b.ms_p95 || 0) + (a.ms_full_p95 || b.ms_full_p95 ? '; Ende zu Ende mit Urteil A ' + (a.ms_full_p95 || 0) + ', B ' + (b.ms_full_p95 || 0) : ''));
   var bad = (r.guards || []).filter(function (g) { return g.bad; }).map(function (g) { return g.name.replace(/_/g, ' '); });
   if (bad.length) L.push('  Schutzkennzahl schlechter: ' + bad.join(', '));

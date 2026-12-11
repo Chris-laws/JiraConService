@@ -4602,7 +4602,9 @@ function rqAnchorCheck_(c, parts, out, full, opts) {
     return;
   }
   if (!data || !Array.isArray(data.items)) return;
-  var seen = redact(ticket), drop = {};
+  var seen = redact(ticket), drop = {}, topic = {};
+  // Wörter, die das Ticket schon über die identischen Teile mit dem Wunsch teilt (das Thema), zählen beim Beleg nicht
+  out.forEach(function (x, i) { if (x.verdict === 'identisch' && key(x) === best.k) rqTerms_(parts[i].text).forEach(function (t) { topic[t.length >= 5 ? t.slice(0, 5) : t] = true; }); });
   data.items.forEach(function (it) {
     var o = open[Number(it && it.point) - 1], v = String((it && it.verdict) || '').toLowerCase();
     if (!o || (v !== 'identisch' && v !== 'teilweise')) return;
@@ -4610,12 +4612,39 @@ function rqAnchorCheck_(c, parts, out, full, opts) {
     // Verbundene Stellen nur für einen „teilweise“-Teil desselben Tickets; ein Teil ohne Treffer oder eine fehlende
     // Anforderung braucht eine zusammenhängende Stelle mit mindestens drei Wörtern (QAS-Urteilstest 10.12.2026)
     var weak = o.was !== 'teilweise', got = rqQuoteIn_(redact(quote), seen, !weak);
-    if (!got || (weak && distinct_(tokens(quote)).length < 3)) return; // kein wörtlicher Beleg: nichts ändern
+    if (!got || (weak && rqTerms_(quote).length < 3)) return; // kein wörtlicher Beleg: nichts ändern
+    // Ein Teil ohne Treffer oder eine fehlende Anforderung: der Beleg muss die eigenen Fachwörter des Punkts enthalten
+    // (rqTermsHit_). Sonst stufte ein beliebiger Satz des Tickets eine erfundene Zusatzanforderung hoch (QAS-Urteilstest
+    // 11.12.2026: rund die Hälfte der falschen „gibt es schon“).
+    // shortcut: Ticket englisch, Punkt deutsch ohne gemeinsames Wort = keine Aufstufung; erst mit Glossar lockern
+    if (weak && !rqTermsHit_(quote, o.text, topic)) return;
     if (o.miss !== undefined) { if (v === 'identisch') drop[o.miss] = true; return; }
     if (v !== 'identisch') return; // hebt nur auf identisch (Rat 10.12.2026, R7)
     out[o.part] = { verdict: v, row: best.row, quote: quote, auto: false, same: [], why: '', lifted: true, stitched: got === 2 };
   });
   if (out.missing) { out.dropped = Object.keys(drop).length; out.missing = out.missing.filter(function (m, j) { return !drop[j]; }); }
+}
+
+// Verhältniswörter und Mengenwörter, die keine Sache benennen (fehlen in STOP_, weil die Suche sie behalten darf)
+var RQ_FUNC_ = { durch: 1, per: 1, je: 1, jede: 1, jeder: 1, jedes: 1, jeden: 1, alle: 1, allen: 1, alles: 1, ueber: 1, ohne: 1, bevor: 1,
+  ausserdem: 1, pro: 1, bis: 1, unter: 1, sowie: 1, bzw: 1, each: 1, every: 1, via: 1, without: 1, before: 1, after: 1, over: 1, under: 1 };
+/** Fachwörter eines Textes: Wortstämme ohne Füllwörter, Verhältniswörter und Schwärzungs-Platzhalter ([Person], [E-Mail] …). */
+function rqTerms_(text) {
+  return distinct_(tokens(String(text || '').replace(/\[(Person|E-Mail|Telefon)\]/g, ' ')).filter(function (t) { return !RQ_FUNC_[t] && t.length > 2; }));
+}
+/**
+ * Trägt der Beleg die eigenen Fachwörter des Punkts? Eigene Fachwörter sind die, die nicht schon im Thema stehen (Teile, die
+ * dasselbe Ticket identisch belegt). Davon muss mindestens die Hälfte im Beleg stehen; hat der Punkt keine eigenen, zwei
+ * seiner Fachwörter (bei nur einem: dieses). Ein Satz, der nur das Thema nennt, belegt keine Bedingung wie ein Land oder eine Rolle.
+ */
+function rqTermsHit_(quote, point, topic) {
+  // Wortstämme gleich oder gleicher Anfang aus fünf Buchstaben (bleibt/bleiben, Änderung/ändern)
+  var head = function (t) { return t.length >= 5 ? t.slice(0, 5) : t; }, have = {}, want = rqTerms_(point);
+  var own = want.filter(function (t) { return !topic[head(t)]; });
+  rqTerms_(quote).forEach(function (t) { have[head(t)] = true; });
+  var hit = function (a) { return a.filter(function (t) { return have[head(t)]; }).length; };
+  if (own.length) return hit(own) >= Math.ceil(own.length / 2);
+  return want.length > 0 && hit(want) >= Math.min(2, want.length);
 }
 
 var RQ_DUP_MAX_ = 2; // so viele Tickets prüft die Duplikat-Prüfung höchstens
@@ -4857,7 +4886,10 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   // Messung (QAS-Urteilstest 10.12.2026): auf welchem Weg kam „gibt es schon“ zustande
   if (overall.state === 'abgedeckt' && opts.rq === 2 && matches) {
     var idn = function (f) { return matches.some(function (m) { return m && m.verdict === 'identisch' && m[f]; }); };
-    overall.via = { dup: !!overall.dup, lift: idn('lifted') || matches.dropped > 0, stitch: idn('stitched') || !!(overall.dup && /…|\.{3}/.test(overall.dup.quote)) };
+    var srcs = {};
+    items.forEach(function (it) { if (it.verdict === 'identisch' && it.ref) srcs[it.ref.source + ':' + it.ref.id] = true; });
+    overall.via = { dup: !!overall.dup, lift: idn('lifted') || matches.dropped > 0, stitch: idn('stitched') || !!(overall.dup && /…|\.{3}/.test(overall.dup.quote)),
+      multi: !overall.dup && Object.keys(srcs).length > 1 }; // Teile aus verschiedenen Tickets zusammengesetzt
   }
   // Ohne KI gibt es je Teil höchstens „verwandt“ (R13): nicht „Keine Teilanforderung ist schon abgedeckt“ behaupten
   if (method !== 'gemini' && overall.state === 'neu' && items.some(function (it) { return it.ref; })) overall.label = 'Urteil ohne KI: nur Treffer gezeigt, nicht geprüft';
@@ -7141,7 +7173,7 @@ var EVAL_KEYS_ = ['ann_recall', 'wish_cand', 'wish1', 'wish5', 'wish10', 'wish_m
   'live1', 'live10', 'live_own_all', 'live_mut_all', 'live_false_all', 'l_long', 'l_parts', 'l_cand', 'l_part_own', 'l_capped', 'l_rest', 'w_parts', 'w_cand', 'w_part_own', 'w_capped', 'w_rest',
   // seit 10.12. (eigene Duplikat-Prüfung, Requirements.gs rqDupCheck_): Anteil, den genau sie entschieden hat
   'new_false_dup', 'wish_own_dup', 'wish_mut_dup', 'live_false_dup', 'dup_app_dup',
-  'new_false_lift', 'new_false_stitch', 'wish_mut_lift', 'wish_mut_stitch', 'live_false_lift', 'live_false_stitch', 'wish_own_lift', 'wish_own_stitch', 'live_mut_dup', 'live_mut_lift', 'live_mut_stitch'];
+  'new_false_lift', 'new_false_stitch', 'wish_mut_lift', 'wish_mut_stitch', 'live_false_lift', 'live_false_stitch', 'wish_own_lift', 'wish_own_stitch', 'live_mut_dup', 'live_mut_lift', 'live_mut_stitch', 'new_false_multi', 'wish_mut_multi', 'live_mut_multi', 'wish_own_multi', 'live_false_multi'];
 var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen gegen genaue Suche', wish_cand: 'Wunsch unter den Kandidaten (vor dem Reranker)', dup_cand: 'Duplikat unter den Kandidaten (vor dem Reranker)', stream_major: 'Stream-Vergleichswert gemischt (Wünsche und Ticket-Fälle; nicht mit Stream@1 vergleichen)', none_new: 'Wunsch ohne Ticket: Vektor-Stufe ohne Treffer ab „ähnlich“', wish1: 'Wunsch@1', wish5: 'Wunsch@5', wish10: 'Wunsch@10', wish_mrr: 'Wunsch-MRR', wish_found10: 'Wunsch gefunden@10 (vor der Anzeige-Schwelle)', wish_stream1: 'Wunsch-Stream@1 (zugeordnet und richtig)', wish_stream_top: 'Wunsch-Stream: erster Vorschlag richtig (auch ohne Zuordnung)', wish_stream_open: 'Wunsch-Stream offen gelassen (kein Stream klar vorn)', wish_stream3: 'Wunsch-Stream@3', wish_false_dup: 'Vektor-Stufe „Duplikat“ beim ersten Treffer (eigenes Ticket herausgenommen; nicht das Urteil der App)', wish_false_dup_app: 'Fälschlich „Alle Teilanforderungen gibt es schon“ (Urteil der App, eigenes Ticket herausgenommen)', wish_stream_prec: 'Wunsch-Stream: richtig, wo zugeordnet', wish_stream_major: 'Wunsch-Stream-Vergleichswert (immer der häufigste, nur Wünsche)', dup_found10: 'Duplikat unter den ersten 10 nach dem Reranker (vor der Anzeige-Schwelle)', dup_recall5: 'Duplikat-Recall@5 (nur Duplikat-Links)', dup_recall10: 'Duplikat-Recall@10 (nur Duplikat-Links)', dup_mrr10: 'Duplikat-MRR@10 (nur Duplikat-Links)', wish_holdout_new: 'Vektor-Stufe ohne Treffer ab „ähnlich“ (eigenes Ticket herausgenommen; keine Richtigkeit)', recall5: 'Recall@5 (alle Links)', recall10: 'Recall@10 (alle Links)',
   mrr10: 'MRR@10', ndcg10: 'nDCG@10', stream1: 'Ticket-Stream zugeordnet und richtig', stream3: 'Ticket-Stream: erwarteter unter den ersten 3 Vorschlägen',
   wish_stream_wrong: 'Wunsch-Stream zugeordnet und falsch', stream_top: 'Ticket-Stream: erster Vorschlag richtig (auch ohne Zuordnung)',
@@ -7164,6 +7196,7 @@ var EVAL_NAMES_ = { ann_recall: 'ANN-Recall: beste 60 nach Bedeutung, Gruppen ge
   wish_mut_lift: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ mit Nachprüfung', wish_mut_stitch: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ mit verbundenem Beleg',
   live_false_lift: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ mit Nachprüfung', live_false_stitch: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ mit verbundenem Beleg',
   live_mut_dup: 'Ticket als Wunsch plus neue Anforderung: fälschlich Duplikat durch die Duplikat-Prüfung', live_mut_lift: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ mit Nachprüfung', live_mut_stitch: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ mit verbundenem Beleg',
+  new_false_multi: 'Neu-Fall: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', wish_mut_multi: 'Gegenprobe Zusatzanforderung: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', live_mut_multi: 'Ticket als Wunsch plus neue Anforderung: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets', wish_own_multi: 'Gegenprobe: eigenes Ticket „gibt es schon“ aus Teilen verschiedener Tickets (Angabe)', live_false_multi: 'Ticket als Wunsch, ausgeblendet: fälschlich „gibt es schon“ aus Teilen verschiedener Tickets',
   wish_own_lift: 'Gegenprobe: eigenes Ticket „gibt es schon“ mit Nachprüfung (Angabe)', wish_own_stitch: 'Gegenprobe: eigenes Ticket „gibt es schon“ mit verbundenem Beleg (Angabe)',
   live_own_all: 'Ticket als Wunsch: „Alle Teilanforderungen gibt es schon“', live_false_all: 'Ticket als Wunsch, Ticket und Verlinkte ausgeblendet: fälschlich „Alle gibt es schon“',
   l_long: 'Ticket als Wunsch länger als 3000 Zeichen (früher immer gekappt)', live_mut_all: 'Ticket als Wunsch plus neue Anforderung: fälschlich „Alle gibt es schon“',
@@ -7764,7 +7797,7 @@ function evalRun_(c, opts) {
       if (withVerdict) {
         try {
           var tn = Date.now(), pn = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({ exclude: cs.hide }));
-          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0, new_false_dup: pn.overall.dup ? 1 : 0, new_false_lift: evalVia_(pn, 'lift'), new_false_stitch: evalVia_(pn, 'stitch') });
+          add({ new_false_all: pn.overall.state === 'abgedeckt' ? 1 : 0, new_app_neu: pn.overall.state === 'neu' ? 1 : 0, new_false_dup: pn.overall.dup ? 1 : 0, new_false_lift: evalVia_(pn, 'lift'), new_false_stitch: evalVia_(pn, 'stitch'), new_false_multi: evalVia_(pn, 'multi') });
           stage('verdict', Date.now() - tn); full(tn);
         } catch (exc6) { if (!(exc6 instanceof LlmUnavailable)) throw exc6; }
       }
@@ -7793,7 +7826,7 @@ function evalRun_(c, opts) {
           var lRows = rr.orig.filter(function (r) { return !hl[r.source + ':' + r.doc_id]; });
           try {
             var tl = Date.now(), pl = requirementsAnalyse_(c, cs.text, lRows, groupHits_(lRows, th, found, rr.used !== 'none'), RAG_SOURCES_, vo({ exclude: cs.without }));
-            add({ live_false_all: pl.overall.state === 'abgedeckt' ? 1 : 0, live_false_dup: pl.overall.dup ? 1 : 0, live_false_lift: evalVia_(pl, 'lift'), live_false_stitch: evalVia_(pl, 'stitch') });
+            add({ live_false_all: pl.overall.state === 'abgedeckt' ? 1 : 0, live_false_dup: pl.overall.dup ? 1 : 0, live_false_lift: evalVia_(pl, 'lift'), live_false_stitch: evalVia_(pl, 'stitch'), live_false_multi: evalVia_(pl, 'multi') });
             stage('verdict', Date.now() - tl); full(tl);
           } catch (excL) { if (!(excL instanceof LlmUnavailable)) throw excL; }
         }
@@ -7825,15 +7858,15 @@ function evalRun_(c, opts) {
           var to = Date.now(), own = requirementsAnalyse_(c, cs.text, rr.orig, hits, RAG_SOURCES_, vo({})), ownSt = own.overall.state;
           full(to);
           var cites = own.overall.covering.some(function (x) { return x.source === 'jira' && x.id === cs.from; });
-          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0, wish_own_dup: own.overall.dup ? 1 : 0, wish_own_lift: evalVia_(own, 'lift'), wish_own_stitch: evalVia_(own, 'stitch') });
+          add({ wish_own_all: ownSt === 'abgedeckt' ? 1 : 0, wish_own_dup: own.overall.dup ? 1 : 0, wish_own_lift: evalVia_(own, 'lift'), wish_own_stitch: evalVia_(own, 'stitch'), wish_own_multi: evalVia_(own, 'multi') });
           if (cs.kind !== 'l') add({ wish_own_cited: (ownSt === 'abgedeckt' || ownSt === 'teilweise') && cites ? 1 : 0 }); // wie die Schutzkennzahl: nur Wünsche
           add(evalSteps_(own, cs.from, cs.kind === 'l' ? 'l' : 'w'));
           if (cs.kind === 'l') add({ l_long: String(cs.text).length > 3000 ? 1 : 0 });
           if (cs.kind === 'l') add({ live_own_all: ownSt === 'abgedeckt' ? 1 : 0 });
           var mt = evalMutate_(cs, opts.probeAll), mp = opts.probeAll ? evalMutParts_(c, mt) : null;
           var mut = requirementsAnalyse_(c, mt, rr.orig, hits, RAG_SOURCES_, rqo(mp ? { parts: mp } : {}));
-          add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, wish_mut_dup: mut.overall.dup ? 1 : 0, wish_mut_lift: evalVia_(mut, 'lift'), wish_mut_stitch: evalVia_(mut, 'stitch') });
-          if (cs.kind === 'l') add({ live_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, live_mut_dup: mut.overall.dup ? 1 : 0, live_mut_lift: evalVia_(mut, 'lift'), live_mut_stitch: evalVia_(mut, 'stitch') });
+          add({ wish_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, wish_mut_dup: mut.overall.dup ? 1 : 0, wish_mut_lift: evalVia_(mut, 'lift'), wish_mut_stitch: evalVia_(mut, 'stitch'), wish_mut_multi: evalVia_(mut, 'multi') });
+          if (cs.kind === 'l') add({ live_mut_all: mut.overall.state === 'abgedeckt' ? 1 : 0, live_mut_dup: mut.overall.dup ? 1 : 0, live_mut_lift: evalVia_(mut, 'lift'), live_mut_stitch: evalVia_(mut, 'stitch'), live_mut_multi: evalVia_(mut, 'multi') });
         } catch (exc4) { if (!(exc4 instanceof LlmUnavailable)) throw exc4; }
       }
       // Stream aus den anderen Treffern: das Ticket selbst würde seinen eigenen Stream verraten (auch über sein Profil).
@@ -10863,7 +10896,7 @@ function ovReportStep_(c, st) {
 
 var OV_T_ = {
   head: 'Nachtlauf Bericht (teilbar, ohne Firmendaten)',
-  words: 'mit Nachprüfung verbundenem Beleg Mit plus neue Anforderung davon durch Prüfung Neu erfundene Zusatzanforderung fälschlich eigenes als ausgeblendet Paar erkannt Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
+  words: 'Aus Teilen verschiedener Tickets mit Nachprüfung verbundenem Beleg Mit plus neue Anforderung davon durch Prüfung Neu erfundene Zusatzanforderung fälschlich eigenes als ausgeblendet Paar erkannt Start Ende Dauer Stunden Minuten Phase Phasen erreicht fertig abgebrochen bei Fehler Grund ja nein keine kein Wert Werte Ziel Ziele ' +
     'Bestand Tickets Seiten Vektoren Karten Länge Wörter Index MB Ladezeit Einbettung Gemini Ranking je Aufruf Aufrufe Datensätze ' +
     'Durchsatz Sekunden Fall Fälle Median heutiger heute Weg Wege Suchweg Stichwörter Abschnitte Wunschkarte Teilanforderungen Formulierungen ' +
     'Absicht Vollkarte Doc Query Aufbau Rest Budget Wunsch Wünsche Duplikat Paare ausgefallen Zwischenspeicher ohne Anzeigeschwelle maßgeblich ' +
@@ -11046,7 +11079,9 @@ function ovAbText_(L, name, r) {
   if (typeof b.wish_mut_lift === 'number' || typeof b.new_false_lift === 'number') L.push('  davon mit Nachprüfung: Neu-Fall fälschlich B ' + ovP_(b.new_false_lift) +
     '; erfundene Zusatzanforderung fälschlich B ' + ovP_(b.wish_mut_lift) + '; Ticket plus neue Anforderung fälschlich B ' + ovP_(b.live_mut_lift) + '; eigenes Ticket B ' + ovP_(b.wish_own_lift) +
     '. Mit verbundenem Beleg: Neu-Fall B ' + ovP_(b.new_false_stitch) + '; Zusatzanforderung B ' + ovP_(b.wish_mut_stitch) + '; Ticket plus neue Anforderung B ' + ovP_(b.live_mut_stitch) + '; eigenes Ticket B ' + ovP_(b.wish_own_stitch) +
-    '. Duplikat-Prüfung bei Ticket plus neue Anforderung B ' + ovP_(b.live_mut_dup));
+    '. Duplikat-Prüfung bei Ticket plus neue Anforderung B ' + ovP_(b.live_mut_dup) +
+    (typeof b.wish_mut_multi === 'number' ? '. Aus Teilen verschiedener Tickets: Neu-Fall B ' + ovP_(b.new_false_multi) + '; Zusatzanforderung B ' + ovP_(b.wish_mut_multi) +
+      '; Ticket plus neue Anforderung B ' + ovP_(b.live_mut_multi) + '; Ticket ausgeblendet B ' + ovP_(b.live_false_multi) + '; eigenes Ticket B ' + ovP_(b.wish_own_multi) : ''));
   L.push('  Laufzeit p95 ms A ' + (a.ms_p95 || 0) + ', B ' + (b.ms_p95 || 0) + (a.ms_full_p95 || b.ms_full_p95 ? '; Ende zu Ende mit Urteil A ' + (a.ms_full_p95 || 0) + ', B ' + (b.ms_full_p95 || 0) : ''));
   var bad = (r.guards || []).filter(function (g) { return g.bad; }).map(function (g) { return g.name.replace(/_/g, ' '); });
   if (bad.length) L.push('  Schutzkennzahl schlechter: ' + bad.join(', '));
