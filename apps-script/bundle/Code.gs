@@ -4207,7 +4207,8 @@ var RQ_MATCH2_PROMPT_ = 'Prüfe für jede Teilanforderung eines Wunsches, ob ein
   'Die Teilanforderungen stammen aus dem Wunsch; Wörter wie „dies“, „dafür“ oder „diese Funktion“ beziehen sich auf den Wunsch. ' +
   'Lies jeden Kandidaten ganz (alle Abschnitte, z. B. Ist-Zustand und Soll-Zustand).\n' +
   'Deutsche und englische Fachwörter und übliche Abkürzungen für dieselbe Sache gelten als gleich (z. B. Sicherheitsbestand = Safety Stock, ' +
-  'Obst und Gemüse = O+G = F&V, Gebinde = Case Size, Filiale = Store, Bestellvorschlag = Order Proposal, Disposition = Replenishment).\n' +
+  'Obst und Gemüse = O+G = F&V, Gebinde = Case Size, Filiale = Store, Bestellvorschlag = Order Proposal, Disposition = Replenishment, ' +
+  'INT (international) = alle Länder).\n' +
   'Vergleiche die Merkmale Geschäftsobjekt, Prozess, Aktion, Zielzustand, Bedingungen und Geltungsbereich. Urteile:\n' +
   'Geprüft wird gerichtet: Enthält der Kandidat die Teilanforderung? Nicht: Sind sich beide ähnlich? Zum Prozess gehören seine Richtung ' +
   'und seine Beteiligten (z. B. Wareneingang vom Lieferanten ist ein anderer Prozess als die Belieferung der Filiale).\n' +
@@ -4650,10 +4651,11 @@ function rqTermsHit_(quote, point, topic) {
 var RQ_DUP_MAX_ = 2; // so viele Tickets prüft die Duplikat-Prüfung höchstens
 var RQ_DUP_PROMPT_ = 'Entscheide, ob ein Wunsch ein Duplikat eines vorhandenen Tickets ist. Ein Duplikat heißt: Würde man das Ticket ' +
   'umsetzen, wäre der Wunsch erfüllt, ohne dass jemand zusätzlich etwas baut, ändert oder einstellt. Gleiche Worte sind nicht nötig, ' +
-  'es zählt die Bedeutung; deutsche und englische Fachwörter für dieselbe Sache gelten als gleich. Lies das ganze Ticket.\n' +
+  'es zählt die Bedeutung; deutsche und englische Fachwörter für dieselbe Sache gelten als gleich (Land INT = international = alle Länder). Lies das ganze Ticket.\n' +
   '1. "same_goal": Verfolgen Wunsch und Ticket dasselbe fachliche Ziel, also dasselbe Objekt, derselbe Prozess in derselben Richtung ' +
   '(z. B. Wareneingang ist nicht die Belieferung der Filiale) und dieselbe Änderung? Gleiches Thema allein ist false.\n' +
-  '2. "differences": Nenne jede Aussage des Wunsches, die so nicht im Ticket steht, mit "kind"; prüfe besonders die Punkte unter „Offen“: ' +
+  '2. "differences": Nenne jede Aussage des Wunsches, die so nicht im Ticket steht, mit "kind"; prüfe besonders die Punkte unter „Offen“. ' +
+  'Was nur im Ticket steht (das Ticket ist genauer oder länger als der Wunsch), ist kein Unterschied: ' +
   '"detail" = Begründung, Nutzen, Beispiel, Ausgangslage, andere Formulierung oder eine Genauigkeit, die aus dem Ticket selbst folgt ' +
   '(z. B. das Ticket nennt die Massenpflege mit Liste aller Felder, der Wunsch nennt eines dieser Felder); ' +
   '"extra" = die Umsetzung des Tickets erfüllt sie nicht, oder sie ist eine Bedingung, Einschränkung, Ausnahme, Schwelle, Häufigkeit, ' +
@@ -4674,7 +4676,7 @@ var RQ_DUP_PROMPT_ = 'Entscheide, ob ein Wunsch ein Duplikat eines vorhandenen T
  * der Teile mit eigenem Gegenstand ganz oder teilweise abdecken und keinem Teil widersprechen. Fehler: kein Duplikat.
  * Liefert {source, id, title, url, quote, impl, details: [...]}, {none: {id, text}} (geprüft, kein Duplikat) oder null.
  */
-function rqDupCheck_(c, parts, out, full, wish) {
+function rqDupCheck_(c, parts, out, full, wish, confirm) {
   var own = 0, by = {}, bad = {}, refs = [], key = function (x) { return x.row ? x.row.source + ':' + x.row.doc_id : ''; };
   parts.forEach(function (p, i) {
     var x = out[i];
@@ -4739,7 +4741,12 @@ function rqDupCheck_(c, parts, out, full, wish) {
     });
     var gap = b.open.filter(function (t, j) { return !cov[j + 1]; })[0];
     if (gap) { why = why || { id: b.row.doc_id, text: 'nicht im Ticket belegt: „' + cleanPoint_(gap).slice(0, 160) + '“' }; continue; }
-    if (!rqQuoteIn_(redact(quote), hay, true)) { why = why || { id: b.row.doc_id, text: 'kein wörtlicher Beleg im Ticket' }; continue; } // Beleg nicht wörtlich: kein Duplikat
+    if (!rqQuoteIn_(redact(quote), hay, true)) {
+      // Gegenprobe (confirm): die Teile sind schon wörtlich und identisch in diesem Ticket belegt; dann trägt deren Beleg
+      var own0 = confirm ? out.filter(function (x, i) { return !rqIsRef_(parts[i]) && x.verdict === 'identisch' && key(x) === b.k && x.quote; })[0] : null;
+      if (!own0) { why = why || { id: b.row.doc_id, text: 'kein wörtlicher Beleg im Ticket' }; continue; } // Beleg nicht wörtlich: kein Duplikat
+      quote = String(own0.quote);
+    }
     var ref = pointRef_(b.row, quote);
     var impl = implStatus_(b.row);
     return { source: ref.source, id: ref.id, title: ref.title, url: ref.url, quote: quote, impl: impl ? impl.state : '',
@@ -4865,6 +4872,14 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       : rest ? 'weitere Anforderung im Wunsch: „' + missing[0] + '“' : String(text).length > 3000 || !unasked ? 'langer Text, nur ein Teil geprüft' : 'Vollständigkeit nicht geprüft') + ')';
     overall.capped = method !== 'gemini' ? 'ohne_ki' : rest ? 'rest' : String(text).length > 3000 ? 'lang' : 'teile';
   }
+  // „Gibt es schon“ heißt: ein einziges Ticket (oder eine Seite) deckt den ganzen Wunsch. Stehen die Teile identisch in
+  // verschiedenen Tickets, ist der Wunsch ein neuer Zuschnitt: teilweise, mit allen belegenden Tickets (Prüfstand 11.12.2026:
+  // 5 von 7 falschen „gibt es schon“).
+  if (overall.state === 'abgedeckt' && !(overall.covering[0] && overall.covering[0].identisch === items.length)) {
+    overall.state = 'teilweise';
+    overall.spread = overall.covering.map(function (x) { return x.id; });
+    overall.label = 'Alle Teilanforderungen gibt es schon, aber verteilt auf ' + overall.covering.length + ' Tickets oder Seiten; keins deckt den ganzen Wunsch';
+  }
   // Eigene Duplikat-Prüfung: ganzer Wunsch gegen ganzes Ticket, wenn die Teile allein es nicht schon belegen
   // (z. B. der Wunsch nennt Details, die das Ticket nicht ausdrücklich sagt). Nicht bei Widerspruch, gefundener
   // Zusatzanforderung (rest) oder gekürztem Wunsch.
@@ -4880,6 +4895,24 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       delete overall.capped;
       overall.covering.sort(function (a, b) { return (b.source === dup.source && b.id === dup.id ? 1 : 0) - (a.source === dup.source && a.id === dup.id ? 1 : 0); });
       if (!overall.covering.length || overall.covering[0].id !== dup.id) overall.covering.unshift({ id: dup.id, source: dup.source, title: dup.title, url: dup.url, parts: 0, identisch: 0 });
+    }
+  }
+  // Gegenprobe vor „gibt es schon“: Belegt ein Jira-Ticket alle Teile identisch, wird trotzdem der ganze Wunsch gegen das
+  // ganze Ticket gehalten (gleiches Ziel, gleiche Richtung, gleicher Geltungsbereich). Die Teile verlieren beim Zerlegen
+  // manchmal den Bereich („[Non-Food] …“) oder die Richtung (Lieferanten- statt Filialbestellung); das ganze Ticket nicht
+  // (Prüfstand 11.12.2026). Ohne Bestätigung, auch bei technischem Fehler: teilweise (Rat 10.12.2026, R11).
+  if (already && opts.rq === 2 && method === 'gemini' && matches && matches.full) {
+    var conf = rqDupCheck_(c, parts, matches, matches.full, text, true);
+    if (conf && !conf.none) overall.confirmed = { id: conf.id, quote: conf.quote };
+    else if (conf) { // inhaltlich abgelehnt: mit Grund
+      overall.state = 'teilweise';
+      overall.dup_no = conf.none;
+      overall.label = 'Alle Teilanforderungen stehen in ' + top0.id + ', aber der ganze Wunsch deckt sich nicht damit (' + conf.none.text + ')';
+      overall.unconfirmed = top0.id;
+    } else { // KI nicht erreichbar oder Antwort unbrauchbar: nicht fertig geprüft, kein fachliches Urteil (Rat 11.12.2026)
+      overall.state = 'teilweise';
+      overall.capped = 'gegenprobe';
+      overall.label = 'Alle geprüften Teilanforderungen gibt es schon, aber nicht vollständig geprüft (Gegenprobe am ganzen Ticket nicht möglich)';
     }
   }
   lap('dup');
@@ -8564,6 +8597,10 @@ function pruefsatzAuswerten() {
     var s = psStats_(rs);
     if (!rs.length) return;
     L.push('', name + ': ' + s.rows + ' Fälle, ' + s.checked + ' von der App geprüft, ' + s.labeled + ' mit Wahrheit');
+    // Ohne Wahrheit: wie die App urteilte. Ihre „gibt es schon“ von Hand prüfen und die Wahrheit eintragen (Minuten statt alle Zeilen)
+    var open = rs.filter(function (r) { return r.app && PS_TRUTH_.indexOf(r.truth) < 0; });
+    if (open.length) L.push('  ohne Wahrheit, App sagt (gibt es schon / teilweise / neu): ' + PS_TRUTH_.map(function (a) { return open.filter(function (r) { return r.app === a; }).length; }).join('/') +
+      (open.some(function (r) { return r.app === 'gibt es schon'; }) ? ' – bitte die Zeilen mit „gibt es schon“ prüfen und „Richtiges Urteil“ eintragen' : ''));
     if (!s.labeled) return;
     L.push('  „gibt es schon“ stimmt: ' + psShare_(s.precision[0], s.precision[1]));
     L.push('  fälschlich „gibt es schon“ (Wahrheit teilweise oder neu): ' + psShare_(s.false_dup[0], s.false_dup[1]));

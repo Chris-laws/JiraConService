@@ -296,18 +296,60 @@ module.exports = function (test) {
     assert.strictEqual(rt.rqTermsHit_('Der Nachtlauf bleibt wie bisher', 'Der Nachtlauf soll unverändert bleiben', {}), true);
   });
 
-  test('Messung: „gibt es schon“ aus Teilen verschiedener Tickets wird als Weg ausgewiesen', () => {
+  test('Prüfstand 11.12.: Teile identisch in verschiedenen Tickets heißen teilweise (verteilt), nie „gibt es schon“', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const r1 = { source: 'jira', doc_id: 'ADFCR-1', title: 'A', heading: '', text: 'x' }, r2 = { source: 'jira', doc_id: 'ADFCR-2', title: 'B', heading: '', text: 'y' };
-    let rows = [r1, r2];
-    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => ({ verdict: 'identisch', row: rows[i], quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = {}; return o; };
-    c.llm = { available: true, generate: () => '{}' };
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => ({ verdict: 'identisch', row: [r1, r2][i], quote: 'Der Safety Stock wird gepflegt.', same: ['action'] })); o.missing = []; o.full = {}; return o; };
+    let calls = 0;
+    c.llm = { available: true, generate: () => { calls += 1; return '{}'; } };
     const parts = [{ text: 'Safety Stock pflegen', fields: {} }, { text: 'Leergut zählen', fields: {} }];
-    let r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
-    assert.strictEqual(r.overall.state, 'abgedeckt'); assert.strictEqual(r.overall.via.multi, true);
-    rows = [r1, r1];
-    r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
-    assert.strictEqual(r.overall.via.multi, false);
+    const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
+    assert.strictEqual(JSON.stringify(r.overall.spread), JSON.stringify(['ADFCR-1', 'ADFCR-2']));
+    assert.ok(/verteilt auf 2 Tickets/.test(r.overall.label), r.overall.label);
+    assert.ok(!r.overall.dup && !r.overall.via, 'kein Weg zu „gibt es schon“');
+    assert.strictEqual(rt.psAppTruth_(r.overall.state), 'teilweise');
+  });
+
+  test('Prüfstand 11.12.: Gegenprobe am ganzen Ticket vor „gibt es schon“ (anderer Bereich, Beleg der Teile, technischer Fehler)', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const row = { source: 'jira', doc_id: 'ADFCR-9', title: '[M&P] Projected Stock', heading: '', text: 'x' };
+    const MAIN = 'Open store deliveries are included in the projected stock.';
+    rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map(() => ({ verdict: 'identisch', row, quote: MAIN, same: ['action'] })); o.missing = []; o.full = { 'jira:ADFCR-9': MAIN + ' Scope: M&P only.' }; return o; };
+    const parts = [{ text: 'Offene Filiallieferungen im Projected Stock berücksichtigen', fields: {} }];
+    const run = () => rt.requirementsAnalyse_(c, '[Non-Food] Offene Filiallieferungen im Projected Stock berücksichtigen.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 }).overall;
+    let answer, prompts = [];
+    c.llm = { available: true, generate: (p) => { prompts.push(p); if (answer === 'down') throw new rt.LlmUnavailable('Zeitüberschreitung'); return JSON.stringify(answer); } };
+    // bestätigt: gleiches Ziel, keine Unterschiede
+    answer = { same_goal: true, differences: [], quote: MAIN, covered: [] };
+    let o = run();
+    assert.strictEqual(o.state, 'abgedeckt', JSON.stringify(o));
+    assert.strictEqual(o.confirmed.id, 'ADFCR-9');
+    assert.ok(/\[Non-Food\]/.test(prompts[0]) && /Scope: M&P only/.test(prompts[0]), 'ganzer Wunsch und ganzes Ticket in der Gegenprobe');
+    // anderer Geltungsbereich: Gegenprobe lehnt ab → teilweise mit Grund
+    answer = { same_goal: true, differences: [{ text: 'Non-Food statt M&P', kind: 'extra' }], quote: MAIN, covered: [] };
+    o = run();
+    assert.strictEqual(o.state, 'teilweise');
+    assert.strictEqual(o.unconfirmed, 'ADFCR-9');
+    assert.ok(/zusätzlich zu bauen/.test(o.dup_no.text), JSON.stringify(o.dup_no));
+    answer = { same_goal: false, differences: [], quote: '', covered: [] };
+    assert.strictEqual(run().state, 'teilweise');
+    // Ziel-Beleg nicht wörtlich: die Teile sind wörtlich belegt, das trägt die Gegenprobe
+    answer = { same_goal: true, differences: [], quote: 'frei formuliert, steht so nicht im Ticket', covered: [] };
+    o = run();
+    assert.strictEqual(o.state, 'abgedeckt', JSON.stringify(o));
+    // technischer Fehler: nicht bestätigt, also teilweise
+    answer = 'down';
+    o = run();
+    assert.strictEqual(o.state, 'teilweise');
+    assert.strictEqual(o.capped, 'gegenprobe', 'technischer Ausfall ist „nicht fertig geprüft“, kein fachliches Urteil');
+    assert.ok(!o.dup_no && !o.unconfirmed, JSON.stringify(o));
+    // ohne Gegenprobe (normale Duplikat-Prüfung) reicht der Beleg der Teile nicht: Ziel-Beleg muss wörtlich sein
+    rt.rqMatchLlm_ = (cc, ps) => { const x = ps.map((p, i) => ({ verdict: i ? 'teilweise' : 'identisch', row, quote: MAIN, same: ['action'] })); x.missing = []; x.full = { 'jira:ADFCR-9': MAIN + ' Scope: M&P only.' }; return x; };
+    answer = { same_goal: true, differences: [{ text: 'Filiale', kind: 'detail' }], quote: 'frei formuliert, steht so nicht im Ticket', covered: [{ point: 1, quote: 'Scope: M&P only.' }] };
+    o = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [parts[0], { text: 'Offene Filiallieferungen im Projected Stock zeigen', fields: {} }], rq: 2 }).overall;
+    assert.ok(!o.dup && o.state !== 'abgedeckt', JSON.stringify(o));
+    assert.ok(/kein wörtlicher Beleg|nicht im Ticket belegt/.test(o.dup_no.text), JSON.stringify(o.dup_no));
   });
 
   test('Duplikat-Prüfung: geprüft und abgelehnt nennt den Grund (Anzeige „Kein Duplikat von …“)', () => {

@@ -70,6 +70,7 @@ function post(url, body, cacheDir) {
     const cut = out.lastIndexOf('\n');
     r = { code: +out.slice(cut + 1) || 599, text: out.slice(0, cut) };
     if (r.code !== 429 && r.code < 500) break;
+    if (r.code === 429 && /PerDay/.test(r.text)) break; // Tageskontingent: Warten hilft erst morgen
     STATS.retries += 1;
     execFileSync('sleep', [String(Math.min(60, 4 * Math.pow(2, n)))]);
   }
@@ -103,6 +104,7 @@ function viaVermittler(url, req, cacheDir) {
     r = v && typeof v.code === 'number' ? { code: v.code, text: String(v.text || '') } : { code: http === 200 ? 502 : http, text: out.slice(0, Math.min(cut, 300)) };
     if (r.code === 401 || (r.code === 400 && !(v && v.ok))) throw new Error('Vermittler lehnt ab: HTTP ' + r.code + ' ' + r.text.slice(0, 200));
     if (r.code !== 429 && r.code < 500) break;
+    if (r.code === 429 && /PerDay/.test(r.text)) break; // Tageskontingent: Warten hilft erst morgen
     STATS.retries += 1;
     execFileSync('sleep', [String(Math.min(60, 4 * Math.pow(2, n)))]);
   }
@@ -206,12 +208,38 @@ function geminiZuClaude(payload, model) {
   return out;
 }
 
+/** Wie der JSON-Modus von Gemini: nur das JSON-Objekt. Claude setzt manchmal einen Markdown-Zaun oder Text davor/danach.
+ *  Unverändert, wenn kein gültiges Objekt zu finden ist (reine Funktion, getestet). */
+function jsonKern(t) {
+  t = String(t || '').trim();
+  const ok = (x) => { try { JSON.parse(x); return true; } catch (e) { return false; } };
+  if (ok(t)) return t;
+  const zaun = /```[a-zA-Z]*\s*\n([\s\S]*?)\n?```/.exec(t);
+  if (zaun && ok(zaun[1].trim())) return zaun[1].trim();
+  // erstes vollständiges Objekt ab der ersten „{“ (Klammern außerhalb von Zeichenketten zählen)
+  const a = t.indexOf('{');
+  if (a >= 0) {
+    let d = 0, str = false, esc = false;
+    for (let i = a; i < t.length; i++) {
+      const ch = t[i];
+      if (str) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') str = false; continue; }
+      if (ch === '"') str = true; else if (ch === '{') d += 1; else if (ch === '}' && --d === 0) { const x = t.slice(a, i + 1); if (ok(x)) return x; break; }
+    }
+  }
+  return t;
+}
+
+/** Gespeicherte Antwort (vor dem JSON-Kern gemerkt) wie eine neue aufbereiten. */
+function kernGemerkt(r) {
+  try { const g = JSON.parse(r.text), p = g.candidates[0].content.parts[0]; const k = jsonKern(p.text); if (k !== p.text) { p.text = k; return { code: r.code, text: JSON.stringify(g) }; } } catch (e) { /* unverändert */ }
+  return r;
+}
+
 /** Claude-Antwort → Gemini-Antwort, damit die App sie wie von Vertex liest (reine Funktion, getestet). */
 function claudeZuGemini(text) {
   const d = JSON.parse(text), u = d.usage || {};
   let t = (d.content || []).filter((b) => b.type === 'text').map((b) => b.text || '').join('').trim();
-  const zaun = /^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```$/.exec(t);
-  if (zaun) t = zaun[1].trim();
+  t = jsonKern(t);
   const fin = { end_turn: 'STOP', stop_sequence: 'STOP', max_tokens: 'MAX_TOKENS', refusal: 'SAFETY' }[d.stop_reason] || 'STOP';
   return JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: t }] }, finishReason: fin }],
     usageMetadata: { promptTokenCount: u.input_tokens || 0, candidatesTokenCount: u.output_tokens || 0 } });
@@ -221,7 +249,7 @@ let CLAUDE_HDR = null;
 function viaClaude(req, cacheDir) {
   const a = claudeAnbieter(), body = JSON.stringify(geminiZuClaude(req.payload, a.model));
   const id = crypto.createHash('sha256').update(a.url + '\n' + body).digest('hex'), file = cacheDir && path.join(cacheDir, id.slice(0, 2), id + '.json');
-  if (file && fs.existsSync(file)) { STATS.cached += 1; return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  if (file && fs.existsSync(file)) { STATS.cached += 1; return kernGemerkt(JSON.parse(fs.readFileSync(file, 'utf8'))); }
   if (!CLAUDE_HDR) {
     CLAUDE_HDR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ps-')), 'h');
     fs.writeFileSync(CLAUDE_HDR, 'x-api-key: ' + a.key + '\nanthropic-version: 2023-06-01\nContent-Type: application/json\n', { mode: 0o600 });
@@ -269,6 +297,7 @@ function vertex(url, req, cacheDir) {
   if (m) {
     const body = JSON.parse(req.payload), model = process.env.PRUEFSTAND_EMB || 'gemini-embedding-001';
     const dims = body.parameters && body.parameters.outputDimensionality;
+    if (model === 'lokal') return embLokal(body, dims, cacheDir); // ohne Google-Tageskontingent (dev/emb_lokal.py)
     const task = { RETRIEVAL_QUERY: 'RETRIEVAL_QUERY', RETRIEVAL_DOCUMENT: 'RETRIEVAL_DOCUMENT' };
     const out = [];
     for (let i = 0; i < body.instances.length; i += 100) {
@@ -282,6 +311,29 @@ function vertex(url, req, cacheDir) {
   }
   if (url.startsWith('https://discoveryengine.googleapis.com/')) return { code: 403, text: '{"error":{"status":"PERMISSION_DENIED"}}' }; // wie im Projekt
   return { code: 404, text: '{"error":{"message":"im Prüfstand nicht nachgebildet"}}' };
+}
+
+/** Einbettungen über den lokalen Dienst dev/emb_lokal.py (PRUEFSTAND_EMB=lokal, Port PRUEFSTAND_EMB_PORT, Standard 8765).
+ *  Gruppiert nach Aufgabentyp, gemerkt wie die übrigen Antworten. */
+function embLokal(body, dims, cacheDir) {
+  const port = process.env.PRUEFSTAND_EMB_PORT || '8765', out = new Array(body.instances.length);
+  const groups = {};
+  body.instances.forEach((x, i) => { (groups[x.task_type || ''] = groups[x.task_type || ''] || []).push(i); });
+  for (const task of Object.keys(groups)) {
+    const idx = groups[task], payload = JSON.stringify({ texts: idx.map((i) => body.instances[i].content), task, dims: dims || 0 });
+    const id = crypto.createHash('sha256').update('lokal-e5\n' + payload).digest('hex'), file = cacheDir && path.join(cacheDir, id.slice(0, 2), id + '.json');
+    let vecs;
+    if (file && fs.existsSync(file)) { STATS.cached += 1; vecs = JSON.parse(fs.readFileSync(file, 'utf8')); } else {
+      let txt;
+      try { txt = execFileSync('curl', ['-sS', '--max-time', '600', '-H', 'Content-Type: application/json', '--data-binary', '@-', 'http://127.0.0.1:' + port + '/'], { input: payload, maxBuffer: 256 << 20 }).toString(); } catch (e) {
+        return { code: 503, text: '{"error":{"message":"lokaler Einbettungsdienst nicht erreichbar (python3 -I dev/emb_lokal.py)"}}' };
+      }
+      vecs = JSON.parse(txt).vectors;
+      if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(vecs)); }
+    }
+    idx.forEach((i, k) => { out[i] = { embeddings: { values: vecs[k] } }; });
+  }
+  return { code: 200, text: JSON.stringify({ predictions: out }) };
 }
 
 /** Nachbildung aus der Testwelt (dev/ovworld.js): prüft nur, dass der Prüfstand läuft, nicht die Qualität. */
@@ -345,6 +397,9 @@ function runtime(world, o) {
 function runCase(env, cs) {
   const { rt } = env, c = env.c, t0 = Date.now();
   rt.measureNoLimit_(c);
+  // Gleiche Prompt-Nonces je Fall und Lauf: sonst ändert sich jede Anfrage und der Zwischenspeicher greift nie
+  let uu = 0;
+  rt.Utilities.getUuid = () => { const h = crypto.createHash('sha256').update(cs.id + '#' + (uu++)).digest('hex'); return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20, 32); };
   let out;
   try { out = rt.ragAnalyse_(c, cs.wish, 'pruefen', { exclude: (cs.hide || []).map((k) => 'jira:' + k) }); } catch (e) {
     return { id: cs.id, art: cs.art, truth: cs.truth, error: String(e && e.message || e).slice(0, 300) };
@@ -356,7 +411,7 @@ function runCase(env, cs) {
     dup: ov.dup ? ov.dup.id : '', dupNo: ov.dup_no ? String(ov.dup_no.text || '').slice(0, 200) : '',
     lift: !!via.lift, stitch: !!via.stitch, multi: !!via.multi,
     parts: (p.items || []).map((it) => ({ text: String(it.text || '').slice(0, 160), state: it.verdict || '', ref: it.ref ? it.ref.id : '', quote: it.ref && it.ref.quote ? String(it.ref.quote).slice(0, 200) : '' })),
-    missing: p.missing || [], ms: Date.now() - t0,
+    missing: p.missing || [], note: p.note || '', ms: Date.now() - t0,
   };
 }
 
@@ -383,7 +438,7 @@ function report(world, results, rt) {
   L.push('Falsche „gibt es schon“ nach Weg: Nachprüfung ' + fd.filter((r) => r.lift).length + ', verbundene Stellen ' + fd.filter((r) => r.stitch).length +
     ', mehrere Tickets ' + fd.filter((r) => r.multi).length + ', Duplikat-Prüfung ' + fd.filter((r) => r.dup).length);
   const bad = results.filter((r) => r.error || r.method !== 'gemini');
-  if (bad.length) L.push('Nicht auswertbar: ' + bad.length + ' (' + bad.slice(0, 5).map((r) => r.id + ': ' + (r.error || 'Urteil ohne KI')).join('; ') + ')');
+  if (bad.length) L.push('Nicht auswertbar: ' + bad.length + ' (' + bad.slice(0, 5).map((r) => r.id + ': ' + (r.error || r.note || 'Urteil ohne KI')).join('; ') + ')');
   L.push('', 'Falsche Urteile:');
   results.filter((r) => !r.error && r.app !== r.truth).forEach((r) => {
     const cs = world.cases.find((x) => x.id === r.id);
@@ -436,4 +491,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { vertex, issue, runtime, runCase, report, loadWorld, geminiZuChat, chatZuGemini, geminiZuClaude, claudeZuGemini };
+module.exports = { jsonKern, vertex, issue, runtime, runCase, report, loadWorld, geminiZuChat, chatZuGemini, geminiZuClaude, claudeZuGemini };

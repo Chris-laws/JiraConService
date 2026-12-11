@@ -208,6 +208,14 @@ function gemini(prompt, model, opts) {
     return { items, missing };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
+  if (/Entscheide, ob ein Wunsch ein Duplikat/.test(prompt)) { // Duplikat-Prüfung und Gegenprobe: ganzer Wunsch gegen ganzes Ticket
+    const b = between(prompt), wish = (/Wunsch:\n([\s\S]*?)\n\nOffen/.exec(b) || [])[1] || '', ticket = (/\nTicket [^\n]*:\n([\s\S]*)$/.exec(b) || [])[1] || '';
+    // wie ein mittelmäßiges Modell: angehängte Sätze („Außerdem …“) übersieht es, Objekt und Land prüft es
+    const core = wish.split(/(?<=\.)\s+/).filter((x) => !/^(Zusätzlich|Außerdem) /.test(x)).join(' ');
+    const have = concepts(ticket), want = [...concepts(core)], land = (set) => [...set].filter((x) => x[0] === 'k').sort().join();
+    const same = want.length > 0 && want.every((x) => have.has(x)) && land(have) === land(concepts(core));
+    return { same_goal: same, differences: [], quote: ticket.replace(/\s+/g, ' ').trim().slice(0, 40), covered: [] };
+  }
   return {};
 }
 

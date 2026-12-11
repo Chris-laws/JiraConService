@@ -229,6 +229,10 @@ function pruefsatzAuswerten() {
     var s = psStats_(rs);
     if (!rs.length) return;
     L.push('', name + ': ' + s.rows + ' Fälle, ' + s.checked + ' von der App geprüft, ' + s.labeled + ' mit Wahrheit');
+    // Ohne Wahrheit: wie die App urteilte. Ihre „gibt es schon“ von Hand prüfen und die Wahrheit eintragen (Minuten statt alle Zeilen)
+    var open = rs.filter(function (r) { return r.app && PS_TRUTH_.indexOf(r.truth) < 0; });
+    if (open.length) L.push('  ohne Wahrheit, App sagt (gibt es schon / teilweise / neu): ' + PS_TRUTH_.map(function (a) { return open.filter(function (r) { return r.app === a; }).length; }).join('/') +
+      (open.some(function (r) { return r.app === 'gibt es schon'; }) ? ' – bitte die Zeilen mit „gibt es schon“ prüfen und „Richtiges Urteil“ eintragen' : ''));
     if (!s.labeled) return;
     L.push('  „gibt es schon“ stimmt: ' + psShare_(s.precision[0], s.precision[1]));
     L.push('  fälschlich „gibt es schon“ (Wahrheit teilweise oder neu): ' + psShare_(s.false_dup[0], s.false_dup[1]));
