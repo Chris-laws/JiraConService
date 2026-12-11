@@ -326,6 +326,12 @@ module.exports = function (test) {
     assert.strictEqual(o.state, 'abgedeckt', JSON.stringify(o));
     assert.strictEqual(o.confirmed.id, 'ADFCR-9');
     assert.ok(/\[Non-Food\]/.test(prompts[0]) && /Scope: M&P only/.test(prompts[0]), 'ganzer Wunsch und ganzes Ticket in der Gegenprobe');
+    // anderer Zusammenhang (Chris 11.12.: Lieferanten- gegen Filialbestellung): nie „gibt es schon“, auch wenn die KI das Ziel gleich nennt
+    answer = { wish_context: 'Disponent gibt Lieferantenbestellung frei', ticket_context: 'Filiale gibt Filialbestellung frei', same_context: false, same_goal: true, differences: [], quote: MAIN, covered: [] };
+    o = run();
+    assert.strictEqual(o.state, 'teilweise', JSON.stringify(o));
+    assert.ok(/anderer Zusammenhang/.test(o.label), o.label);
+    assert.ok(/"same_context"/.test(prompts[prompts.length - 1]) && /wish_context/.test(prompts[prompts.length - 1]));
     // anderer Geltungsbereich: Gegenprobe lehnt ab → teilweise mit Grund
     answer = { same_goal: true, differences: [{ text: 'Non-Food statt M&P', kind: 'extra' }], quote: MAIN, covered: [] };
     o = run();
@@ -576,6 +582,34 @@ module.exports = function (test) {
     const rt = rankWorld().rt;
     assert.strictEqual(rt.generateBody('x', true, true).generationConfig.temperature, 0);
     assert.strictEqual(rt.generateBody('x', false, false).generationConfig.temperature, 0.2);
+  });
+
+  test('Hauptsache (Chris 11.12.): Funktion Y für eine andere Maske ist nur verwandt, für dieselbe Maske ein Treffer', () => {
+    const rt = rankWorld().rt;
+    const Q = 'Die Liste kann nach Excel exportiert werden.';
+    const content = { 'jira:ADFCR-1': [[0, 'Ziel', Q]] };
+    let prompt0 = '';
+    const mk = (verdict, mainSame) => ({
+      llm: { generate: (prompt) => { prompt0 = prompt; const n = Number((/\[(\d+)\] Ticket ADFCR-1 /.exec(prompt) || [])[1]);
+        const it = { part: 1, verdict, source: n, quote: Q, same: ['action'] };
+        if (mainSame !== undefined) it.main_same = mainSame;
+        return JSON.stringify({ main: 'Maske Leergutabrechnung', items: [it], missing: [] }); } },
+      retriever: { segments_: () => [{ mask: {}, view: { content: (keys) => { const o = {}; keys.forEach((k) => { o[k] = content[k] || []; }); return o; } } }] },
+    });
+    const parts = [{ text: 'Die Liste der Leergutabrechnung nach Excel exportieren', fields: { object: 'Liste' } }];
+    const run = (v, m) => rt.rqMatchLlm_(mk(v, m), parts, [[ROW1]], { rq: 2, wish: 'Neue Maske Leergutabrechnung mit Excel-Export.' });
+    let out = run('identisch', false);
+    assert.strictEqual(out[0].verdict, 'kein_treffer', JSON.stringify(out[0]));
+    assert.strictEqual(out[0].why, 'andere Hauptsache');
+    assert.strictEqual(out[0].row, null, 'das fremde Ticket taucht nicht auf');
+    assert.strictEqual(run('teilweise', false)[0].verdict, 'kein_treffer');
+    assert.strictEqual(run('verwandt', false)[0].row, null, 'auch nicht als verwandt');
+    assert.strictEqual(run('verwandt', true)[0].verdict, 'verwandt');
+    assert.strictEqual(run('identisch', true)[0].verdict, 'identisch', 'dieselbe Hauptsache bleibt Treffer');
+    assert.strictEqual(run('identisch', undefined)[0].verdict, 'identisch', 'ohne Angabe ändert sich nichts');
+    assert.strictEqual(run('widerspruechlich', false)[0].verdict, 'widerspruechlich', 'nur Treffer werden gesenkt');
+    assert.strictEqual(out.main, 'Maske Leergutabrechnung');
+    assert.ok(/Hauptgegenstand/.test(prompt0) && /"main_same"/.test(prompt0), 'Prompt fragt nach der Hauptsache');
   });
 
   test('Urteil v2: „teilweise“ ohne gleiche Aktion und ohne gleichen Zielzustand ist nur verwandt (Thema gleich)', () => {
