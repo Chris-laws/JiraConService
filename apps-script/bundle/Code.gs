@@ -8786,7 +8786,7 @@ function psNext_(again, delayMs) {
 
 function psRun_() {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) { Logger.log('Prüfsatz: eine Etappe läuft schon, nächster Versuch später.'); psNext_(true, PS_GUARD_MS_); return { busy: true }; }
+  if (!lock.tryLock(30000)) { Logger.log('Prüfsatz: gerade läuft eine andere Funktion des Projekts (Etappe, Abgleich oder Testlauf). Nächster Versuch in einer Minute, nichts von Hand starten.'); psNext_(true); return { busy: true }; }
   try {
     var c = buildContainer(), sh = psSheet_(c, false), started = Date.now();
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)

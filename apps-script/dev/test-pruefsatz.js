@@ -242,6 +242,16 @@ module.exports = function (test) {
     assert.ok(wish.length < 10 || text.indexOf(wish) < 0, 'kein Wunschtext');
   });
 
+  test('Prüfsatz: Sperre besetzt (Abgleich oder andere Etappe läuft): nichts geprüft, Folgelauf in einer Minute statt in sieben', () => {
+    const { rt } = psWorld();
+    rt.LockService = { getScriptLock: () => ({ tryLock: () => false, releaseLock: () => {} }) };
+    const out = rt.pruefsatzWeiter();
+    assert.strictEqual(out.busy, true);
+    const tr = rt.__triggers.filter((t) => t.fn === 'pruefsatzWeiter' || t.handler === 'pruefsatzWeiter' || (t.getHandlerFunction && t.getHandlerFunction() === 'pruefsatzWeiter'));
+    assert.strictEqual(tr.length, 1);
+    assert.strictEqual(tr[0].after, 60 * 1000);
+  });
+
   test('Suche: ausgeblendete Tickets erscheinen weder in Treffern noch im Urteil (Prüfsatz)', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const wish = 'Bitte den Lieferschein in Polen anpassen';
