@@ -8774,6 +8774,44 @@ function psAuto_(size, quick) {
   return psRun_();
 }
 
+function psMark_(m) { try { PropertiesService.getScriptProperties().setProperty('PRUEFSATZ_ETAPPE', JSON.stringify(m)); } catch (e) { /* Anzeige, nie ein Grund zum Abbruch */ } }
+
+/**
+ * Stand des laufenden Prüfsatzes, jederzeit aufrufbar (wartet auf keine Sperre, ändert nichts): wie viele Fälle geprüft sind,
+ * ob gerade eine Etappe arbeitet und an welchem Fall, wann die letzte endete, ob ein Folgelauf geplant ist. Nur Zahlen.
+ */
+function pruefsatzStatus() {
+  var c = buildContainer(), sh = psSheet_(c, false), props = PropertiesService.getScriptProperties(), now = Date.now(), lines = [];
+  var mins = function (ms) { var s = Math.max(0, Math.round((now - ms) / 1000)); return s < 90 ? s + ' s' : Math.round(s / 60) + ' min'; };
+  lines.push('Prüfsatz-Status „' + psName_() + '“' + (props.getProperty('PRUEFSATZ_RUNDE') ? ', Richtungstest Runde ' + props.getProperty('PRUEFSATZ_RUNDE') : ''));
+  if (!sh || sh.getLastRow() < 2) lines.push('Tabelle fehlt oder ist leer: Pruefsatz.gs → pruefsatzSchnell starten.');
+  else {
+    var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues(), total = 0, done = 0, last = 0;
+    data.forEach(function (r) {
+      if (!String(r[PS_C_.Wunsch] || '').trim()) return;
+      total += 1;
+      if (!String(r[PS_C_['App-Urteil']] || '')) return;
+      done += 1;
+      var at = r[PS_C_['Geprüft am']], ms = at instanceof Date ? at.getTime() : Date.parse(String(at));
+      if (ms > last) last = ms;
+    });
+    lines.push('Geprüft: ' + done + ' von ' + total + ' Fällen, offen ' + (total - done) + (last ? '. Letztes Urteil vor ' + mins(last) : '. Noch kein Urteil eingetragen') + '.');
+  }
+  var m = null;
+  try { m = JSON.parse(props.getProperty('PRUEFSATZ_ETAPPE') || 'null'); } catch (e) { m = null; }
+  if (!m) lines.push('Etappe: seit diesem Paket hat noch keine gearbeitet.');
+  else if (m.end) lines.push('Letzte Etappe: beendet vor ' + mins(m.end) + (m.error ? ' mit Fehler: ' + m.error : ', ' + m.done + ' geprüft' + (m.failed ? ', ' + m.failed + ' nicht erreichbar' : '') + ', ' + m.open + ' offen') + '.');
+  else if (now - m.start > 7 * 60 * 1000) lines.push('Letzte Etappe: vor ' + mins(m.start) + ' gestartet und ohne Abschluss geendet (6-Minuten-Grenze)' + (m.fall ? ', zuletzt bei Fall ' + m.fall : '') + '.');
+  else lines.push('Etappe LÄUFT seit ' + mins(m.start) + (m.fall ? ', arbeitet an Fall ' + m.fall + ' seit ' + mins(m.since) : ', bereitet vor') + '.');
+  var planned = ScriptApp.getProjectTriggers().filter(function (tr) { return tr.getHandlerFunction() === 'pruefsatzWeiter'; }).length;
+  lines.push(planned ? 'Folgelauf: geplant (pruefsatzWeiter startet von selbst).' : 'Folgelauf: keiner geplant' + (m && !m.end && now - m.start <= 7 * 60 * 1000 ? '.' : '. Wenn noch Fälle offen sind: Pruefsatz.gs → pruefsatzPruefen.'));
+  var idle = Number(props.getProperty('PRUEFSATZ_LEER') || 0);
+  if (idle) lines.push('Etappen ohne Fortschritt in Folge: ' + idle + ' (bei ' + PS_STALL_ + ' hält der Lauf an).');
+  var text = lines.join('\n');
+  Logger.log(text);
+  return text;
+}
+
 /** Folgeetappe (Zeitauslöser). */
 function pruefsatzWeiter() { return psRun_(); }
 
@@ -8789,6 +8827,7 @@ function psRun_() {
   if (!lock.tryLock(30000)) { Logger.log('Prüfsatz: gerade läuft eine andere Funktion des Projekts (Etappe, Abgleich oder Testlauf). Nächster Versuch in einer Minute, nichts von Hand starten.'); psNext_(true); return { busy: true }; }
   try {
     var c = buildContainer(), sh = psSheet_(c, false), started = Date.now();
+    psMark_({ start: started });
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)
     psNext_(true, PS_GUARD_MS_); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
     var ovOn = !!ovActiveCfg_(c);
@@ -8800,6 +8839,7 @@ function psRun_() {
       if ((done + failed > 0 && Date.now() - started > PS_STAGE_MS_) || (failed >= 2 && !done)) { open += 1; continue; } // mindestens eine Zeile je Etappe; KI zweimal nicht erreichbar: Rest später
       var hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
       var out;
+      psMark_({ start: started, fall: String(r[PS_C_.Fall] || ''), since: Date.now() });
       try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide }); } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc;
         failed += 1; open += 1;
@@ -8835,7 +8875,11 @@ function psRun_() {
     Logger.log('Prüfsatz: ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
       (again ? 'Nächste Etappe in einer Minute (pruefsatzWeiter).' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
         : psName_() === PS_AUTO_NAME_ ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
+    psMark_({ end: Date.now(), done: done, failed: failed, open: open });
     return { done: done, failed: failed, open: open, again: again };
+  } catch (err) {
+    psMark_({ end: Date.now(), error: String((err && err.message) || err).slice(0, 200) });
+    throw err;
   } finally { lock.releaseLock(); }
 }
 

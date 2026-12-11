@@ -252,6 +252,26 @@ module.exports = function (test) {
     assert.strictEqual(tr[0].after, 60 * 1000);
   });
 
+  test('Prüfsatz-Status: zeigt geprüfte und offene Fälle, laufende Etappe mit Fall, beendete Etappe und Fehler; ohne Texte und Ticketnummern', () => {
+    const { rt } = psWorld();
+    assert.ok(/Tabelle fehlt oder ist leer/.test(rt.pruefsatzStatus()));
+    rt.pruefsatzAnlegen();
+    let t = rt.pruefsatzStatus();
+    assert.ok(/Geprüft: 0 von \d+ Fällen/.test(t) && /Noch kein Urteil/.test(t) && /noch keine gearbeitet/.test(t), t);
+    let during = '';
+    rt.ragAnalyse_ = () => { if (!during) during = rt.pruefsatzStatus(); return { verdict: { state: 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } }; };
+    rt.pruefsatzPruefen();
+    assert.ok(/Etappe LÄUFT seit \d+ s, arbeitet an Fall \S+ seit/.test(during), during);
+    t = rt.pruefsatzStatus();
+    const m = t.match(/Geprüft: (\d+) von (\d+) Fällen, offen 0\. Letztes Urteil vor/);
+    assert.ok(m && m[1] === m[2] && Number(m[1]) > 0, t);
+    assert.ok(/Letzte Etappe: beendet vor \d+ s, \d+ geprüft, 0 offen/.test(t), t);
+    assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(t), 'keine Ticketnummer');
+    rt.pruefsatzNeuPruefen && null;
+    rt.psSheet_ = () => { throw new Error('Speicher weg'); };
+    assert.throws(() => rt.pruefsatzWeiter());
+  });
+
   test('Suche: ausgeblendete Tickets erscheinen weder in Treffern noch im Urteil (Prüfsatz)', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const wish = 'Bitte den Lieferschein in Polen anpassen';
