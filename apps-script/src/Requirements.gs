@@ -691,6 +691,11 @@ var RQ_WHOLE_PROMPT_ = 'Prüfe, ob ein vorhandenes Ticket einen Wunsch schon ent
   'Antworte nur mit JSON: {"ticket_context": "…", "wish_context": "…", "same_context": true, "parts": [{"part": 1, "verdict": "fehlt", "quote": ""}], "extra": [], "duplicate": false}\n' +
   '<<<{nonce}\nWunsch:\n{wish}\n\nHauptgegenstand des Wunsches: {main}\n\nTeilanforderungen:\n{parts}\n\nTicket {id} „{title}“:\n{ticket}\n{nonce}>>>';
 
+// Zweite, unabhängige Prüfung vor „gibt es schon“: ein einzelner Aufruf irrt in etwa 1–2 % der Fälle (Prüfstand und QAS 11.12.2026)
+var RQ_WHOLE_STRICT_ = 'Zweite, strenge Prüfung: Eine erste Prüfung hält den Wunsch für ein Duplikat dieses Tickets. Suche gezielt nach dem, was ' +
+  'dagegen spricht: eine Anforderung, Bedingung, Schwelle, Rolle, ein Land oder ein Gegenstand des Wunsches, die das Ticket nicht enthält, ' +
+  'oder eine andere Richtung des Ablaufs. Findest du so etwas, gehört es in "extra" und "duplicate" ist false.\n\n';
+
 /**
  * Beleg der Ganzprüfung: jedes Stück des Zitats (getrennt durch …, ... oder […]) steht Wort für Wort in dieser Reihenfolge im Ticket.
  * Satzzeichen, Tabellenstriche und Groß-/Kleinschreibung zählen nicht (aus „Max. Menge | 6 Wochen“ zitiert das Modell
@@ -714,11 +719,11 @@ function rqQuoteWhole_(quote, hay) {
  * Führt die Ganzprüfung aus. rows: Kandidaten-Zeilen (Jira) in der Reihenfolge, in der sie geprüft werden sollen.
  * Liefert je Ticket {k, row, ctx (true/false), parts: [{v, quote}], extra: [..], dup} oder null bei unbrauchbarer Antwort.
  */
-function rqWhole_(c, parts, rows, full, wish) {
-  var nonce = promptNonce_('G'), main = String((parts[0] && parts[0].main) || '').trim() || '-';
+function rqWhole_(c, parts, rows, full, wish, strict) {
+  var nonce = promptNonce_(strict ? 'H' : 'G'), main = String((parts[0] && parts[0].main) || '').trim() || '-';
   var list = parts.map(function (p, i) { return (i + 1) + '. ' + p.text; }).join('\n');
   var prompts = rows.map(function (r) {
-    return fill_(RQ_WHOLE_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main), parts: redact(list), id: redact(r.doc_id),
+    return (strict ? RQ_WHOLE_STRICT_ : '') + fill_(RQ_WHOLE_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main), parts: redact(list), id: redact(r.doc_id),
       title: redact(String(r.title || '')), ticket: redact(String(full[r.source + ':' + r.doc_id]).replace(/\s+/g, ' ').trim().slice(0, RQ_ANCHOR_CHARS_)), nonce: redact(nonce) });
   });
   var got = c.llm.generateAll ? c.llm.generateAll(prompts, true, { fast: false }) : prompts.map(function (q) { try { return c.llm.generate(q, true, { fast: false }); } catch (e) { return e; } });
@@ -957,15 +962,21 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
         return g.row.source === 'jira' && g.dup && !g.extra.length && hit === parts.length && ident === parts.length;
       })[0];
+      // zweite, strenge Prüfung desselben Tickets: nur wenn auch sie nichts findet, gilt „gibt es schon“ (Ausfall = nicht bestätigt)
+      var wAgain = null, wDenied = '';
+      if (dupT) {
+        wAgain = rqWhole_(c, parts, [dupT.row], matches.full, text, true)[0];
+        if (!wAgain || !wAgain.ctx || !wAgain.dup || wAgain.extra.length || wAgain.parts.some(function (q) { return q.v !== 'identisch'; })) { wDenied = dupT.row.doc_id; dupT = null; }
+      }
       // fast ein Duplikat: das Modell meldet es, aber mindestens ein Teil steht im Ticket nur teilweise (falsches „gibt es schon“ wiegt schwerer)
-      var nearT = dupT ? null : good.filter(function (g) {
+      var nearT = dupT || wDenied ? null : good.filter(function (g) {
         return g.row.source === 'jira' && g.dup && !g.extra.length && g.parts.every(function (q) { return q.v !== 'fehlt'; });
       })[0];
       overall = rqOverall_(items);
       overall.whole = { checked: wRes.length, context_no: wRes.filter(function (w) { return !w.ctx; }).map(function (w) { return w.row.doc_id; }), dup: dupT ? dupT.row.doc_id : '',
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
         tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup }; }),
-        near: nearT ? nearT.row.doc_id : '' };
+        near: nearT ? nearT.row.doc_id : '', denied: wDenied };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
         overall.state = 'abgedeckt';
@@ -977,6 +988,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         var lead = good[0];
         overall.state = 'teilweise';
         if (overall.covering.length > 1) { overall.spread = overall.covering.map(function (x) { return x.id; }); overall.label = 'Alle Teilanforderungen gibt es schon, aber verteilt auf ' + overall.covering.length + ' Tickets oder Seiten; keins deckt den ganzen Wunsch'; }
+        else if (wDenied) { overall.unconfirmed = wDenied; overall.label = 'Alle Teilanforderungen stehen in ' + wDenied + ', aber die zweite Prüfung bestätigt das Duplikat nicht' + (wAgain && wAgain.extra[0] ? ' (zusätzlich: „' + wAgain.extra[0] + '“)' : ''); }
         else { overall.unconfirmed = lead ? lead.row.doc_id : ''; overall.label = 'Alle Teilanforderungen stehen in ' + (lead ? lead.row.doc_id : 'einem Ticket') + ', aber der Wunsch verlangt mehr' + (lead && lead.extra[0] ? ' (zusätzlich: „' + lead.extra[0] + '“)' : ''); }
       }
       else if (nearT && overall.state === 'teilweise') overall.label = 'Fast deckungsgleich mit ' + nearT.row.doc_id + ': mindestens ein Teil ist dort nur teilweise beschrieben';

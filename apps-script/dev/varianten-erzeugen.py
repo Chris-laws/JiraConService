@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Richtungstest am Prüfstand: wie Pruefsatz.gs -> pruefsatzSchnell. Je Ticket schreibt Claude drei Wünsche
-(Duplikat, verwandt, irreführend) mit demselben Prompt wie die App. Ergebnis: eine Welt-Datei nur mit Fällen.
-Aufruf: python3 -I dev/varianten-erzeugen.py <ziel.json> <je_welt> <welt1.json> [<welt2.json> ...]"""
+"""Richtungstest am Prüfstand: wie Pruefsatz.gs -> pruefsatzSchnell. Je Ticket schreibt Claude vier Wünsche
+(Duplikat, Ticket plus Funktion, verwandt, irreführend) mit demselben Prompt wie die App. Ergebnis: eine Welt-Datei nur mit Fällen.
+Aufruf: python3 -I dev/varianten-erzeugen.py <ziel.json> <je_welt> <welt1.json> [<welt2.json> ...]
+VAR_SKIP=n überspringt je Welt die ersten n Tickets der Reihenfolge (frische Tickets für einen unberührten Satz)."""
 import concurrent.futures, hashlib, json, os, re, sys, urllib.request
 
 URL = "https://api.anthropic.com/v1/messages"
@@ -30,14 +31,15 @@ def main():
         welt = json.load(open(pfad, encoding="utf-8"))
         tickets = [t for t in welt["tickets"] if len(t.get("description", "")) >= 250 and not re.search(r"reject|duplic", json.dumps(t).lower())]
         tickets.sort(key=lambda t: hashlib.sha256(("richtung:" + t["key"]).encode()).hexdigest())
-        auftraege += tickets[:je]
+        skip = int(os.environ.get("VAR_SKIP", "0"))
+        auftraege += tickets[skip:skip + je]
     def einer(t):
         text = re.sub(r"\b[A-Z][A-Z0-9]{1,9}-\d{1,6}\b", "[Ticket]", t["summary"] + "\n" + t["description"])[:6000]
         return t, aufruf(vorlage.replace("{ticket}", text).replace("{nonce}", "V7f3"))
     with concurrent.futures.ThreadPoolExecutor(8) as ex:
         for t, d in ex.map(einer, auftraege):
-            for art, feld, wahr in (("v-dup", "duplikat", "gibt es schon"), ("v-verwandt", "verwandt", "neu"), ("v-irre", "irrefuehrend", "neu")):
-                faelle.append({"id": "V-" + t["key"] + "-" + art[2:5], "art": art, "wish": d[feld], "truth": wahr, "gold": [t["key"]] if art == "v-dup" else [], "hide": [], "note": "Ursprung " + t["key"]})
+            for art, feld, wahr in (("v-dup", "duplikat", "gibt es schon"), ("v-plus", "erweitert", "teilweise"), ("v-verwandt", "verwandt", "neu"), ("v-irre", "irrefuehrend", "neu")):
+                faelle.append({"id": "W-" + t["key"] + "-" + art[2:5], "art": art, "wish": d[feld], "truth": wahr, "gold": [t["key"]] if art in ("v-dup", "v-plus") else [], "hide": [], "note": "Ursprung " + t["key"]})
     json.dump({"tickets": [], "cases": faelle}, open(ziel, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print(len(faelle), "Fälle ->", ziel)
 

@@ -384,7 +384,7 @@ function psParts_(items, ticket, whole) {
     n.gp = whole.checked || 0; n.gx = (whole.context_no || []).length; n.gd = whole.dup ? 1 : 0;
     n.gg = (whole.context_no || []).some(function (x) { return gold[norm(x)]; }) ? 1 : 0;
     // gq Treffer der Ganzprüfung ohne wörtlichen Beleg (verworfen), gu Teil-Treffer ohne Ganzprüfung (zählen nicht), gi fast ein Duplikat (gemeldet, aber ein Teil nur teilweise)
-    n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0;
+    n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0; n.gz = whole.denied ? 1 : 0;
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
 }
@@ -405,6 +405,7 @@ function psWhy_(label) {
     return 'Gegenprobe am ganzen Ticket lehnt ab (' + (fixed || 'Unterschied genannt') + ')';
   }
   if (/^Fast deckungsgleich/.test(s)) return 'Ganzprüfung: fast ein Duplikat, ein Teil nur teilweise';
+  if (/zweite Prüfung bestätigt das Duplikat nicht/.test(s)) return 'Ganzprüfung: zweite, strenge Prüfung lehnt das Duplikat ab';
   if (/verlangt mehr/.test(s)) return 'Ganzprüfung: Wunsch verlangt mehr als das Ticket';
   if (/deckt den ganzen Wunsch/.test(s)) return 'Ganzprüfung: als Duplikat bestätigt';
   if (/^Keine Teilanforderung/.test(s)) return 'kein Teil belegt';
@@ -507,7 +508,7 @@ function pruefsatzAuswerten() {
       var rs = gp.filter(function (r) { return r.art === a; }), sum = function (k) { return rs.reduce(function (x, r) { return x + (r.parts[k] || 0); }, 0); };
       if (!rs.length) return;
       L.push('  ' + a + ': gelaufen bei ' + rs.filter(function (r) { return r.parts.gp > 0; }).length + ' von ' + rs.length + ' Wünschen, ' + sum('gp') + ' Tickets geprüft, ' + sum('gx') +
-        ' wegen anderem Zusammenhang gestrichen; Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi'));
+        ' wegen anderem Zusammenhang gestrichen; Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi') + '; von der zweiten Prüfung abgelehnt ' + sum('gz'));
       L.push('    Treffer der Ganzprüfung ohne wörtlichen Beleg verworfen: ' + sum('gq') + '; Teil-Treffer ohne Ganzprüfung (zählen nicht): ' + sum('gu'));
     });
   }

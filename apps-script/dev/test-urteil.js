@@ -594,11 +594,12 @@ module.exports = function (test) {
       const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object', 'action'] }, { verdict: 'teilweise', row: r8, quote: Q8, same: ['object', 'action'] }];
       out.missing = []; out.full = full; return out;
     };
-    let whole = {};
+    let whole = {}, strict, strictCalls = 0;
     c.llm = { available: true, generate: (prompt) => {
       if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
       assert.ok(/Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt), 'Hauptsache im Prompt');
-      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1];
+      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1], second = /^Zweite, strenge Prüfung/.test(prompt);
+      if (second) { strictCalls += 1; if (strict !== undefined) return typeof strict === 'string' ? strict : JSON.stringify(strict); }
       return typeof whole[id] === 'string' ? whole[id] : JSON.stringify(whole[id]);
     } };
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }, { text: 'Pflege im Dispo-System', fields: {}, main: 'Sicherheitsbestand O+G' }];
@@ -626,6 +627,23 @@ module.exports = function (test) {
     assert.strictEqual(r.overall.confirmed.id, 'ADFCR-9');
     assert.strictEqual(r.overall.whole.near, '');
     assert.strictEqual(r.items[1].ref.id, 'ADFCR-9', 'der Teil zeigt auf das Ticket, das ihn wirklich deckt');
+    assert.strictEqual(strictCalls, 1, 'vor „gibt es schon“ läuft genau eine zweite, strenge Prüfung');
+    // 3a. die zweite Prüfung findet eine Zusatzanforderung: kein „gibt es schon“, Grund in der Kopfzeile
+    strict = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['gilt nur für Österreich'], false);
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
+    assert.ok(/zweite Prüfung bestätigt das Duplikat nicht \(zusätzlich: „Gilt nur für Österreich“\)/i.test(r.overall.label), r.overall.label);
+    assert.strictEqual(r.overall.whole.denied, 'ADFCR-9');
+    // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
+    strict = 'kein JSON';
+    assert.strictEqual(run().overall.state, 'teilweise');
+    // 3c. die zweite Prüfung sieht einen Teil nur teilweise: nicht bestätigt
+    strict = ok9({ part: 2, verdict: 'teilweise', quote: Q9b }, [], true);
+    assert.strictEqual(run().overall.state, 'teilweise');
+    strict = undefined; strictCalls = 0;
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'fehlt', quote: '' });
+    run();
+    assert.strictEqual(strictCalls, 0, 'ohne Duplikat-Kandidat keine zweite Prüfung');
     // 4. Beleg nicht wörtlich im Ticket: kein Treffer für den Teil, kein Duplikat; gezählt für den Bericht
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: 'Gepflegt wird im Dispositionssystem der Zentrale.' }, [], true);
     r = run();
@@ -667,7 +685,7 @@ module.exports = function (test) {
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }];
     const hits = [{ source: 'jira', id: 'ADFCR-7', title: 'Sicherheitsbestand O+G' }, { source: 'confluence', id: 'C-1', title: 'Seite' }, { source: 'jira', id: 'ADFCR-9', title: 'Anderes' }, { source: 'jira', id: 'ADFCR-5', title: 'Drittes' }];
     const r = rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen.', [r9], hits, rt.RAG_SOURCES_, { parts, rq: 2 });
-    assert.deepStrictEqual(asked.slice().sort(), ['ADFCR-7', 'ADFCR-9'], 'nur die ersten zwei Jira-Treffer');
+    assert.deepStrictEqual(asked.slice().sort(), ['ADFCR-7', 'ADFCR-7', 'ADFCR-9'], 'nur die ersten zwei Jira-Treffer, das Duplikat ein zweites Mal (strenge Prüfung)');
     assert.deepStrictEqual(loaded, ['ADFCR-7'], 'nur der fehlende Text wird nachgeladen');
     assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
     assert.strictEqual(r.items[0].ref.id, 'ADFCR-7');
