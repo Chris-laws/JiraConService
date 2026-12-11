@@ -167,7 +167,12 @@ function viaChat(req, cacheDir) {
     execFileSync('sleep', [String(Math.min(60, 2 * Math.pow(2, n)) + Math.random() * 2)]);
   }
   STATS.calls += 1;
-  if (r.code !== 200) { process.stderr.write('Sprachmodell HTTP ' + r.code + ': ' + r.text.slice(0, 200) + '\n'); return r; }
+  if (r.code !== 200) {
+    process.stderr.write('Sprachmodell HTTP ' + r.code + ': ' + r.text.slice(0, 200) + '\n');
+    // Schlüssel ohne Zugang (401/402/403): jeder weitere Aufruf scheitert gleich, ein Lauf wäre nur „Urteil ohne KI“.
+    if (r.code === 401 || r.code === 402 || r.code === 403) { process.stderr.write('Abbruch: Sprachmodell-Schlüssel hat keinen Zugang (HTTP ' + r.code + ').\n'); process.exit(3); }
+    return r;
+  }
   try { r = { code: 200, text: chatZuGemini(r.text) }; } catch (e) { return { code: 502, text: 'Antwort nicht lesbar' }; }
   try { const u = JSON.parse(r.text).usageMetadata; STATS.inTok += u.promptTokenCount; STATS.outTok += u.candidatesTokenCount; } catch (e) { /* egal */ }
   if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(r)); }
@@ -342,7 +347,7 @@ function main() {
       const ch = spawn(process.execPath, a, { stdio: ['ignore', 'pipe', 'inherit'] });
       let buf = '';
       ch.stdout.on('data', (d) => { buf += d; });
-      ch.on('close', (code) => { try { resolve(JSON.parse(buf)); } catch (e) { console.error('\nTeil ' + i + ' ohne Ergebnis (Code ' + code + ')'); resolve({ res: [], stats: {} }); } });
+      ch.on('close', (code) => { if (code === 3) process.exit(3); try { resolve(JSON.parse(buf)); } catch (e) { console.error('\nTeil ' + i + ' ohne Ergebnis (Code ' + code + ')'); resolve({ res: [], stats: {} }); } });
     }));
   }
   Promise.all(todo).then((parts) => {
