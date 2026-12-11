@@ -61,6 +61,54 @@ module.exports = function (test) {
     void w;
   });
 
+  test('Prüfsatz automatisch: baut sich selbst (Wahrheit aus den Tickets, Train/Test je Ticket), prüft und wertet am Ende selbst aus', () => {
+    const { rt, sh } = psWorld();
+    const C = rt.PS_C_, logs = [];
+    const realLog = rt.Logger.log; rt.Logger.log = (x) => { logs.push(String(x)); };
+    const parts = [{ text: 'Der Bestellvorschlag soll je Filiale gesperrt werden können', fields: { object: 'Bestellvorschlag' }, verdict: 'identisch', ref: { id: 'jira:ADFCR-1' } },
+      { text: 'Dies gilt für alle Länder', fields: { object: '' }, verdict: 'teilweise', ref: { id: 'jira:ADFCR-999' } },
+      { text: 'Neue Auswertung', fields: { object: 'Auswertung' }, verdict: 'kein_treffer', ref: null }];
+    rt.ragAnalyse_ = (c, text, modus, opts) => ({ verdict: { state: opts.exclude.length ? 'neu' : 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts } });
+    // Aufteilen je Fall: Bezugsteil ohne Gegenstand, Treffer im richtigen und in einem fremden Ticket, nur Zahlen
+    assert.strictEqual(rt.psParts_(parts, 'ADFCR-1, ADFCR-2'), 't=3 r=1 rh=1 g=1 o=1 k=1');
+    assert.strictEqual(rt.psParts_(parts, ''), 't=3 r=1 rh=1 g=0 o=2 k=1');
+    assert.strictEqual(JSON.stringify(rt.psPartsRead_('t=3 r=1 rh=1 g=0 o=2 k=1')), JSON.stringify({ t: 3, r: 1, rh: 1, g: 0, o: 2, k: 1 }));
+    assert.strictEqual(rt.psPartsRead_(''), null);
+    const r = rt.pruefsatzAutomatisch();
+    rt.Logger.log = realLog;
+    const rows = sh.cells.slice(1), arts = new Set(rows.map((x) => x[C.Art]));
+    ['Jira-Duplikat', 'Ticket wie es ist', 'Ticket plus Zusatz', 'Ticket als neuer Wunsch'].forEach((a) => assert.ok(arts.has(a), a + ' fehlt: ' + [...arts].join(', ')));
+    rows.forEach((x) => {
+      assert.ok(['gibt es schon', 'teilweise', 'neu'].includes(x[C['Richtiges Urteil']]), 'Wahrheit automatisch: ' + x[C.Art]);
+      assert.ok(['Train', 'Test'].includes(x[C.Notiz]), 'Hälfte');
+      assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch');
+    });
+    const by = (a) => rows.filter((x) => x[C.Art] === a);
+    by('Ticket plus Zusatz').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(rt.EVAL_MUTATIONS_REAL_.some((m) => x[C.Wunsch].endsWith(m))); assert.strictEqual(x[C.Ausgeblendet], ''); });
+    assert.ok(!arts.has('Zwei Tickets'), 'keine aneinandergeklebten Tickets (Chris 11.12.)');
+    rows.forEach((x) => { assert.ok(/^t=3 r=1 rh=1 g=[01] o=[12] k=1$/.test(x[C['App-Teile']]), 'App-Teile: ' + x[C['App-Teile']]); assert.ok(x[C.Wunsch].split(/\n\n/).length < 40); });
+    by('Ticket wie es ist').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.strictEqual(x[C.Ausgeblendet], ''); });
+    by('Ticket als neuer Wunsch').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'neu'); assert.ok(x[C.Ausgeblendet]); });
+    // dasselbe Ticket nie in beiden Hälften
+    const half = {};
+    rows.forEach((x) => [x[C.Ausgeblendet], x[C['Richtiges Ticket']]].join(',').split(/[\s,]+/).filter(Boolean).forEach((k) => {
+      if (x[C.Art] === 'Jira-Duplikat') return; // Hälfte nach dem älteren Ticket
+      assert.ok(!half[k] || half[k] === x[C.Notiz], 'Ticket ' + k + ' in beiden Hälften'); half[k] = x[C.Notiz];
+    }));
+    assert.ok(rows.some((x) => x[C.Notiz] === 'Train') && rows.some((x) => x[C.Notiz] === 'Test'));
+    // gleiche Fälle bei gleichem Bestand
+    const first = JSON.stringify(rows.map((x) => x.slice(0, C['App-Urteil'])));
+    assert.strictEqual(r.open, 0, JSON.stringify(r));
+    assert.ok(logs.some((l) => /Prüfsatz-Auswertung „Prüfsatz automatisch“/.test(l) && /Train \(zum Verbessern\)/.test(l) && /Test \(nur zur Bestätigung\)/.test(l) && /fälschlich „gibt es schon“/.test(l)), logs.join('\n').slice(0, 600));
+    assert.ok(!logs.some((l) => /Prüfsatz-Auswertung/.test(l) && /\b[A-Z]{2,}-\d+\b/.test(l)), 'Bericht ohne Ticketnummern');
+    assert.ok(logs.some((l) => /Aufteilen in Teilanforderungen/.test(l) && /Schnipsel-Treffer/.test(l) && /ohne eigenen Gegenstand/.test(l) && /obwohl der Wunsch neu ist/.test(l)), 'Aufteilen im Bericht');
+    rt.pruefsatzAutomatisch();
+    assert.strictEqual(JSON.stringify(sh.cells.slice(1).map((x) => x.slice(0, C['App-Urteil']))), first, 'neu angelegt, gleiche Fälle');
+    // die manuelle Tabelle wird danach wieder gewählt
+    rt.pruefsatzAnlegen();
+    assert.strictEqual(rt.psName_(), 'Prüfsatz');
+  });
+
   test('Prüfsatz: App prüft jede Zeile mit Wunsch und ohne Ergebnis, mit ausgeblendetem Ticket; Etappe hält bei der Zeitgrenze, Auslöser setzt fort', () => {
     const { w, rt, sh } = psWorld();
     rt.pruefsatzAnlegen();

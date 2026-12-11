@@ -23,10 +23,35 @@ var PS_STAGE_MS_ = 240 * 1000; // so lange startet eine Etappe neue Prüfungen (
 var PS_STALL_ = 3;       // so viele Etappen ohne eine einzige geprüfte Zeile: anhalten (KI oder Speicher nicht erreichbar)
 var PS_TRUTH_ = ['gibt es schon', 'teilweise', 'neu'];
 var PS_COLS_ = ['Fall', 'Art', 'Wunsch', 'Ausgeblendet', 'Richtiges Urteil', 'Richtiges Ticket', 'Wahrheit von', 'Notiz',
-  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am'];
+  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am', 'App-Teile'];
 var PS_C_ = {}; // Spaltennummer (ab 0) je Name
 PS_COLS_.forEach(function (n, i) { PS_C_[n] = i; });
-var PS_ART_ = { pair: 'Jira-Duplikat', neu: 'Ticket als neuer Wunsch', own: 'Echter Wunsch' };
+var PS_ART_ = { pair: 'Jira-Duplikat', neu: 'Ticket als neuer Wunsch', own: 'Echter Wunsch', eigen: 'Ticket wie es ist', zusatz: 'Ticket plus Zusatz' };
+
+/*
+ * Automatischer Prüfsatz (11.12.2026, Chris: „der Test muss sich selbst aufbauen, Tickets holen, aufteilen, auswerten“):
+ * Pruefsatz.gs → pruefsatzAutomatisch legt die Tabelle „Prüfsatz automatisch“ jedes Mal neu an (gleiche Fälle bei gleichem
+ * Bestand), leitet die Wahrheit aus den Tickets selbst ab, teilt jeden Fall fest in Train oder Test (nach dem Ticket, nie
+ * dasselbe Ticket in beiden Hälften) und wertet am Ende selbst aus. Niemand muss etwas eintragen.
+ *   Jira-Duplikat       neueres Ticket fragt, ausgeblendet; richtig: „gibt es schon“ mit dem älteren (Jira-Link)
+ *   Ticket wie es ist   Ticket ohne Links unverändert; richtig: „gibt es schon“ mit sich selbst
+ *   Ticket plus Zusatz  Ticket plus eine erfundene Zusatzforderung, die das Ticket nicht nennt; richtig: „teilweise“
+ *   Ticket als neuer Wunsch  Ticket ohne Links, ausgeblendet; richtig: „neu“ (Grenze: ein unverlinktes echtes Duplikat im
+ *                       Bestand macht hier ein „gibt es schon“ richtig; darum zählt der Bericht diese Art getrennt)
+ * Train dient zum Verbessern, Test nur zur Bestätigung.
+ * Aufteilen (Chris 11.12.2026: sinnvoll aufteilen, nie gegenstandslose Schnipsel vergleichen): je Fall hält die Spalte
+ * „App-Teile“ fest, in wie viele Teilanforderungen die App den Wunsch zerlegt hat, wie viele davon keinen eigenen Gegenstand
+ * nennen, und wo die Teile belegt wurden: im richtigen Ticket oder in einem anderen. Ein Teil, der bei bekanntem Ticket in
+ * einem fremden Ticket „gefunden“ wird, ist ein Schnipsel-Treffer; die Auswertung zählt sie.
+ */
+var PS_AUTO_NAME_ = 'Prüfsatz automatisch';
+var PS_AUTO_ = { pair: 25, eigen: 20, zusatz: 25, neu: 25 }; // etwa 95 Fälle, ein Lauf unter einer Stunde
+
+/** Name der Tabelle, mit der Prüfen, Weiter und Auswerten arbeiten (zuletzt angelegt oder gestartet). */
+function psName_() { return PropertiesService.getScriptProperties().getProperty('PRUEFSATZ_BLATT') || PS_NAME_; }
+function psUse_(name) { PropertiesService.getScriptProperties().setProperty('PRUEFSATZ_BLATT', name); }
+/** Feste Hälfte je Ticket: Train oder Test. */
+function psHalf_(key) { return textHash_('halb:' + key).charCodeAt(0) % 2 ? 'Test' : 'Train'; }
 
 /** Urteil der App in der Sprache der Tabelle. */
 function psAppTruth_(state) {
@@ -34,7 +59,7 @@ function psAppTruth_(state) {
 }
 
 /** Die Fälle für eine neue Tabelle aus dem Speicher (echte Tickets, echte Links). Liefert Zeilen der Tabelle. */
-function psRows_(c) {
+function psRows_(c, auto) {
   var built = c.corpus.build_(), meta = c.store.meta(), jira = meta.docs.jira || {}, have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = d; });
   var links = evalLinks_(jira, have), mask = function (t) { return String(t).replace(RAG_KEY_, '[Ticket]').slice(0, 6000); };
@@ -48,12 +73,13 @@ function psRows_(c) {
   var mix = {};
   Object.keys(have).forEach(function (k) { mix[k] = textHash_('pruefsatz:' + k); });
   var order = Object.keys(have).sort(function (a, b) { return mix[a] < mix[b] ? -1 : mix[a] > mix[b] ? 1 : (a < b ? -1 : 1); });
-  var rows = [], used = {}, n = 0;
-  var row = function (art, wish, hide, truth, ticket, by) {
+  var rows = [], used = {}, n = 0, max = auto ? PS_AUTO_ : { pair: PS_PAIRS_, neu: PS_NEU_ };
+  var row = function (art, wish, hide, truth, ticket, by, half) {
     n += 1;
     var r = PS_COLS_.map(function () { return ''; });
     r[PS_C_.Fall] = 'F' + ('00' + n).slice(-3); r[PS_C_.Art] = art; r[PS_C_.Wunsch] = wish; r[PS_C_.Ausgeblendet] = hide.join(', ');
     r[PS_C_['Richtiges Urteil']] = truth; r[PS_C_['Richtiges Ticket']] = ticket; r[PS_C_['Wahrheit von']] = by;
+    if (auto) r[PS_C_.Notiz] = half;
     rows.push(r);
   };
   // ein Fall je neuerem Ticket; richtig sind alle älteren Duplikat-Partner (mehrere Links: jeder Treffer zählt)
@@ -68,17 +94,28 @@ function psRows_(c) {
     });
   });
   order.forEach(function (newer) {
-    if (pairs >= PS_PAIRS_ || !partners[newer] || String(have[newer].body || '').length < GOLD_MIN_CHARS_) return;
+    if (pairs >= max.pair || !partners[newer] || String(have[newer].body || '').length < GOLD_MIN_CHARS_) return;
     var olds = Object.keys(partners[newer]).sort();
-    row(PS_ART_.pair, text(newer, olds), [newer], 'gibt es schon', olds.join(', '), 'Jira-Link');
+    row(PS_ART_.pair, text(newer, olds), [newer], 'gibt es schon', olds.join(', '), 'Jira-Link', psHalf_(olds[0]));
     pairs += 1;
   });
-  var neu = 0;
-  order.forEach(function (k) {
-    if (neu >= PS_NEU_ || used[k] || Object.keys(links[k] || {}).length || String(have[k].body || '').length < GOLD_MIN_CHARS_) return;
-    if (/duplicate|duplikat/i.test(String((jira[k] || {}).rs || ''))) return; // als Duplikat geschlossen, aber ohne Link: kein Neu-Fall
-    row(PS_ART_.neu, text(k), [k], '', '', '');
-    neu += 1;
+  // Tickets ohne Links (als Duplikat geschlossen, aber ohne Link: nie), in fester gestreuter Reihenfolge
+  var free = order.filter(function (k) {
+    return !used[k] && !Object.keys(links[k] || {}).length && String(have[k].body || '').length >= GOLD_MIN_CHARS_ && !/duplicate|duplikat/i.test(String((jira[k] || {}).rs || ''));
+  });
+  var take = function (cnt) { var out = free.slice(0, cnt); free = free.slice(cnt); return out; };
+  if (auto) {
+    take(max.eigen).forEach(function (k) { row(PS_ART_.eigen, text(k), [], 'gibt es schon', k, 'automatisch: das Ticket selbst', psHalf_(k)); });
+    take(max.zusatz).forEach(function (k, i) {
+      // Zusatzforderung, die das Ticket nicht schon nennt (höchstens ein gemeinsames Fachwort)
+      var set = tokenSet(have[k].title + ' ' + have[k].body), list = EVAL_MUTATIONS_REAL_, m = '';
+      for (var j = 0; j < list.length && !m; j++) { var cand = list[(i + j) % list.length]; if (rqTerms_(cand).filter(function (t) { return set[t]; }).length <= 1) m = cand; }
+      if (!m) return;
+      row(PS_ART_.zusatz, text(k).slice(0, 4000) + '\n' + m, [], 'teilweise', k, 'automatisch: Ticket plus erfundene Zusatzforderung', psHalf_(k));
+    });
+  }
+  take(max.neu).forEach(function (k) {
+    row(PS_ART_.neu, text(k), [k], auto ? 'neu' : '', '', auto ? 'automatisch: Ticket ausgeblendet, ohne Links' : '', psHalf_(k));
   });
   for (var f = 0; f < PS_FREE_; f++) row(PS_ART_.own, '', [], '', '', '');
   return rows;
@@ -87,12 +124,13 @@ function psRows_(c) {
 /** Tabellenblatt des Prüfsatzes (oder null, wenn es die Tabelle noch nicht gibt). */
 function psSheet_(c, create) {
   if (!c.store) throw new ConfigError('Prüfsatz braucht den Speicher-Ordner (DATA_SOURCE live und STORE_FOLDER_ID).');
-  var ss = c.store.sheet_(PS_NAME_, create);
+  var ss = c.store.sheet_(psName_(), create);
   return ss ? ss.getSheets()[0] : null;
 }
 
 /** Im Editor ausführen: legt die Tabelle „Prüfsatz“ im Speicher-Ordner an. Eine vorhandene bleibt unverändert. */
 function pruefsatzAnlegen() {
+  psUse_(PS_NAME_);
   var c = buildContainer();
   var old = psSheet_(c, false);
   if (old && old.getLastRow() > 1) {
@@ -114,15 +152,35 @@ function pruefsatzAnlegen() {
 }
 
 /** Im Editor ausführen: die App prüft jede Zeile mit Wunsch, die noch kein App-Urteil hat. Läuft in Etappen weiter. */
-function pruefsatzPruefen() { psClearStall_(); return psRun_(); }
+function pruefsatzPruefen() { psUse_(PS_NAME_); psClearStall_(); return psRun_(); }
 /** Im Editor ausführen (nach einem neuen Paket): alle App-Ergebnisse löschen und neu prüfen. Die Wahrheit bleibt. */
 function pruefsatzNeuPruefen() {
+  psUse_(PS_NAME_);
   var sh = psSheet_(buildContainer(), false);
   if (!sh || sh.getLastRow() < 2) throw new ConfigError('Prüfsatz fehlt: zuerst Pruefsatz.gs → pruefsatzAnlegen ausführen.');
   sh.getRange(2, PS_C_['App-Urteil'] + 1, sh.getLastRow() - 1, PS_COLS_.length - PS_C_['App-Urteil']).clearContent();
   psClearStall_();
   return psRun_();
 }
+/**
+ * Im Editor ausführen (nach jedem neuen Paket): legt „Prüfsatz automatisch“ neu an, mit Wahrheit aus den Tickets und
+ * fester Train/Test-Hälfte, prüft alle Fälle in Etappen und schreibt am Ende die Auswertung ins Protokoll (nur Zahlen).
+ * Danach Pruefsatz.gs → pruefsatzAuswerten zeigt sie jederzeit wieder.
+ */
+function pruefsatzAutomatisch() {
+  psUse_(PS_AUTO_NAME_);
+  var c = buildContainer(), rows = psRows_(c, true), sh = psSheet_(c, true);
+  sh.clear();
+  sh.getRange(1, 1, 1, PS_COLS_.length).setValues([PS_COLS_]).setFontWeight('bold');
+  if (rows.length) sh.getRange(2, 1, rows.length, PS_COLS_.length).setValues(rows);
+  sh.setFrozenRows(1);
+  var count = function (art) { return rows.filter(function (r) { return r[PS_C_.Art] === art; }).length; };
+  Logger.log('Prüfsatz automatisch: ' + rows.length + ' Fälle (' + [PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz, PS_ART_.neu].map(function (a) { return count(a) + ' ' + a; }).join(', ') +
+    '), Train ' + rows.filter(function (r) { return r[PS_C_.Notiz] === 'Train'; }).length + ', Test ' + rows.filter(function (r) { return r[PS_C_.Notiz] === 'Test'; }).length + '. ' + sh.getParent().getUrl());
+  psClearStall_();
+  return psRun_();
+}
+
 /** Folgeetappe (Zeitauslöser). */
 function pruefsatzWeiter() { return psRun_(); }
 
@@ -163,7 +221,8 @@ function psRun_() {
       }
       var hits = out.hits || [], key = function (h) { return h ? h.id : ''; };
       var quote = (out.points.items || []).filter(function (it) { return it.ref && it.ref.quote; }).map(function (it) { return it.ref.id + ': „' + it.ref.quote + '“'; })[0] || '';
-      var res = [psAppTruth_(out.verdict.state), key(hits[0]), hits.slice(1, 5).map(key).join(', '), out.verdict.label || '', quote.slice(0, 500), new Date()];
+      var res = [psAppTruth_(out.verdict.state), key(hits[0]), hits.slice(1, 5).map(key).join(', '), out.verdict.label || '', quote.slice(0, 500), new Date(),
+        psParts_(out.points.items || [], String(r[PS_C_['Richtiges Ticket']] || ''))];
       // Menschen arbeiten parallel in der Tabelle (sortieren, Zeilen einfügen): Zeile über die Fallnummer finden
       var at = i + 2, fall = String(r[PS_C_.Fall] || '');
       if (fall && String(sh.getRange(at, PS_C_.Fall + 1, 1, 1).getValues()[0][0]) !== fall) {
@@ -179,6 +238,7 @@ function psRun_() {
     props.setProperty('PRUEFSATZ_LEER', String(idle));
     var again = open > 0 && idle < PS_STALL_;
     psNext_(again);
+    if (!open && psName_() === PS_AUTO_NAME_) Logger.log(pruefsatzAuswerten()); // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz: ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
       (again ? 'Nächste Etappe in einer Minute (pruefsatzWeiter).' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
         : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
@@ -186,11 +246,37 @@ function psRun_() {
   } finally { lock.releaseLock(); }
 }
 
+/**
+ * Aufteilen je Fall als kurzer Text ohne Inhalte: t Teile, r davon ohne eigenen Gegenstand (Bezugsteile), rh Bezugsteile mit
+ * Treffer, g Teile im richtigen Ticket belegt, o Teile in einem anderen Ticket oder einer Seite belegt, k Teile mit höchstens
+ * drei Wörtern. Treffer heißt Urteil identisch oder teilweise.
+ */
+function psParts_(items, ticket) {
+  var gold = {}, n = { t: items.length, r: 0, rh: 0, g: 0, o: 0, k: 0 };
+  var norm = function (x) { return String(x || '').replace(/^jira:/i, '').trim().toUpperCase(); };
+  String(ticket).split(/[\s,;]+/).filter(Boolean).forEach(function (x) { gold[norm(x)] = true; });
+  items.forEach(function (it) {
+    var hit = it.verdict === 'identisch' || it.verdict === 'teilweise', ref = rqIsRef_(it);
+    if (ref) n.r += 1;
+    if (ref && hit) n.rh += 1;
+    if (String(it.text || '').split(/\s+/).filter(Boolean).length <= 3) n.k += 1;
+    if (hit && it.ref && gold[norm(it.ref.id)]) n.g += 1; else if (hit) n.o += 1;
+  });
+  return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
+}
+
 /** Anteil mit 95-%-Bereich als Text, z. B. „12 von 40 (30 %, 18–45 %)“. */
 function psShare_(k, n) {
   if (!n) return 'keine Fälle';
   var w = qualWilson_(k / n, n);
   return k + ' von ' + n + ' (' + Math.round(100 * k / n) + ' %, ' + Math.round(100 * w[0]) + '–' + Math.round(100 * w[1]) + ' %)';
+}
+
+/** „t=6 r=1 …“ aus der Spalte App-Teile als Zahlen; leer: null. */
+function psPartsRead_(v) {
+  var out = null;
+  String(v || '').split(/\s+/).forEach(function (x) { var m = /^([a-z]+)=(\d+)$/.exec(x); if (m) { out = out || {}; out[m[1]] = Number(m[2]); } });
+  return out;
 }
 
 /** Kennzahlen aus Zeilen [{art, truth, ticket, app, top1, top5}] (ohne Texte). */
@@ -222,9 +308,10 @@ function pruefsatzAuswerten() {
   var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim(); });
   var rows = data.map(function (r) {
     return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), ticket: String(r[PS_C_['Richtiges Ticket']] || ''),
-      app: String(r[PS_C_['App-Urteil']] || ''), top1: String(r[PS_C_['App-Ticket 1']] || ''), top5: String(r[PS_C_['App-Tickets 2–5']] || '') };
+      app: String(r[PS_C_['App-Urteil']] || ''), top1: String(r[PS_C_['App-Ticket 1']] || ''), top5: String(r[PS_C_['App-Tickets 2–5']] || ''),
+      half: /^(Train|Test)$/.test(String(r[PS_C_.Notiz] || '')) ? String(r[PS_C_.Notiz]) : '', parts: psPartsRead_(r[PS_C_['App-Teile']]) };
   });
-  var L = ['Prüfsatz-Auswertung (teilbar, ohne Firmendaten)'];
+  var L = ['Prüfsatz-Auswertung „' + psName_() + '“ (teilbar, ohne Firmendaten)'];
   var block = function (name, rs) {
     var s = psStats_(rs);
     if (!rs.length) return;
@@ -240,8 +327,25 @@ function pruefsatzAuswerten() {
     L.push('  richtiges Ticket auf Platz 1: ' + psShare_(s.top1[0], s.top1[1]) + '; unter den ersten 5: ' + psShare_(s.top5[0], s.top5[1]));
     L.push('  Wahrheit → App (gibt es schon / teilweise / neu): ' + PS_TRUTH_.map(function (t) { return t + ' ' + PS_TRUTH_.map(function (a) { return s.matrix[t][a]; }).join('/'); }).join('; '));
   };
+  // Aufteilen: nur Zahlen. Schnipsel-Treffer = Teil in einem fremden Ticket belegt, obwohl das richtige Ticket bekannt ist
+  var split = function (name, rs, known) {
+    var ps = rs.map(function (r) { return r.parts; }).filter(Boolean), sum = function (k) { return ps.reduce(function (a, p) { return a + (p[k] || 0); }, 0); };
+    if (!ps.length) return;
+    var t = sum('t');
+    L.push('  ' + name + ': ' + ps.length + ' Wünsche, ' + (t / ps.length).toFixed(1) + ' Teile je Wunsch; ohne eigenen Gegenstand ' + psShare_(sum('r'), t) +
+      ', davon als Treffer gezählt ' + sum('rh') + '; höchstens drei Wörter ' + sum('k'));
+    L.push('    ' + (known ? 'im richtigen Ticket belegt ' + psShare_(sum('g'), t) + '; in einem anderen Ticket belegt (Schnipsel-Treffer) ' + psShare_(sum('o'), t)
+      : 'in irgendeinem Ticket belegt, obwohl der Wunsch neu ist ' + psShare_(sum('o') + sum('g'), t)) +
+      '; Wünsche nur aus einem Teil ' + ps.filter(function (p) { return p.t <= 1; }).length);
+  };
   block('Alle', rows);
-  [PS_ART_.pair, PS_ART_.neu, PS_ART_.own].forEach(function (a) { block(a, rows.filter(function (r) { return r.art === a; })); });
+  ['Train', 'Test'].forEach(function (h) { block(h + ' (' + (h === 'Train' ? 'zum Verbessern' : 'nur zur Bestätigung') + ')', rows.filter(function (r) { return r.half === h; })); });
+  [PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz, PS_ART_.neu, PS_ART_.own].forEach(function (a) { block(a, rows.filter(function (r) { return r.art === a; })); });
+  if (rows.some(function (r) { return r.parts; })) {
+    L.push('', 'Aufteilen in Teilanforderungen');
+    [PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz].forEach(function (a) { split(a, rows.filter(function (r) { return r.art === a; }), true); });
+    split(PS_ART_.neu, rows.filter(function (r) { return r.art === PS_ART_.neu; }), false);
+  }
   var text = L.join('\n');
   Logger.log(text);
   return text;
