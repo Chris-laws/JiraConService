@@ -99,11 +99,11 @@ function ovChannels_(c, text, so, need, pre) {
     try { out.parts = pre.parts !== undefined ? pre.parts : rqSplitLlm_(c, text); } catch (exc3) { soft(exc3); }
     if (out.parts && out.parts.length > 1) {
       // Alle Teile in einem Aufruf einbetten (Cache), danach sucht jeder Teil ohne eigenen Aufruf
-      try { var qe = ixQueryEmbedder_(c, base.found.emb); if (qe) qe.embed(out.parts.map(function (p) { return p.text; }), EMB_TASK_QUERY_); } catch (exc4) { soft(exc4); }
+      try { var qe = ixQueryEmbedder_(c, base.found.emb); if (qe) qe.embed(out.parts.map(rqQuery_), EMB_TASK_QUERY_); } catch (exc4) { soft(exc4); }
       var per = { lex: [], vec: [], card: [] };
       out.parts.forEach(function (p) {
         try {
-          var s = ovSearch_(c, p.text, so);
+          var s = ovSearch_(c, rqQuery_(p), so); // mit der Hauptsache des Wunsches (Gutachten 11.12.2026)
           per.lex.push(s.lists.lex); per.vec.push(s.lists.vec); per.card.push(s.lists.card);
           // für das Urteil (rqCandidates_): dieselbe Suche je Teil, nur zugelassene Treffer, nicht im Text gespeichert
           var fp = {};

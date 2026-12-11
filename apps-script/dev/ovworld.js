@@ -161,7 +161,7 @@ function gemini(prompt, model, opts) {
     const words = conceptWords(concepts(between(prompt)));
     return words.length ? { request: 'Need: ' + words.join(', '), object: words[0], keywords: words } : { request: '' };
   }
-  if (/fachliche Teilanforderungen/.test(prompt)) {
+  if (/fachlichen? Teilanforderungen \(höchstens/.test(prompt)) {
     // wie Gemini: eine angehängte, fremde Anforderung (Gegenprobe, EVAL_MUTATIONS_) ist ein eigener Teil
     return { items: between(prompt).split(/\s*Und außerdem\s*|(?<=\.)\s+(?=Zusätzlich |Außerdem )/).filter(Boolean).map((t) => ({ text: t })) };
   }
@@ -208,6 +208,23 @@ function gemini(prompt, model, opts) {
     return { items, missing };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
+  if (/Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält/.test(prompt)) { // Ganzprüfung je Ticket
+    const b = between(prompt), wish = (/Wunsch:\n([\s\S]*?)\n\nHauptgegenstand/.exec(b) || [])[1] || '', ticket = (/\nTicket [^\n]*:\n([\s\S]*)$/.exec(b) || [])[1] || '';
+    const list = ((/Teilanforderungen:\n([\s\S]*?)\n\nTicket /.exec(b) || [])[1] || '').split('\n').filter(Boolean);
+    const head = (/\nTicket ([^\n]*):\n/.exec(b) || [])[1] || '';
+    const have = concepts(head + ' ' + ticket), sents = ticket.replace(/\s+/g, ' ').split(/(?<=\.)\s+/);
+    // wie ein sorgfältiges Modell: jeder Teil braucht alle seine Begriffe im Ticket; der Beleg ist der Satz mit den meisten davon
+    const parts = list.map((line, i) => {
+      const want = [...concepts(line.replace(/^\d+\.\s*/, ''))];
+      if (!want.length || !want.every((x) => have.has(x))) return { part: i + 1, verdict: 'fehlt', quote: '' };
+      const best = sents.map((x) => [want.filter((y) => concepts(x).has(y)).length, x]).sort((p, q) => q[0] - p[0])[0];
+      return { part: i + 1, verdict: 'identisch', quote: best ? best[1].slice(0, 280) : '' };
+    });
+    const lands = (set) => [...set].filter((x) => x[0] === 'k').sort().join();
+    const all = [...concepts(wish)], extra = all.filter((x) => !have.has(x));
+    const ctx = all.some((x) => have.has(x) && x[0] !== 'k');
+    return { ticket_context: 't', wish_context: 'w', same_context: ctx, parts: ctx ? parts : [], extra: extra.map(String), duplicate: ctx && !extra.length && parts.every((x) => x.verdict === 'identisch') && lands(have) === lands(concepts(wish)) };
+  }
   if (/Entscheide, ob ein Wunsch ein Duplikat/.test(prompt)) { // Duplikat-Prüfung und Gegenprobe: ganzer Wunsch gegen ganzes Ticket
     const b = between(prompt), wish = (/Wunsch:\n([\s\S]*?)\n\nOffen/.exec(b) || [])[1] || '', ticket = (/\nTicket [^\n]*:\n([\s\S]*)$/.exec(b) || [])[1] || '';
     // wie ein mittelmäßiges Modell: angehängte Sätze („Außerdem …“) übersieht es, Objekt und Land prüft es

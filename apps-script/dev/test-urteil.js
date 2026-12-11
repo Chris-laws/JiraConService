@@ -103,7 +103,7 @@ module.exports = function (test) {
       const out = parts.map((p, i) => ({ verdict: verdicts[i], row: verdicts[i] === 'kein_treffer' ? null : row, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', same: ['object', 'action'] }));
       out.missing = missing; out.full = full; return out;
     };
-    c.llm = { available: true, generate: (prompt) => { calls += 1; assert.ok(/Ticket ADFCR-9/.test(prompt) && /Dispo-System/.test(prompt), 'ganzes Ticket im Prompt');
+    c.llm = { available: true, generate: (prompt) => { if (/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}'; /* Ganzprüfung: hier nicht Thema */ calls += 1; assert.ok(/Ticket ADFCR-9/.test(prompt) && /Dispo-System/.test(prompt), 'ganzes Ticket im Prompt');
       assert.ok(/Offen \(im Ticket nicht ausdrücklich gefunden\):\n1\. Sicherheitsbestand/.test(prompt), 'teilweise-Teile als offene Punkte'); return JSON.stringify(answer); } };
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen, wöchentlich', fields: {} }, { text: 'Pflege im Dispo-System', fields: {} }];
     const run = () => rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, wöchentlich, im Dispo-System.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
@@ -231,7 +231,7 @@ module.exports = function (test) {
     const realMatch = rt.rqMatchLlm_;
     rt.rqMatchLlm_ = (cc, parts) => { const o = parts.map((p, i) => i ? { verdict: 'kein_treffer', row: null, quote: '', same: [] } : { verdict: 'identisch', row, quote: 'Der Safety Stock wird gepflegt.', same: ['action'] });
       o.missing = []; o.full = { 'jira:ADFCR-9': 'Der Safety Stock wird gepflegt.' }; return o; };
-    c.llm = { available: true, generate: (p) => { prompt = p; return JSON.stringify({ same_goal: true, differences: [{ text: 'nur für Österreich', kind: 'detail' }], quote: 'Der Safety Stock wird gepflegt.', covered: [] }); } };
+    c.llm = { available: true, generate: (p) => { if (/Prüfe, ob ein vorhandenes Ticket/.test(p)) return '{}'; prompt = p; return JSON.stringify({ same_goal: true, differences: [{ text: 'nur für Österreich', kind: 'detail' }], quote: 'Der Safety Stock wird gepflegt.', covered: [] }); } };
     const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts: [{ text: 'Safety Stock je Filiale pflegen', fields: {} }, { text: 'Dies soll nur für Österreich gelten', fields: {} }], rq: 2 });
     assert.ok(/Offen[^\n]*\n1\. Dies soll nur für Österreich gelten/.test(prompt), prompt.slice(0, 400));
     assert.ok(!r.overall.dup && r.overall.state !== 'abgedeckt', JSON.stringify(r.overall));

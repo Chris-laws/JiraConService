@@ -107,15 +107,17 @@ module.exports = function (test) {
     // Richtungstest (Chris' Handtest als Skript): je Ticket drei Wünsche von Gemini, jede Runde andere Tickets, wertet selbst aus
     const realBuild = rt.buildContainer; let asked = [];
     rt.buildContainer = () => { const c = realBuild(); c.llm = { available: true, generateAll: (ps) => { asked = ps; return ps.map((p, n) => n === 1 ? '```kaputt' : JSON.stringify({
-      duplikat: 'Wir möchten genau das, was hier beschrieben ist, nur in unseren eigenen Worten formuliert.', verwandt: 'Derselbe Gegenstand, aber wir brauchen dafür eine ganz andere Funktion als bisher.',
+      duplikat: 'Wir möchten genau das, was hier beschrieben ist, nur in unseren eigenen Worten formuliert.', erweitert: 'Wir möchten das Beschriebene vollständig und zusätzlich noch eine weitere neue Funktion dazu.', verwandt: 'Derselbe Gegenstand, aber wir brauchen dafür eine ganz andere Funktion als bisher.',
       irrefuehrend: 'Ein Wunsch aus einem ganz anderen Fachgebiet, der nur dieselben Fachwörter benutzt wie ADFCR-1.' })); } }; return c; };
     rt.ragAnalyse_ = (c, text) => ({ verdict: /eigenen Worten/.test(text) ? { state: 'teilweise', label: 'Alle Teilanforderungen stehen in ADFCR-1, aber der ganze Wunsch deckt sich nicht damit (anderer Zusammenhang)' } : { state: 'neu', label: 'L' },
-      search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts } });
+      search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts, overall: { whole: { checked: 2, context_no: ['ADFCR-999'], dup: '' } } } });
     logs.length = 0; rt.Logger.log = (x) => { logs.push(String(x)); };
     const q = rt.pruefsatzSchnell();
     const qr = sh.cells.slice(1), qa = (a) => qr.filter((x) => x[C.Art] === a);
-    assert.ok(qr.length >= 3 && qr.length % 3 === 0 && qr.length <= 60, 'Richtungstest: ' + qr.length);
-    assert.strictEqual(qa('Variante Duplikat').length, qr.length / 3);
+    assert.ok(qr.length >= 4 && qr.length % 4 === 0 && qr.length <= 60, 'Richtungstest: ' + qr.length);
+    assert.strictEqual(qa('Variante Duplikat').length, qr.length / 4);
+    qa('Variante Ticket plus Funktion').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(x[C['Richtiges Ticket']]); });
+    assert.ok(qr.every((x) => / gp=2 gx=1 gd=0 gg=0$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
     qa('Variante Duplikat').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.ok(x[C['Richtiges Ticket']]); assert.strictEqual(x[C.Ausgeblendet], ''); });
     qa('Variante verwandt').concat(qa('Variante irreführend')).forEach((x) => assert.strictEqual(x[C['Richtiges Urteil']], 'neu'));
     qr.forEach((x) => { assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch'); assert.ok(/^R\d+-\d{3}$/.test(x[C.Fall])); assert.ok(x[C['App-Urteil']]); });
@@ -123,6 +125,8 @@ module.exports = function (test) {
     assert.strictEqual(q.open, 0);
     const rep = logs.find((l) => /Prüfsatz-Auswertung/.test(l)) || '';
     assert.ok(/Variante Duplikat/.test(rep) && /Variante irreführend/.test(rep) && /soll 0 sein/.test(rep), rep.slice(0, 900));
+    assert.ok(/Ganzprüfung je Ticket/.test(rep) && /Variante irreführend: gelaufen bei \d+ von \d+ Wünschen, \d+ Tickets geprüft, \d+ wegen anderem Zusammenhang gestrichen/.test(rep), rep.slice(-1200));
+    assert.ok(!/Variante verwandt: Wahrheit/.test(rep), 'verwandt: neu oder teilweise ist richtig');
     assert.ok(/Falsche Urteile nach Art, Urteil und Grund/.test(rep) && /Variante Duplikat: Wahrheit „gibt es schon“, App „teilweise“, Gegenprobe am ganzen Ticket lehnt ab \(anderer Zusammenhang\)/.test(rep), rep.slice(-700));
     assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(rep), 'Bericht ohne Ticketnummern');
     assert.ok(logs.some((l) => /Richtungstest: 1 von \d+ Tickets ohne Wünsche/.test(l)), 'kaputte Antwort wird gezählt, nicht verschwiegen');
@@ -132,7 +136,7 @@ module.exports = function (test) {
     rt.Logger.log = realLog; rt.buildContainer = realBuild;
     const r2 = sh.cells.slice(1);
     assert.ok(r2.every((x) => /^R2-/.test(x[C.Fall])), 'Runde 2');
-    assert.ok(r2.some((x) => !firstKeys.has(x[C['Richtiges Ticket']])) || firstKeys.size < 20, 'Runde 2 nimmt andere Tickets');
+    assert.ok(r2.some((x) => !firstKeys.has(x[C['Richtiges Ticket']])) || firstKeys.size < 15, 'Runde 2 nimmt andere Tickets');
     assert.strictEqual(rt.psWhy_('Alle Teilanforderungen gibt es schon, aber verteilt auf 2 Tickets oder Seiten; keins deckt den ganzen Wunsch'), 'Teile verteilt auf mehrere Tickets');
     assert.strictEqual(rt.psWhy_('X deckt sich nicht damit (Geheimer Fachtext)'), 'Gegenprobe am ganzen Ticket lehnt ab (Unterschied genannt)');
     // Fortsetzen und Auswerten bleiben bei der automatischen Tabelle (QAS 11.12.: pruefsatzPruefen schaltete auf die Hand-Tabelle um)

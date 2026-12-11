@@ -7,7 +7,7 @@ const { createRuntime } = require('./runtime');
 let failed = 0;
 const pendingAsync = [];
 // Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
-const RQ_PROMPT = /fachliche Teilanforderungen|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
+const RQ_PROMPT = /fachlichen? Teilanforderungen|Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
 
 // Nur die Aufrufe, die Karten oder Prüffälle schreiben (die Messung ruft Gemini für das Urteil der App auf).
 const genPrompts = (w) => w.prompts.filter((p) => /Schreibe zu jedem eine Karte|Unten steht ein vorhandenes Ticket/.test(typeof p === 'string' ? p : p.prompt)).length;
@@ -654,7 +654,7 @@ test('Anforderungen: Gemini zerlegt in Teilanforderungen mit Merkmalen und urtei
         assert.ok(!/max@firma\.at/.test(prompt), 'E-Mail-Adressen gehen nicht an die KI (Wunsch-Karte)');
         return reply({ request: 'Dispatcher needs holidays per country in the order proposal', object: 'Bestellvorschlag', keywords: ['Feiertag / holiday'] });
       }
-      if (/fachliche Teilanforderungen/.test(prompt)) {
+      if (/fachlichen? Teilanforderungen/.test(prompt)) {
         split.push(prompt);
         return reply({ items: [
           { text: 'Feiertage je Land im Bestellvorschlag', object: 'Bestellvorschlag', process: 'Disposition', action: 'Feiertage je Land berücksichtigen', scope: 'alle Länder' },
@@ -1203,7 +1203,7 @@ test('Aufteilung im Abgleich: Antwort trägt den Vorschlag, je Teil sortiert nur
   w.rt.UrlFetchApp.fetch = (url, req) => {
     if (/:generateContent$/.test(url)) {
       const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
-      if (/fachliche Teilanforderungen/.test(prompt)) return reply({ items: [{ text: 'Bestellvorschlag mit Feiertagen je Land' }, { text: 'Leergut am Automaten zählen' }] });
+      if (/fachlichen? Teilanforderungen/.test(prompt)) return reply({ items: [{ text: 'Bestellvorschlag mit Feiertagen je Land' }, { text: 'Leergut am Automaten zählen' }] });
       if (/Prüfe für jede Teilanforderung/.test(prompt)) return reply({ items: [{ part: 1, verdict: 'kein_treffer' }, { part: 2, verdict: 'kein_treffer' }] });
       rerankPrompts.push(prompt);
     }
@@ -3097,7 +3097,7 @@ test('Prompt-Schutz: Begrenzer mit neuer Kennung je Aufruf; Text aus Tickets kan
   w.rt.UrlFetchApp.fetch = (url, req) => {
     if (/:generateContent$/.test(url)) {
       const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
-      if (/fachliche Teilanforderungen/.test(prompt)) return reply({ items: [{ text: 'Leergut am Automaten zählen' }] });
+      if (/fachlichen? Teilanforderungen/.test(prompt)) return reply({ items: [{ text: 'Leergut am Automaten zählen' }] });
       if (/Prüfe für jede Teilanforderung/.test(prompt)) { match.push(prompt); return reply({ items: [{ part: 1, verdict: 'kein_treffer' }] }); }
     }
     return inner(url, req);
