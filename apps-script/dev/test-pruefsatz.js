@@ -139,6 +139,13 @@ module.exports = function (test) {
     rt.pruefsatzPruefen();
     assert.strictEqual(rt.psName_(), 'Prüfsatz automatisch');
     assert.ok(/Prüfsatz automatisch/.test(rt.pruefsatzAuswerten()));
+    // steht die Auswahl auf einer Tabelle, die es nicht gibt, nimmt Fortsetzen und Auswerten die automatische
+    const realSheet = rt.DriveStore.prototype.sheet_;
+    rt.DriveStore.prototype.sheet_ = function (name, create) { return name === 'Gibt es nicht' ? null : realSheet.call(this, name, create); };
+    rt.psUse_('Gibt es nicht');
+    assert.ok(/Prüfsatz automatisch/.test(rt.pruefsatzAuswerten()));
+    assert.strictEqual(rt.psName_(), 'Prüfsatz automatisch');
+    rt.DriveStore.prototype.sheet_ = realSheet;
     // die manuelle Tabelle wird danach wieder gewählt
     rt.pruefsatzAnlegen();
     assert.strictEqual(rt.psName_(), 'Prüfsatz');

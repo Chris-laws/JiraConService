@@ -8532,6 +8532,8 @@ function psRows_(c, auto, size) {
 function psSheet_(c, create) {
   if (!c.store) throw new ConfigError('Prüfsatz braucht den Speicher-Ordner (DATA_SOURCE live und STORE_FOLDER_ID).');
   var ss = c.store.sheet_(psName_(), create);
+  // Gewählte Tabelle fehlt, die automatische gibt es: diese nehmen (QAS 11.12.: Auswahl stand auf der Hand-Tabelle, Lauf blieb stehen)
+  if (!ss && !create && psName_() !== PS_AUTO_NAME_) { ss = c.store.sheet_(PS_AUTO_NAME_, false); if (ss) psUse_(PS_AUTO_NAME_); }
   return ss ? ss.getSheets()[0] : null;
 }
 
