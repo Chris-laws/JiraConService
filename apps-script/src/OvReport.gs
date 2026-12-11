@@ -181,11 +181,11 @@ function ovAbText_(L, name, r) {
   if (typeof a.live_own_all === 'number' || typeof b.live_own_all === 'number') L.push('  Ticket als Wunsch: Platz eins A ' + ovP_(a.live1) + ', B ' + ovP_(b.live1) +
     '; alle gibt es schon A ' + ovP_(a.live_own_all) + ', B ' + ovP_(b.live_own_all) + '; mit neuer Anforderung fälschlich alle gibt es schon A ' + ovP_(a.live_mut_all) + ', B ' + ovP_(b.live_mut_all) +
     '; ohne eigenes Ticket fälschlich alle gibt es schon A ' + ovP_(a.live_false_all) + ', B ' + ovP_(b.live_false_all) + '; länger als dreitausend Zeichen ' + ovP_(b.l_long));
-  // Eigene Duplikat-Prüfung (Requirements.gs rqDupCheck_): welcher Anteil von „gibt es schon“ allein durch sie entstand
+  // Eigene Duplikat-Prüfung (bis 11.12.2026, ersetzt durch die Ganzprüfung rqWhole_; Werte seitdem 0): welcher Anteil von „gibt es schon“ allein durch sie entstand
   if (typeof b.wish_own_dup === 'number' || typeof b.new_false_dup === 'number') L.push('  davon durch die Duplikat-Prüfung: Neu-Fall fälschlich B ' + ovP_(b.new_false_dup) +
     '; erfundene Zusatzanforderung fälschlich B ' + ovP_(b.wish_mut_dup) + '; eigenes Ticket als Duplikat B ' + ovP_(b.wish_own_dup) +
     '; Ticket als Wunsch ausgeblendet fälschlich B ' + ovP_(b.live_false_dup) + '; Duplikat-Paar erkannt B ' + ovP_(b.dup_app_dup));
-  // Weg zu „gibt es schon“: Nachprüfung (rqAnchorCheck_) und verbundener Beleg (rqQuoteIn_), Messung 10.12.2026
+  // Weg zu „gibt es schon“: Nachprüfung (bis 11.12.2026) und verbundener Beleg (rqQuoteIn_), Messung 10.12.2026
   if (typeof b.wish_mut_lift === 'number' || typeof b.new_false_lift === 'number') L.push('  davon mit Nachprüfung: Neu-Fall fälschlich B ' + ovP_(b.new_false_lift) +
     '; erfundene Zusatzanforderung fälschlich B ' + ovP_(b.wish_mut_lift) + '; Ticket plus neue Anforderung fälschlich B ' + ovP_(b.live_mut_lift) + '; eigenes Ticket B ' + ovP_(b.wish_own_lift) +
     '. Mit verbundenem Beleg: Neu-Fall B ' + ovP_(b.new_false_stitch) + '; Zusatzanforderung B ' + ovP_(b.wish_mut_stitch) + '; Ticket plus neue Anforderung B ' + ovP_(b.live_mut_stitch) + '; eigenes Ticket B ' + ovP_(b.wish_own_stitch) +
