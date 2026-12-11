@@ -76,11 +76,111 @@ function post(url, body, cacheDir) {
   return r;
 }
 
+/**
+ * Vertex-Aufruf der App unverändert an den Prüfstand-Vermittler (dev/vermittler/PruefstandVermittler.gs) schicken.
+ * Antwort des Vermittlers: {ok, code, text}; der Vertex-Code wird durchgereicht, damit die App ihre Fehlerwege wie in QAS nimmt.
+ */
+function viaVermittler(url, req, cacheDir) {
+  const key = process.env.PRUEFSTAND_VERMITTLER_SCHLUESSEL;
+  if (!key) throw new Error('PRUEFSTAND_VERMITTLER_SCHLUESSEL fehlt (Schlüssel aus pruefstandVermittlerEinrichten)');
+  const body = JSON.stringify({ schluessel: key, url, body: req.payload });
+  // Cache-Schlüssel ohne Geheimnis: Adresse + Anfrage der App
+  const id = crypto.createHash('sha256').update('vm\n' + url + '\n' + req.payload).digest('hex'), file = cacheDir && path.join(cacheDir, id.slice(0, 2), id + '.json');
+  if (file && fs.existsSync(file)) { STATS.cached += 1; return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  let r;
+  for (let n = 0; n < 6; n++) {
+    let out;
+    try {
+      // -L: Apps Script leitet die Antwort auf script.googleusercontent.com um (dann GET, so gewollt)
+      out = execFileSync('curl', ['-sS', '-L', '--max-time', '240', '-H', 'Content-Type: application/json', '--data-binary', '@-', '-w', '\n%{http_code}', process.env.PRUEFSTAND_VERMITTLER],
+        { input: body, maxBuffer: 64 << 20 }).toString();
+    } catch (e) { out = '\n599'; }
+    const cut = out.lastIndexOf('\n'), http = +out.slice(cut + 1) || 599;
+    let v = null;
+    try { v = JSON.parse(out.slice(0, cut)); } catch (e) { /* HTML-Fehlerseite o. ä. */ }
+    r = v && typeof v.code === 'number' ? { code: v.code, text: String(v.text || '') } : { code: http === 200 ? 502 : http, text: out.slice(0, Math.min(cut, 300)) };
+    if (r.code === 401 || (r.code === 400 && !(v && v.ok))) throw new Error('Vermittler lehnt ab: HTTP ' + r.code + ' ' + r.text.slice(0, 200));
+    if (r.code !== 429 && r.code < 500) break;
+    STATS.retries += 1;
+    execFileSync('sleep', [String(Math.min(60, 4 * Math.pow(2, n)))]);
+  }
+  STATS.calls += 1;
+  if (r.code === 200) {
+    try { const u = JSON.parse(r.text).usageMetadata || {}; STATS.inTok += u.promptTokenCount || 0; STATS.outTok += u.candidatesTokenCount || 0; } catch (e) { /* egal */ }
+    if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(r)); }
+  }
+  return r;
+}
+
+/**
+ * Anderes Sprachmodell über eine OpenAI-kompatible Chat-Schnittstelle (Mistral, Groq, Cerebras, NVIDIA, OpenRouter).
+ * Umgebung: MISTRAL_API_KEY (dann Mistral mit mistral-medium-latest) oder PRUEFSTAND_LLM_URL + PRUEFSTAND_LLM_KEY + PRUEFSTAND_LLM_MODELL.
+ * Der Schlüssel darf auch in der Datei PRUEFSTAND_LLM_KEY_DATEI stehen (außerhalb des Repos).
+ */
+function llmAnbieter() {
+  const env = process.env;
+  let key = env.PRUEFSTAND_LLM_KEY || env.MISTRAL_API_KEY || '';
+  if (!key && env.PRUEFSTAND_LLM_KEY_DATEI && fs.existsSync(env.PRUEFSTAND_LLM_KEY_DATEI)) key = fs.readFileSync(env.PRUEFSTAND_LLM_KEY_DATEI, 'utf8').trim();
+  if (!key) return null;
+  return { key, url: env.PRUEFSTAND_LLM_URL || 'https://api.mistral.ai/v1/chat/completions', model: env.PRUEFSTAND_LLM_MODELL || 'mistral-medium-latest' };
+}
+
+/** Gemini-Anfrage der App → Chat-Anfrage (reine Funktion, getestet). */
+function geminiZuChat(payload, model) {
+  const g = JSON.parse(payload), cfg = g.generationConfig || {}, text = (c) => (c.parts || []).map((p) => p.text || '').join('');
+  const messages = [];
+  if (g.systemInstruction) messages.push({ role: 'system', content: text(g.systemInstruction) });
+  (g.contents || []).forEach((c) => messages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: text(c) }));
+  const out = { model, messages, temperature: typeof cfg.temperature === 'number' ? cfg.temperature : 0.2 };
+  if (cfg.maxOutputTokens) out.max_tokens = cfg.maxOutputTokens;
+  if (cfg.responseMimeType === 'application/json') out.response_format = { type: 'json_object' };
+  return out;
+}
+
+/** Chat-Antwort → Gemini-Antwort, damit die App sie wie von Vertex liest (reine Funktion, getestet). */
+function chatZuGemini(text) {
+  const d = JSON.parse(text), ch = (d.choices || [])[0] || {}, u = d.usage || {};
+  const fin = { stop: 'STOP', length: 'MAX_TOKENS', content_filter: 'SAFETY' }[ch.finish_reason] || 'STOP';
+  return JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: String((ch.message && ch.message.content) || '') }] }, finishReason: fin }],
+    usageMetadata: { promptTokenCount: u.prompt_tokens || 0, candidatesTokenCount: u.completion_tokens || 0 } });
+}
+
+let LLM_HDR = null;
+function viaChat(req, cacheDir) {
+  const a = llmAnbieter(), body = JSON.stringify(geminiZuChat(req.payload, a.model));
+  const id = crypto.createHash('sha256').update(a.url + '\n' + body).digest('hex'), file = cacheDir && path.join(cacheDir, id.slice(0, 2), id + '.json');
+  if (file && fs.existsSync(file)) { STATS.cached += 1; return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  if (!LLM_HDR) {
+    LLM_HDR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ps-')), 'h');
+    fs.writeFileSync(LLM_HDR, 'Authorization: Bearer ' + a.key + '\nContent-Type: application/json\n', { mode: 0o600 });
+  }
+  let r;
+  for (let n = 0; n < 8; n++) {
+    let out;
+    try {
+      out = execFileSync('curl', ['-sS', '--max-time', '240', '-H', '@' + LLM_HDR, '--data-binary', '@-', '-w', '\n%{http_code}', a.url], { input: body, maxBuffer: 64 << 20 }).toString();
+    } catch (e) { out = '\n599'; }
+    const cut = out.lastIndexOf('\n');
+    r = { code: +out.slice(cut + 1) || 599, text: out.slice(0, cut) };
+    if (r.code !== 429 && r.code < 500) break;
+    STATS.retries += 1;
+    execFileSync('sleep', [String(Math.min(60, 2 * Math.pow(2, n)) + Math.random() * 2)]);
+  }
+  STATS.calls += 1;
+  if (r.code !== 200) { process.stderr.write('Sprachmodell HTTP ' + r.code + ': ' + r.text.slice(0, 200) + '\n'); return r; }
+  try { r = { code: 200, text: chatZuGemini(r.text) }; } catch (e) { return { code: 502, text: 'Antwort nicht lesbar' }; }
+  try { const u = JSON.parse(r.text).usageMetadata; STATS.inTok += u.promptTokenCount; STATS.outTok += u.candidatesTokenCount; } catch (e) { /* egal */ }
+  if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(r)); }
+  return r;
+}
+
 /** Vertex-Aufrufe der App in Aufrufe der Gemini API übersetzen. */
 function vertex(url, req, cacheDir) {
   if (process.env.PRUEFSTAND_ATTRAPPE) return attrappe(url, req); // nur zum Prüfen des Prüfstands ohne Schlüssel
+  if (process.env.PRUEFSTAND_VERMITTLER) return viaVermittler(url, req, cacheDir); // Vertex wie in QAS, über die Apps-Script-Web-App
   const map = JSON.parse(process.env.PRUEFSTAND_MODELLE || '{}');
   let m = /models\/([^:/]+):generateContent$/.exec(url);
+  if (m && llmAnbieter()) return viaChat(req, cacheDir); // anderes Sprachmodell (OpenAI-kompatibel), Einbettungen bleiben Gemini
   if (m) {
     const model = map[m[1]] || m[1];
     const r = post(API + model + ':generateContent', req.payload, cacheDir);
@@ -258,4 +358,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { vertex, issue, runtime, runCase, report, loadWorld };
+module.exports = { vertex, issue, runtime, runCase, report, loadWorld, geminiZuChat, chatZuGemini };
