@@ -413,7 +413,7 @@ function psParts_(items, ticket, whole) {
     n.gp = whole.checked || 0; n.gx = (whole.context_no || []).length; n.gd = whole.dup ? 1 : 0;
     n.gg = (whole.context_no || []).some(function (x) { return gold[norm(x)]; }) ? 1 : 0;
     // gq Treffer der Ganzprüfung ohne wörtlichen Beleg (verworfen), gu Teil-Treffer ohne Ganzprüfung (zählen nicht), gi fast ein Duplikat (gemeldet, aber ein Teil nur teilweise)
-    n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0; n.gz = whole.denied ? 1 : 0;
+    n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0; n.gz = whole.denied ? 1 : 0; n.gs = (whole.context_strict || []).length; // gs: von der Gegenprobe des Zusammenhangs gestrichen
     var qw = whole.quote_why || {}; n.qs = qw.stuecke || 0; n.qk = qw.kurz || 0; n.qu = qw.umgestellt || 0; n.qf = qw.frei || 0; // Beleg verworfen: Stücke, kurz, umgestellt, frei formuliert
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
@@ -538,7 +538,7 @@ function pruefsatzAuswerten() {
       var rs = gp.filter(function (r) { return r.art === a; }), sum = function (k) { return rs.reduce(function (x, r) { return x + (r.parts[k] || 0); }, 0); };
       if (!rs.length) return;
       L.push('  ' + a + ': gelaufen bei ' + rs.filter(function (r) { return r.parts.gp > 0; }).length + ' von ' + rs.length + ' Wünschen, ' + sum('gp') + ' Tickets geprüft, ' + sum('gx') +
-        ' wegen anderem Zusammenhang gestrichen; Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi') + '; von der zweiten Prüfung abgelehnt ' + sum('gz'));
+        ' wegen anderem Zusammenhang gestrichen (davon erst von der Gegenprobe ' + sum('gs') + '); Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi') + '; von der zweiten Prüfung abgelehnt ' + sum('gz'));
       L.push('    Treffer der Ganzprüfung ohne wörtlichen Beleg verworfen: ' + sum('gq') + '; Teil-Treffer ohne Ganzprüfung (zählen nicht): ' + sum('gu'));
       L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs'));
     });

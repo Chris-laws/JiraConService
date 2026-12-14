@@ -497,6 +497,17 @@ var RQ_WHOLE_STRICT_ = 'Zweite, strenge Prüfung: Eine erste Prüfung hält den 
   'dagegen spricht: eine Anforderung, Bedingung, Schwelle, Rolle, ein Land oder ein Gegenstand des Wunsches, die das Ticket nicht enthält, ' +
   'oder eine andere Richtung des Ablaufs. Findest du so etwas, gehört es in "extra" und "duplicate" ist false.\n\n';
 
+// Gegenprobe des Zusammenhangs, bevor ein Ticket Teile eines Wunsches belegt (QAS 14.12.2026: bei irreführenden Wünschen – andere
+// Sache, gleiche Fachwörter – belegte das Ursprungsticket 9 von 42 Teile, 40 % fachfremde Belege; die erste Prüfung sah denselben
+// Zusammenhang). Eine zweite Prüfung desselben Tickets sucht gezielt nach dem Unterschied; sagt sie „anderer Zusammenhang“, fällt das Ticket weg.
+var RQ_WHOLE_CTX_ = 'Gegenprobe des Zusammenhangs: Eine erste Prüfung meint, Wunsch und Ticket betreffen denselben Gegenstand im selben ' +
+  'Ablauf. Prüfe das kritisch. same_context ist false, wenn das Ticket eine andere Sache meint: ein anderes Fachgebiet, einen anderen ' +
+  'Gegenstand (andere Maske, anderer Bericht, andere Datenart, anderer Prozessschritt) oder einen anderen Ablauf. Gleiche Fachwörter, ' +
+  'dasselbe System oder dieselbe Art von Funktion (Export, Warnung, Sperre, Liste) machen es nicht gleich. Betrifft das Ticket denselben ' +
+  'Gegenstand im selben Ablauf, verlangt aber mehr oder weniger, andere Rollen, Länder oder Schwellen, bleibt same_context true; der ' +
+  'Unterschied gehört in parts oder extra.\n\n';
+var RQ_WHOLE_CTX_MAX_ = RQ_WHOLE_MAX_; // jedes Ticket mit Teil-Treffern bekommt die Gegenprobe (sonst rückt ein ungeprüftes nach); ein Aufruf je Ticket, gebündelt
+
 /**
  * Beleg der Ganzprüfung: jedes Stück des Zitats (getrennt durch …, ... oder […]) steht Wort für Wort in dieser Reihenfolge im Ticket.
  * Satzzeichen, Tabellenstriche und Groß-/Kleinschreibung zählen nicht (aus „Max. Menge | 6 Wochen“ zitiert das Modell
@@ -565,10 +576,10 @@ function rqQuoteRuns_(all, h) {
  * Liefert je Ticket {k, row, ctx (true/false), parts: [{v, quote}], extra: [..], dup} oder null bei unbrauchbarer Antwort.
  */
 function rqWhole_(c, parts, rows, full, wish, strict) {
-  var nonce = promptNonce_(strict ? 'H' : 'G'), main = String((parts[0] && parts[0].main) || '').trim() || '-';
+  var nonce = promptNonce_(strict === 'ctx' ? 'K' : strict ? 'H' : 'G'), main = String((parts[0] && parts[0].main) || '').trim() || '-';
   var list = parts.map(function (p, i) { return (i + 1) + '. ' + p.text; }).join('\n');
   var prompts = rows.map(function (r) {
-    return (strict ? RQ_WHOLE_STRICT_ : '') + fill_(RQ_WHOLE_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main), parts: redact(list), id: redact(r.doc_id),
+    return (strict === 'ctx' ? RQ_WHOLE_CTX_ : strict ? RQ_WHOLE_STRICT_ : '') + fill_(RQ_WHOLE_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main), parts: redact(list), id: redact(r.doc_id),
       title: redact(String(r.title || '')), ticket: redact(String(full[r.source + ':' + r.doc_id]).replace(/\s+/g, ' ').trim().slice(0, RQ_ANCHOR_CHARS_)), nonce: redact(nonce) });
   });
   var got = c.llm.generateAll ? c.llm.generateAll(prompts, true, { fast: false }) : prompts.map(function (q) { try { return c.llm.generate(q, true, { fast: false }); } catch (e) { return e; } });
@@ -755,6 +766,27 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         var sc = function (w) { return w.parts.reduce(function (x, q) { return x + rank[q.v]; }, 0); };
         return sc(b) - sc(a);
       });
+      var dupT = good.filter(function (g) {
+        var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
+        // nennt die erste Prüfung trotz „Duplikat“ einen Zusatz, entscheidet die zweite, strenge Prüfung (sie darf keinen finden)
+        return g.dup && hit === parts.length && ident === parts.length;
+      })[0];
+      // zweite, strenge Prüfung desselben Tickets: nur wenn auch sie nichts findet, gilt „gibt es schon“ (Ausfall = nicht bestätigt)
+      var wAgain = null, wDenied = '';
+      if (dupT) {
+        wAgain = rqWhole_(c, parts, [dupT.row], matches.full, text, true)[0];
+        if (!wAgain || !wAgain.ctx || !wAgain.dup || wAgain.extra.length || wAgain.parts.some(function (q) { return q.v !== 'identisch'; })) { wDenied = dupT.row.doc_id; dupT = null; }
+      }
+      // Gegenprobe des Zusammenhangs für die Tickets, die sonst Teile belegen (das bestätigte Duplikat hat sie mit der strengen Prüfung schon)
+      var wCtxNo = [], wCtx = good.filter(function (g) { return g !== dupT && g.parts.some(function (q) { return q.v !== 'fehlt'; }); }).slice(0, RQ_WHOLE_CTX_MAX_);
+      if (wCtx.length) {
+        var wCtxRes = rqWhole_(c, parts, wCtx.map(function (g) { return g.row; }), matches.full, text, 'ctx');
+        wCtx.forEach(function (g, n) {
+          var r2 = wCtxRes[n];
+          if (r2 && r2.ctx === false) { g.ctx = false; g.ctx2 = true; wCtxNo.push(g.row.doc_id); } // Ausfall der Gegenprobe: das erste Urteil bleibt
+        });
+        good = good.filter(function (g) { return g.ctx; });
+      }
       var wLoose = 0, rowOf = function (it) { var f = null; matches.forEach(function (m) { if (!f && m && m.row && m.row.doc_id === it.ref.id && m.row.source === it.ref.source) f = m.row; }); return f; };
       items.forEach(function (it, i) {
         var k = it.ref ? it.ref.source + ':' + it.ref.id : '', w = k && wBy[k], best = null;
@@ -772,17 +804,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       });
       counts = { exists: 0, partial: 0, 'new': 0 };
       items.forEach(function (it) { counts[it.status] += 1; });
-      var was = overall, dupT = good.filter(function (g) {
-        var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
-        // nennt die erste Prüfung trotz „Duplikat“ einen Zusatz, entscheidet die zweite, strenge Prüfung (sie darf keinen finden)
-        return g.dup && hit === parts.length && ident === parts.length;
-      })[0];
-      // zweite, strenge Prüfung desselben Tickets: nur wenn auch sie nichts findet, gilt „gibt es schon“ (Ausfall = nicht bestätigt)
-      var wAgain = null, wDenied = '';
-      if (dupT) {
-        wAgain = rqWhole_(c, parts, [dupT.row], matches.full, text, true)[0];
-        if (!wAgain || !wAgain.ctx || !wAgain.dup || wAgain.extra.length || wAgain.parts.some(function (q) { return q.v !== 'identisch'; })) { wDenied = dupT.row.doc_id; dupT = null; }
-      }
+      var was = overall;
       // fast ein Duplikat: das Modell meldet es, aber mindestens ein Teil steht im Ticket nur teilweise (falsches „gibt es schon“ wiegt schwerer)
       var nearT = dupT || wDenied ? null : good.filter(function (g) {
         return g.dup && !g.extra.length && g.parts.every(function (q) { return q.v !== 'fehlt'; });
@@ -792,7 +814,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
         quote_why: wRes.reduce(function (o, w) { Object.keys(w.qwhy || {}).forEach(function (k) { o[k] = (o[k] || 0) + w.qwhy[k]; }); return o; }, {}),
         tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup }; }),
-        near: nearT ? nearT.row.doc_id : '', denied: wDenied };
+        near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
         overall.state = 'abgedeckt';

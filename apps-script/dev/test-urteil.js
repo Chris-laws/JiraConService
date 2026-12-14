@@ -444,6 +444,48 @@ module.exports = function (test) {
     assert.ok(/verlangt mehr \(zusätzlich/.test(r.overall.label), r.overall.label);
   });
 
+  test('Gegenprobe des Zusammenhangs: Ticket mit Teil-Treffern fällt weg, wenn die strenge Prüfung „anderer Zusammenhang“ sagt; Ausfall lässt das erste Urteil; bestätigtes Duplikat braucht sie nicht', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    const Q9 = 'Der Safety Stock wird je Store für O+G gepflegt.', Q9b = 'Die Pflege erfolgt im Dispo-System.';
+    const r9 = { source: 'jira', doc_id: 'ADFCR-9', title: 'Sicherheitsbestand O+G', heading: '', text: 'x' };
+    rt.rqMatchLlm_ = () => { const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object'] }, { verdict: 'fehlt', row: null, quote: '' }]; out.missing = []; out.full = { 'jira:ADFCR-9': Q9 + ' ' + Q9b }; return out; };
+    const ok = (p2, dup) => ({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q9 }, p2], extra: [], duplicate: !!dup });
+    let first, ctx, ctxCalls = 0;
+    c.llm = { available: true, generate: (prompt) => {
+      if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
+      if (/^Gegenprobe des Zusammenhangs/.test(prompt)) { ctxCalls += 1; assert.ok(/Hauptgegenstand des Wunsches: Kassenbon/.test(prompt)); return typeof ctx === 'string' ? ctx : JSON.stringify(ctx); }
+      return JSON.stringify(first);
+    } };
+    const parts = [{ text: 'Kassenbon zeigt den Sicherheitsbestand', fields: {}, main: 'Kassenbon' }, { text: 'Anzeige an der Kasse', fields: {}, main: 'Kassenbon' }];
+    const run = () => rt.requirementsAnalyse_(c, 'Wunsch: Kassenbon soll den Safety Stock je Store zeigen.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
+    // 1. erste Prüfung: gleicher Zusammenhang, ein Teil belegt; Gegenprobe: anderer Zusammenhang → Ticket fällt weg, Wunsch neu
+    first = ok({ part: 2, verdict: 'fehlt', quote: '' });
+    ctx = { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false };
+    let r = run();
+    assert.strictEqual(ctxCalls, 1);
+    assert.strictEqual(r.items[0].verdict, 'kein_treffer', JSON.stringify(r.items[0]));
+    assert.strictEqual(r.items[0].why, 'anderer Zusammenhang');
+    assert.strictEqual(r.items[0].ref, null, 'das fremde Ticket taucht nicht auf');
+    assert.strictEqual(r.overall.state, 'neu', JSON.stringify(r.overall));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.context_strict)), ['ADFCR-9']);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.context_no)), ['ADFCR-9']);
+    // 2. Gegenprobe bestätigt: Treffer bleibt, teilweise
+    ctx = first;
+    r = run();
+    assert.strictEqual(r.items[0].verdict, 'identisch');
+    assert.strictEqual(r.overall.state, 'teilweise');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.context_strict)), []);
+    // 3. Gegenprobe fällt aus (kein JSON): das erste Urteil bleibt
+    ctx = 'kein JSON';
+    assert.strictEqual(run().items[0].verdict, 'identisch');
+    // 4. bestätigtes Duplikat (zweite strenge Prüfung bestanden): keine Gegenprobe nötig
+    first = ok({ part: 2, verdict: 'identisch', quote: Q9b }, true);
+    ctxCalls = 0;
+    r = run();
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(ctxCalls, 0);
+  });
+
   test('Ganzprüfung: die ersten zwei Tickets der Trefferliste werden immer geprüft, auch wenn kein Teil sie nennt (Text wird nachgeladen)', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const Q7 = 'Der Safety Stock wird je Store für O+G gepflegt.';
