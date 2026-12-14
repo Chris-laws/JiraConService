@@ -8417,7 +8417,7 @@ var PS_STAGE_MS_ = 240 * 1000; // so lange startet eine Etappe neue Prüfungen (
 var PS_STALL_ = 3;       // so viele Etappen ohne eine einzige geprüfte Zeile: anhalten (KI oder Speicher nicht erreichbar)
 var PS_TRUTH_ = ['gibt es schon', 'teilweise', 'neu'];
 var PS_COLS_ = ['Fall', 'Art', 'Wunsch', 'Ausgeblendet', 'Richtiges Urteil', 'Richtiges Ticket', 'Wahrheit von', 'Notiz',
-  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am', 'App-Teile'];
+  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am', 'App-Teile', 'App-Tickets 6–10'];
 var PS_C_ = {}; // Spaltennummer (ab 0) je Name
 PS_COLS_.forEach(function (n, i) { PS_C_[n] = i; });
 var PS_ART_ = { pair: 'Jira-Duplikat', neu: 'Ticket als neuer Wunsch', own: 'Echter Wunsch', eigen: 'Ticket wie es ist', zusatz: 'Ticket plus Zusatz',
@@ -8572,14 +8572,13 @@ function pruefsatzAnlegen() {
 }
 
 /** Im Editor ausführen: die App prüft jede Zeile mit Wunsch, die noch kein App-Urteil hat. Läuft in Etappen weiter. */
-function pruefsatzPruefen() { psClearStall_(); return psRun_(); } // setzt die zuletzt angelegte Tabelle fort (schaltet nicht um)
+function pruefsatzPruefen() { return psStart_(); } // setzt die zuletzt angelegte Tabelle fort (schaltet nicht um)
 /** Im Editor ausführen (nach einem neuen Paket): alle App-Ergebnisse löschen und neu prüfen. Die Wahrheit bleibt. */
 function pruefsatzNeuPruefen() {
   var sh = psSheet_(buildContainer(), false);
   if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
   sh.getRange(2, PS_C_['App-Urteil'] + 1, sh.getLastRow() - 1, PS_COLS_.length - PS_C_['App-Urteil']).clearContent();
-  psClearStall_();
-  return psRun_();
+  return psStart_();
 }
 /**
  * Im Editor ausführen (nach jedem neuen Paket): legt „Prüfsatz automatisch“ neu an, mit Wahrheit aus den Tickets und
@@ -8644,11 +8643,24 @@ function psAuto_(size, quick) {
   var count = function (art) { return rows.filter(function (r) { return r[PS_C_.Art] === art; }).length; };
   Logger.log((quick ? 'Richtungstest Runde ' + round : 'Prüfsatz automatisch') + ': ' + rows.length + ' Fälle (' + [PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz, PS_ART_.neu, PS_ART_.vdup, PS_ART_.vplus, PS_ART_.vrel, PS_ART_.vfar].filter(count).map(function (a) { return count(a) + ' ' + a; }).join(', ') +
     '), Train ' + rows.filter(function (r) { return r[PS_C_.Notiz] === 'Train'; }).length + ', Test ' + rows.filter(function (r) { return r[PS_C_.Notiz] === 'Test'; }).length + '. ' + sh.getParent().getUrl());
-  psClearStall_();
-  return psRun_();
+  return psStart_();
 }
 
-function psMark_(m) { try { PropertiesService.getScriptProperties().setProperty('PRUEFSATZ_ETAPPE', JSON.stringify(m)); } catch (e) { /* Anzeige, nie ein Grund zum Abbruch */ } }
+/*
+ * Parallel prüfen (Chris 14.12.2026: „schnellere Ergebnisse, keine Durchläufe über Stunden“): PS_WORKERS_ Stränge prüfen gleichzeitig,
+ * Strang w nimmt jede PS_WORKERS_-te Zeile ab Zeile w. Die Script-Sperre hält ein Strang nur zum Lesen und Schreiben der Tabelle,
+ * nie während der Prüfung: so laufen die Stränge nebeneinander, und Abgleich oder Testläufe blockieren weiter den Start.
+ * Strang 0 läuft sofort im Editor, die übrigen starten über eigene Zeitauslöser (pruefsatzWeiter1 …).
+ */
+var PS_WORKERS_ = 4;
+function psStart_() {
+  for (var w = 0; w < PS_WORKERS_; w++) { psClearStall_(w); if (w) psNext_(true, 1000, w); }
+  return psRun_(0);
+}
+function psHandler_(w) { return 'pruefsatzWeiter' + (w ? String(w) : ''); }
+function psKey_(name, w) { return name + (w ? '_' + w : ''); }
+
+function psMark_(m, w) { try { PropertiesService.getScriptProperties().setProperty(psKey_('PRUEFSATZ_ETAPPE', w), JSON.stringify(m)); } catch (e) { /* Anzeige, nie ein Grund zum Abbruch */ } }
 
 /**
  * Stand des laufenden Prüfsatzes, jederzeit aufrufbar (wartet auf keine Sperre, ändert nichts): wie viele Fälle geprüft sind,
@@ -8671,49 +8683,59 @@ function pruefsatzStatus() {
     });
     lines.push('Geprüft: ' + done + ' von ' + total + ' Fällen, offen ' + (total - done) + (last ? '. Letztes Urteil vor ' + mins(last) : '. Noch kein Urteil eingetragen') + '.');
   }
-  var m = null;
-  try { m = JSON.parse(props.getProperty('PRUEFSATZ_ETAPPE') || 'null'); } catch (e) { m = null; }
-  if (!m) lines.push('Etappe: seit diesem Paket hat noch keine gearbeitet.');
-  else if (m.end) lines.push('Letzte Etappe: beendet vor ' + mins(m.end) + (m.error ? ' mit Fehler: ' + m.error : ', ' + m.done + ' geprüft' + (m.failed ? ', ' + m.failed + ' nicht erreichbar' : '') + ', ' + m.open + ' offen') + '.');
-  else if (now - m.start > 7 * 60 * 1000) lines.push('Letzte Etappe: vor ' + mins(m.start) + ' gestartet und ohne Abschluss geendet (6-Minuten-Grenze)' + (m.fall ? ', zuletzt bei Fall ' + m.fall : '') + '.');
-  else lines.push('Etappe LÄUFT seit ' + mins(m.start) + (m.fall ? ', arbeitet an Fall ' + m.fall + ' seit ' + mins(m.since) : ', bereitet vor') + '.');
-  var planned = ScriptApp.getProjectTriggers().filter(function (tr) { return tr.getHandlerFunction() === 'pruefsatzWeiter'; }).length;
-  lines.push(planned ? 'Folgelauf: geplant (pruefsatzWeiter startet von selbst).' : 'Folgelauf: keiner geplant' + (m && !m.end && now - m.start <= 7 * 60 * 1000 ? '.' : '. Wenn noch Fälle offen sind: Pruefsatz.gs → pruefsatzPruefen.'));
-  var idle = Number(props.getProperty('PRUEFSATZ_LEER') || 0);
-  if (idle) lines.push('Etappen ohne Fortschritt in Folge: ' + idle + ' (bei ' + PS_STALL_ + ' hält der Lauf an).');
+  for (var w = 0; w < PS_WORKERS_; w++) {
+    var m = null, pre = PS_WORKERS_ > 1 ? 'Strang ' + (w + 1) + ': ' : '';
+    try { m = JSON.parse(props.getProperty(psKey_('PRUEFSATZ_ETAPPE', w)) || 'null'); } catch (e) { m = null; }
+    if (!m) lines.push(pre + 'Etappe: seit diesem Paket hat noch keine gearbeitet.');
+    else if (m.end) lines.push(pre + 'Letzte Etappe: beendet vor ' + mins(m.end) + (m.error ? ' mit Fehler: ' + m.error : ', ' + m.done + ' geprüft' + (m.failed ? ', ' + m.failed + ' nicht erreichbar' : '') + ', ' + m.open + ' offen') + '.');
+    else if (now - m.start > 7 * 60 * 1000) lines.push(pre + 'Letzte Etappe: vor ' + mins(m.start) + ' gestartet und ohne Abschluss geendet (6-Minuten-Grenze)' + (m.fall ? ', zuletzt bei Fall ' + m.fall : '') + '.');
+    else lines.push(pre + 'Etappe LÄUFT seit ' + mins(m.start) + (m.fall ? ', arbeitet an Fall ' + m.fall + ' seit ' + mins(m.since) : ', bereitet vor') + '.');
+    var idle = Number(props.getProperty(psKey_('PRUEFSATZ_LEER', w)) || 0);
+    if (idle) lines.push(pre + 'Etappen ohne Fortschritt in Folge: ' + idle + ' (bei ' + PS_STALL_ + ' hält der Strang an).');
+  }
+  var planned = ScriptApp.getProjectTriggers().filter(function (tr) { return /^pruefsatzWeiter\d*$/.test(tr.getHandlerFunction()); }).length;
+  lines.push(planned ? 'Folgelauf: geplant (pruefsatzWeiter startet von selbst' + (planned > 1 ? ', ' + planned + ' Stränge' : '') + ').' : 'Folgelauf: keiner geplant. Wenn noch Fälle offen sind: Pruefsatz.gs → pruefsatzPruefen.');
   var text = lines.join('\n');
   Logger.log(text);
   return text;
 }
 
 /** Folgeetappe (Zeitauslöser). */
-function pruefsatzWeiter() { return psRun_(); }
+function pruefsatzWeiter() { return psRun_(0); }
+function pruefsatzWeiter1() { return psRun_(1); }
+function pruefsatzWeiter2() { return psRun_(2); }
+function pruefsatzWeiter3() { return psRun_(3); }
 
-function psClearStall_() { PropertiesService.getScriptProperties().deleteProperty('PRUEFSATZ_LEER'); }
+function psClearStall_(w) { PropertiesService.getScriptProperties().deleteProperty(psKey_('PRUEFSATZ_LEER', w)); }
 var PS_GUARD_MS_ = 7 * 60 * 1000; // Ersatz-Folgelauf: erst nach der 6-Minuten-Grenze, nie neben der laufenden Etappe
-function psNext_(again, delayMs) {
-  ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === 'pruefsatzWeiter') ScriptApp.deleteTrigger(tr); });
-  if (again) ScriptApp.newTrigger('pruefsatzWeiter').timeBased().after(delayMs || 60 * 1000).create();
+function psNext_(again, delayMs, w) {
+  var fn = psHandler_(w);
+  ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === fn) ScriptApp.deleteTrigger(tr); });
+  if (again) ScriptApp.newTrigger(fn).timeBased().after(delayMs || 60 * 1000).create();
 }
 
-function psRun_() {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) { Logger.log('Prüfsatz: gerade läuft eine andere Funktion des Projekts (Etappe, Abgleich oder Testlauf). Nächster Versuch in einer Minute, nichts von Hand starten.'); psNext_(true); return { busy: true }; }
+function psRun_(w) {
+  w = Number(w) || 0;
+  var lock = LockService.getScriptLock(), held = false;
+  if (!lock.tryLock(30000)) { Logger.log('Prüfsatz: gerade läuft eine andere Funktion des Projekts (Etappe, Abgleich oder Testlauf). Nächster Versuch in einer Minute, nichts von Hand starten.'); psNext_(true, 0, w); return { busy: true }; }
+  held = true;
   try {
     var c = buildContainer(), sh = psSheet_(c, false), started = Date.now();
-    psMark_({ start: started });
+    psMark_({ start: started }, w);
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)
-    psNext_(true, PS_GUARD_MS_); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
+    psNext_(true, PS_GUARD_MS_, w); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
     var ovOn = !!ovActiveCfg_(c);
     if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
     var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues(), done = 0, failed = 0, open = 0;
+    lock.releaseLock(); held = false; // geprüft wird ohne Sperre, damit die anderen Stränge gleichzeitig arbeiten
     for (var i = 0; i < data.length; i++) {
       var r = data[i], wish = String(r[PS_C_.Wunsch] || '').trim();
+      if (i % PS_WORKERS_ !== w) continue; // Zeilen der anderen Stränge
       if (!wish || String(r[PS_C_['App-Urteil']] || '')) continue;
       if ((done + failed > 0 && Date.now() - started > PS_STAGE_MS_) || (failed >= 2 && !done)) { open += 1; continue; } // mindestens eine Zeile je Etappe; KI zweimal nicht erreichbar: Rest später
       var hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
       var out;
-      psMark_({ start: started, fall: String(r[PS_C_.Fall] || ''), since: Date.now() });
+      psMark_({ start: started, fall: String(r[PS_C_.Fall] || ''), since: Date.now() }, w);
       try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide }); } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc;
         failed += 1; open += 1;
@@ -8729,32 +8751,36 @@ function psRun_() {
       var hits = out.hits || [], key = function (h) { return h ? h.id : ''; };
       var quote = (out.points.items || []).filter(function (it) { return it.ref && it.ref.quote; }).map(function (it) { return it.ref.id + ': „' + it.ref.quote + '“'; })[0] || '';
       var res = [psAppTruth_(out.verdict.state), key(hits[0]), hits.slice(1, 5).map(key).join(', '), out.verdict.label || '', quote.slice(0, 500), new Date(),
-        psParts_(out.points.items || [], String(r[PS_C_['Richtiges Ticket']] || ''), out.points.overall && out.points.overall.whole)];
+        psParts_(out.points.items || [], String(r[PS_C_['Richtiges Ticket']] || ''), out.points.overall && out.points.overall.whole), hits.slice(5, 10).map(key).join(', ')];
+      // Schreiben unter der Sperre; belegt sie gerade etwas Langes (Abgleich), bleibt die Zeile offen und kommt in der nächsten Etappe
+      if (!lock.tryLock(60000)) { open += 1; continue; }
+      held = true;
       // Menschen arbeiten parallel in der Tabelle (sortieren, Zeilen einfügen): Zeile über die Fallnummer finden
       var at = i + 2, fall = String(r[PS_C_.Fall] || '');
       if (fall && String(sh.getRange(at, PS_C_.Fall + 1, 1, 1).getValues()[0][0]) !== fall) {
         var ids = sh.getRange(2, PS_C_.Fall + 1, sh.getLastRow() - 1, 1).getValues().map(function (x) { return String(x[0]); });
         at = ids.indexOf(fall) + 2;
-        if (at < 2) { open += 1; continue; }
       }
-      sh.getRange(at, PS_C_['App-Urteil'] + 1, 1, res.length).setValues([res]);
-      done += 1;
+      if (at >= 2) { sh.getRange(at, PS_C_['App-Urteil'] + 1, 1, res.length).setValues([res]); SpreadsheetApp.flush(); done += 1; } else open += 1;
+      lock.releaseLock(); held = false;
     }
-    SpreadsheetApp.flush();
-    var props = PropertiesService.getScriptProperties(), idle = done ? 0 : Number(props.getProperty('PRUEFSATZ_LEER') || 0) + 1;
-    props.setProperty('PRUEFSATZ_LEER', String(idle));
+    var props = PropertiesService.getScriptProperties(), idle = done ? 0 : Number(props.getProperty(psKey_('PRUEFSATZ_LEER', w)) || 0) + 1;
+    props.setProperty(psKey_('PRUEFSATZ_LEER', w), String(idle));
     var again = open > 0 && idle < PS_STALL_;
-    psNext_(again);
-    if (!open && psName_() === PS_AUTO_NAME_) Logger.log(pruefsatzAuswerten()); // automatischer Prüfsatz: am Ende selbst auswerten
-    Logger.log('Prüfsatz: ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
-      (again ? 'Nächste Etappe in einer Minute (pruefsatzWeiter).' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
-        : psName_() === PS_AUTO_NAME_ ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
-    psMark_({ end: Date.now(), done: done, failed: failed, open: open });
+    psNext_(again, 0, w);
+    // Ende: wertet aus, wer die letzte offene Zeile der ganzen Tabelle geschrieben hat
+    var left = open ? 1 : sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (x) { return String(x[PS_C_.Wunsch] || '').trim() && !String(x[PS_C_['App-Urteil']] || ''); }).length;
+    if (!left && done && psName_() === PS_AUTO_NAME_) { Logger.log(pruefsatzAuswerten()); Logger.log(anforderungsBenchmark()); } // automatischer Prüfsatz: am Ende selbst auswerten
+    Logger.log('Prüfsatz' + (PS_WORKERS_ > 1 ? ' Strang ' + (w + 1) : '') + ': ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
+      (again ? 'Nächste Etappe in einer Minute (' + psHandler_(w) + ').' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
+        : left ? 'Dieser Strang ist fertig, die anderen laufen noch (Pruefsatz.gs → pruefsatzStatus).'
+        : psName_() === PS_AUTO_NAME_ ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → anforderungsBenchmark oder pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
+    psMark_({ end: Date.now(), done: done, failed: failed, open: open }, w);
     return { done: done, failed: failed, open: open, again: again };
   } catch (err) {
-    psMark_({ end: Date.now(), error: String((err && err.message) || err).slice(0, 200) });
+    psMark_({ end: Date.now(), error: String((err && err.message) || err).slice(0, 200) }, w);
     throw err;
-  } finally { lock.releaseLock(); }
+  } finally { if (held) lock.releaseLock(); }
 }
 
 /**
@@ -8763,7 +8789,7 @@ function psRun_() {
  * drei Wörtern. Treffer heißt Urteil identisch oder teilweise.
  */
 function psParts_(items, ticket, whole) {
-  var gold = {}, n = { t: items.length, r: 0, rh: 0, g: 0, o: 0, k: 0 };
+  var gold = {}, n = { t: items.length, r: 0, rh: 0, g: 0, o: 0, k: 0, iu: 0, ii: 0, ig: 0, ia: 0 };
   var norm = function (x) { return String(x || '').replace(/^jira:/i, '').trim().toUpperCase(); };
   String(ticket).split(/[\s,;]+/).filter(Boolean).forEach(function (x) { gold[norm(x)] = true; });
   items.forEach(function (it) {
@@ -8772,6 +8798,9 @@ function psParts_(items, ticket, whole) {
     if (ref && hit) n.rh += 1;
     if (String(it.text || '').split(/\s+/).filter(Boolean).length <= 3) n.k += 1;
     if (hit && it.ref && gold[norm(it.ref.id)]) n.g += 1; else if (hit) n.o += 1;
+    // Umsetzungsstand der belegenden Quelle: iu umgesetzt, ii in Umsetzung, ig geplant, ia abgelehnt oder als Duplikat geschlossen
+    var st = hit && it.impl ? it.impl.state : '';
+    if (st) { var ik = { umgesetzt: 'iu', in_umsetzung: 'ii', geplant: 'ig', abgelehnt: 'ia', duplikat: 'ia' }[st]; if (ik) n[ik] += 1; }
   });
   // Ganzprüfung je Ticket: gp geprüfte Tickets, gx davon anderer Zusammenhang, gg das richtige Ticket war darunter (gestrichen), gd als Duplikat bestätigt
   if (whole) {
@@ -8916,6 +8945,111 @@ function pruefsatzAuswerten() {
     wrong.forEach(function (r) { var k = r.art + ': Wahrheit „' + r.truth + '“, App „' + r.app + '“, ' + r.why; cnt[k] = (cnt[k] || 0) + 1; });
     Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a] || (a < b ? -1 : 1); }).forEach(function (k) { L.push('  ' + cnt[k] + '× ' + k); });
   }
+  var text = L.join('\n');
+  Logger.log(text);
+  return text;
+}
+
+/*
+ * Anforderungs-Benchmark (Chris 14.12.2026): dieselben Testwünsche erneut prüfen und mit festen Kennzahlen auswerten.
+ * Pruefsatz.gs → anforderungsBenchmarkStart sichert die bisherigen Ergebnisse als eigenes Blatt in derselben Tabelle, leert nur die
+ * App-Spalten und prüft alle Wünsche neu (Etappen wie immer). Pruefsatz.gs → anforderungsBenchmark gibt die Kennzahlen aus (nur Zahlen).
+ * Variante verwandt hat keine eindeutige Wahrheit („neu“ oder „teilweise“ sind beide richtig): sie zählt nicht in Precision/Recall/F1,
+ * sondern getrennt („nie gibt es schon“). Die erwartete Antwort wird nie aus dem App-Urteil übernommen.
+ */
+function anforderungsBenchmarkStart() {
+  var c = buildContainer(), sh = psSheet_(c, false);
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell ausführen.');
+  var copy = sh.copyTo(sh.getParent());
+  copy.setName('Sicherung ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss").slice(0, 16).replace('T', ' '));
+  var first = PS_C_['App-Urteil'] + 1;
+  sh.getRange(1, first, 1, PS_COLS_.length - first + 1).setValues([PS_COLS_.slice(first - 1)]).setFontWeight('bold');
+  sh.getRange(2, first, sh.getLastRow() - 1, PS_COLS_.length - first + 1).clearContent();
+  SpreadsheetApp.flush();
+  Logger.log('Anforderungs-Benchmark: bisherige Ergebnisse gesichert als Blatt „' + copy.getName() + '“, ' + (sh.getLastRow() - 1) + ' Wünsche werden neu geprüft. ' +
+    'Stand: Pruefsatz.gs → pruefsatzStatus; am Ende steht die Auswertung im Protokoll (erneut: Pruefsatz.gs → anforderungsBenchmark).');
+  return psStart_();
+}
+
+/** Kennzahlen aus Zeilen [{art, truth, ticket, app, top: [10 Ids], parts}] (ohne Texte). */
+function psBench_(rows) {
+  var key = function (x) { return String(x || '').replace(/^jira:/i, '').trim().toUpperCase(); };
+  var out = { ret: null, cls: {}, macro: 0, rel: [0, 0], ev: [0, 0, 0], ctx: [0, 0, 0, 0], impl: { iu: 0, ii: 0, ig: 0, ia: 0 } };
+  // Retrieval und Ranking: Fälle mit bekanntem richtigem Ticket, deren Wahrheit nicht „neu“ ist
+  var withT = rows.filter(function (r) { return r.app && r.ticket && r.truth && r.truth !== 'neu' && r.art !== PS_ART_.vrel && r.art !== PS_ART_.vfar; });
+  if (withT.length) {
+    var h1 = 0, h5 = 0, h10 = 0, rec = 0, mrr = 0, ndcg = 0;
+    withT.forEach(function (r) {
+      var gold = {}, gn = 0;
+      String(r.ticket).split(/[\s,;]+/).filter(Boolean).forEach(function (x) { if (!gold[key(x)]) { gold[key(x)] = true; gn += 1; } });
+      var top = r.top.slice(0, 10).map(key), first = 0, found = 0, dcg = 0, seen = {};
+      top.forEach(function (k, i) { if (gold[k] && !seen[k]) { seen[k] = true; found += 1; dcg += 1 / (Math.log(i + 2) / Math.LN2); if (!first) first = i + 1; } });
+      var idcg = 0;
+      for (var i = 0; i < Math.min(gn, 10); i++) idcg += 1 / (Math.log(i + 2) / Math.LN2);
+      if (first === 1) h1 += 1;
+      if (first && first <= 5) h5 += 1;
+      if (first) { h10 += 1; mrr += 1 / first; }
+      rec += gn ? found / gn : 0; ndcg += idcg ? dcg / idcg : 0;
+    });
+    var n = withT.length;
+    out.ret = { n: n, h1: h1, h5: h5, h10: h10, rec: rec / n, mrr: mrr / n, ndcg: ndcg / n };
+  }
+  // Klassifikation je Urteil (ohne Variante verwandt): Precision, Recall, F1, Macro-F1
+  var lab = rows.filter(function (r) { return r.app && PS_TRUTH_.indexOf(r.truth) >= 0 && r.art !== PS_ART_.vrel; });
+  var f1s = [];
+  PS_TRUTH_.forEach(function (t) {
+    var tp = lab.filter(function (r) { return r.truth === t && r.app === t; }).length, said = lab.filter(function (r) { return r.app === t; }).length;
+    var real = lab.filter(function (r) { return r.truth === t; }).length, p = said ? tp / said : 0, rc = real ? tp / real : 0, f = p + rc ? 2 * p * rc / (p + rc) : 0;
+    out.cls[t] = { tp: tp, said: said, real: real, p: p, r: rc, f1: f };
+    if (real) f1s.push(f);
+  });
+  out.macro = f1s.length ? f1s.reduce(function (a, b) { return a + b; }, 0) / f1s.length : 0;
+  out.lab = lab.length;
+  var rel = rows.filter(function (r) { return r.app && r.art === PS_ART_.vrel; });
+  out.rel = [rel.filter(function (r) { return r.app !== 'gibt es schon'; }).length, rel.length];
+  // Belege: Anteil belegter Teile bei Wünschen, die es ganz oder teilweise gibt; davon im richtigen Ticket
+  rows.forEach(function (r) {
+    var p = r.parts;
+    if (!p || !r.app) return;
+    if (r.ticket && (r.truth === 'gibt es schon' || r.truth === 'teilweise') && r.art !== PS_ART_.vrel) { out.ev[0] += p.t || 0; out.ev[1] += (p.g || 0) + (p.o || 0); out.ev[2] += p.g || 0; }
+    // Kontext: fachfremde Belege = jeder belegte Teil eines irreführenden Wunsches; dazu Teile, die in einem anderen als dem richtigen Ticket belegt sind
+    if (r.art === PS_ART_.vfar) { out.ctx[0] += p.t || 0; out.ctx[1] += (p.g || 0) + (p.o || 0); }
+    else if (r.ticket && r.truth !== 'neu' && r.art !== PS_ART_.vrel) { out.ctx[2] += p.t || 0; out.ctx[3] += p.o || 0; }
+    ['iu', 'ii', 'ig', 'ia'].forEach(function (k) { out.impl[k] += p[k] || 0; });
+  });
+  return out;
+}
+
+/** Im Editor ausführen: Kennzahlen des Anforderungs-Benchmarks. Nur Zahlen, teilbar. */
+function anforderungsBenchmark() {
+  var sh = psSheet_(buildContainer(), false);
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → anforderungsBenchmarkStart ausführen.');
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim(); });
+  var split = function (v) { return String(v || '').split(/[\s,;]+/).filter(Boolean); };
+  var rows = data.map(function (r) {
+    return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), ticket: String(r[PS_C_['Richtiges Ticket']] || ''),
+      app: String(r[PS_C_['App-Urteil']] || ''), top: split(r[PS_C_['App-Ticket 1']]).slice(0, 1).concat(split(r[PS_C_['App-Tickets 2–5']]), split(r[PS_C_['App-Tickets 6–10']])),
+      half: String(r[PS_C_.Notiz] || ''), parts: psPartsRead_(r[PS_C_['App-Teile']]) };
+  });
+  var f = function (x) { return x.toFixed(3); }, pc = function (k, n) { return n ? k + '/' + n + ' (' + Math.round(100 * k / n) + ' %)' : '–'; };
+  var L = ['Anforderungs-Benchmark „' + psName_() + '“ (teilbar, ohne Firmendaten)'];
+  var one = function (name, rs) {
+    var b = psBench_(rs);
+    if (!rs.some(function (r) { return r.app; })) return;
+    L.push('', name + ': ' + rs.length + ' Fälle, ' + rs.filter(function (r) { return r.app; }).length + ' geprüft');
+    if (b.ret) L.push('  Retrieval (n=' + b.ret.n + '): Hit@1 ' + f(b.ret.h1 / b.ret.n) + ' • Hit@5 ' + f(b.ret.h5 / b.ret.n) + ' • Hit@10 ' + f(b.ret.h10 / b.ret.n) + ' • Recall@10 ' + f(b.ret.rec),
+      '  Ranking: MRR@10 ' + f(b.ret.mrr) + ' • nDCG@10 ' + f(b.ret.ndcg));
+    var lab = { 'gibt es schon': 'Vollständige Abdeckung', teilweise: 'Teilweise Abdeckung', neu: 'Neue Anforderungen' };
+    PS_TRUTH_.forEach(function (t) { var x = b.cls[t]; L.push('  ' + lab[t] + ' („' + t + '“): Precision ' + f(x.p) + ' (' + x.tp + '/' + x.said + ') • Recall ' + f(x.r) + ' (' + x.tp + '/' + x.real + ') • F1 ' + f(x.f1)); });
+    L.push('  Gesamtklassifikation: Macro-F1 ' + f(b.macro) + ' (n=' + b.lab + ', ohne Variante verwandt)');
+    if (b.rel[1]) L.push('  Variante verwandt nie „gibt es schon“: ' + pc(b.rel[0], b.rel[1]));
+    L.push('  Belege: belegte Teilanforderungen ' + pc(b.ev[1], b.ev[0]) + ', davon im richtigen Ticket ' + pc(b.ev[2], b.ev[0]));
+    L.push('  Kontext: fachfremde Belege bei irreführenden Wünschen ' + pc(b.ctx[1], b.ctx[0]) + ' (soll 0) • Teile in einem anderen als dem richtigen Ticket belegt ' + pc(b.ctx[3], b.ctx[2]));
+    var it = b.impl, ti = it.iu + it.ii + it.ig + it.ia;
+    L.push('  Umsetzung der belegenden Tickets (je belegtem Teil): umgesetzt ' + pc(it.iu, ti) + ' • in Umsetzung ' + pc(it.ii, ti) + ' • geplant ' + pc(it.ig, ti) + ' • abgelehnt ' + pc(it.ia, ti));
+  };
+  one('Alle', rows);
+  ['Train', 'Test'].forEach(function (h) { one(h, rows.filter(function (r) { return r.half === h; })); });
   var text = L.join('\n');
   Logger.log(text);
   return text;

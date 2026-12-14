@@ -12,6 +12,8 @@ function fakeSheet() {
     clear: () => { cells.length = 0; },
     setFrozenRows: () => {},
     getParent: () => ({ getUrl: () => sh.url }),
+    copies: [],
+    copyTo: () => { const copy = { cells: JSON.parse(JSON.stringify(cells)), name: '', setName: (n) => { copy.name = n; return copy; }, getName: () => copy.name }; sh.copies.push(copy); return copy; },
     getRange: (r, c, nr, nc) => ({
       setValues: (vals) => { vals.forEach((row, i) => { const at = r - 1 + i; while (cells.length <= at) cells.push([]); row.forEach((v, j) => { cells[at][c - 1 + j] = v; }); }); return { setFontWeight: () => {} }; },
       getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => { const v = (cells[r - 1 + i] || [])[c - 1 + j]; return v === undefined ? '' : v; })),
@@ -28,6 +30,7 @@ function psWorld() {
   rt.DriveStore.prototype.sheet_ = function (name, create) { if (!exists && !create) return null; exists = true; return { getSheets: () => [sh] }; };
   const chain = { requireValueInList: () => chain, setAllowInvalid: () => chain, build: () => ({}) };
   rt.SpreadsheetApp = { newDataValidation: () => chain, flush: () => {} };
+  rt.PS_WORKERS_ = 1; // Ablauf eines Strangs; parallel: eigener Test
   return { w, rt, sh };
 }
 
@@ -70,8 +73,8 @@ module.exports = function (test) {
       { text: 'Neue Auswertung', fields: { object: 'Auswertung' }, verdict: 'kein_treffer', ref: null }];
     rt.ragAnalyse_ = (c, text, modus, opts) => ({ verdict: { state: opts.exclude.length ? 'neu' : 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: parts } });
     // Aufteilen je Fall: Bezugsteil ohne Gegenstand, Treffer im richtigen und in einem fremden Ticket, nur Zahlen
-    assert.strictEqual(rt.psParts_(parts, 'ADFCR-1, ADFCR-2'), 't=3 r=1 rh=1 g=1 o=1 k=1');
-    assert.strictEqual(rt.psParts_(parts, ''), 't=3 r=1 rh=1 g=0 o=2 k=1');
+    assert.strictEqual(rt.psParts_(parts, 'ADFCR-1, ADFCR-2'), 't=3 r=1 rh=1 g=1 o=1 k=1 iu=0 ii=0 ig=0 ia=0');
+    assert.strictEqual(rt.psParts_(parts, ''), 't=3 r=1 rh=1 g=0 o=2 k=1 iu=0 ii=0 ig=0 ia=0');
     assert.strictEqual(JSON.stringify(rt.psPartsRead_('t=3 r=1 rh=1 g=0 o=2 k=1')), JSON.stringify({ t: 3, r: 1, rh: 1, g: 0, o: 2, k: 1 }));
     assert.strictEqual(rt.psPartsRead_(''), null);
     const r = rt.pruefsatzAutomatisch();
@@ -86,7 +89,7 @@ module.exports = function (test) {
     const by = (a) => rows.filter((x) => x[C.Art] === a);
     by('Ticket plus Zusatz').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(rt.EVAL_MUTATIONS_REAL_.some((m) => x[C.Wunsch].endsWith(m))); assert.strictEqual(x[C.Ausgeblendet], ''); });
     assert.ok(!arts.has('Zwei Tickets'), 'keine aneinandergeklebten Tickets (Chris 11.12.)');
-    rows.forEach((x) => { assert.ok(/^t=3 r=1 rh=1 g=[01] o=[12] k=1$/.test(x[C['App-Teile']]), 'App-Teile: ' + x[C['App-Teile']]); assert.ok(x[C.Wunsch].split(/\n\n/).length < 40); });
+    rows.forEach((x) => { assert.ok(/^t=3 r=1 rh=1 g=[01] o=[12] k=1 iu=0 ii=0 ig=0 ia=0$/.test(x[C['App-Teile']]), 'App-Teile: ' + x[C['App-Teile']]); assert.ok(x[C.Wunsch].split(/\n\n/).length < 40); });
     by('Ticket wie es ist').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.strictEqual(x[C.Ausgeblendet], ''); });
     by('Ticket als neuer Wunsch').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'neu'); assert.ok(x[C.Ausgeblendet]); });
     // dasselbe Ticket nie in beiden Hälften
@@ -117,7 +120,7 @@ module.exports = function (test) {
     assert.ok(qr.length >= 4 && qr.length % 4 === 0 && qr.length <= 60, 'Richtungstest: ' + qr.length);
     assert.strictEqual(qa('Variante Duplikat').length, qr.length / 4);
     qa('Variante Ticket plus Funktion').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(x[C['Richtiges Ticket']]); });
-    assert.ok(qr.every((x) => / gp=2 gx=1 gd=0 gg=0 gq=2 gu=1 gi=0 gz=1 qs=0 qk=0 qu=1 qf=1$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
+    assert.ok(qr.every((x) => / iu=\d+ ii=\d+ ig=\d+ ia=\d+ gp=2 gx=1 gd=0 gg=0 gq=2 gu=1 gi=0 gz=1 qs=0 qk=0 qu=1 qf=1$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
     qa('Variante Duplikat').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.ok(x[C['Richtiges Ticket']]); assert.strictEqual(x[C.Ausgeblendet], ''); });
     qa('Variante verwandt').concat(qa('Variante irreführend')).forEach((x) => assert.strictEqual(x[C['Richtiges Urteil']], 'neu'));
     qr.forEach((x) => { assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch'); assert.ok(/^R\d+-\d{3}$/.test(x[C.Fall])); assert.ok(x[C['App-Urteil']]); });
@@ -193,6 +196,34 @@ module.exports = function (test) {
     assert.strictEqual(r3.again, false); assert.ok(r3.open > 0);
   });
 
+  test('Prüfsatz parallel: vier Stränge teilen die Zeilen, prüfen ohne Sperre, schreiben unter der Sperre; Auswertung erst, wenn alle fertig sind', () => {
+    const { rt, sh } = psWorld();
+    rt.pruefsatzAnlegen();
+    rt.PS_WORKERS_ = 4;
+    let held = false;
+    rt.LockService = { getScriptLock: () => ({ tryLock: () => { if (held) return false; held = true; return true; }, releaseLock: () => { held = false; } }) };
+    const seen = [];
+    rt.ragAnalyse_ = (c, text) => { assert.strictEqual(held, false, 'keine Sperre während der Prüfung'); seen.push(text); return { verdict: { state: 'neu', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } }; };
+    const C = rt.PS_C_, rows = sh.cells.slice(1).filter((r) => String(r[C.Wunsch] || '').trim());
+    const r0 = rt.pruefsatzPruefen();
+    assert.strictEqual(held, false, 'Sperre am Ende frei');
+    assert.strictEqual(r0.done, sh.cells.slice(1).filter((r, i) => i % 4 === 0 && String(r[C.Wunsch] || '').trim()).length);
+    const fns = rt.__triggers.map((t) => t.fn);
+    ['pruefsatzWeiter1', 'pruefsatzWeiter2', 'pruefsatzWeiter3'].forEach((f) => assert.ok(fns.includes(f), f + ' geplant'));
+    assert.ok(/Strang 1: Letzte Etappe: beendet/.test(rt.pruefsatzStatus()) && /Strang 2: Etappe: seit diesem Paket hat noch keine gearbeitet/.test(rt.pruefsatzStatus()));
+    rt.pruefsatzWeiter1(); rt.pruefsatzWeiter2(); rt.pruefsatzWeiter3();
+    assert.strictEqual(seen.length, rows.length, 'jede Zeile genau einmal');
+    assert.strictEqual(new Set(seen).size, new Set(rows.map((r) => r[C.Wunsch])).size);
+    assert.ok(sh.cells.slice(1).every((r) => !String(r[C.Wunsch] || '').trim() || r[C['App-Urteil']]));
+    // Sperre beim Schreiben besetzt (Abgleich): Zeile bleibt offen, nichts verloren
+    sh.cells.slice(1).forEach((r) => { r[C['App-Urteil']] = ''; });
+    rt.ragAnalyse_ = () => { held = true; return { verdict: { state: 'neu', label: 'L' }, search: { ov: 'aktiv' }, hits: [], points: { method: 'gemini', items: [] } }; };
+    held = false;
+    const r1 = rt.pruefsatzWeiter();
+    assert.strictEqual(r1.done, 0); assert.ok(r1.open > 0 && r1.again);
+    held = false;
+  });
+
   test('Prüfsatz: Ergebnis landet beim richtigen Fall, auch wenn jemand während der Etappe sortiert', () => {
     const { rt, sh } = psWorld();
     rt.pruefsatzAnlegen();
@@ -228,6 +259,67 @@ module.exports = function (test) {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.top5)), [2, 3]);
     assert.strictEqual(s.matrix.neu['gibt es schon'], 1);
     assert.ok(/^1 von 2 \(50 %, \d+–\d+ %\)$/.test(rt.psShare_(1, 2)));
+  });
+
+  test('Anforderungs-Benchmark: Hit@k, Recall@10, MRR, nDCG, Precision/Recall/F1 je Urteil, Macro-F1; verwandt zählt getrennt', () => {
+    const { rt } = psWorld();
+    const A = rt.PS_ART_, T = (n) => Array.from({ length: 10 }, (_, i) => 'X-' + (i + n));
+    const rows = [
+      // richtiges Ticket auf Platz 1
+      { art: A.vdup, truth: 'gibt es schon', ticket: 'ADFCR-1', app: 'gibt es schon', top: ['ADFCR-1'].concat(T(0).slice(1)), parts: { t: 2, g: 2, o: 0, iu: 2, ii: 0, ig: 0, ia: 0 } },
+      // auf Platz 4, App sagt teilweise
+      { art: A.vdup, truth: 'gibt es schon', ticket: 'ADFCR-2', app: 'teilweise', top: ['X-1', 'X-2', 'X-3', 'adfcr-2'].concat(T(10).slice(4)), parts: { t: 2, g: 1, o: 1, iu: 0, ii: 1, ig: 0, ia: 1 } },
+      // nicht unter den ersten 10
+      { art: A.vplus, truth: 'teilweise', ticket: 'ADFCR-3', app: 'teilweise', top: T(20), parts: { t: 3, g: 0, o: 1, iu: 0, ii: 0, ig: 1, ia: 0 } },
+      { art: A.vfar, truth: 'neu', ticket: 'ADFCR-4', app: 'teilweise', top: ['ADFCR-4'], parts: { t: 2, g: 1, o: 0, iu: 0, ii: 0, ig: 0, ia: 0 } },
+      { art: A.vfar, truth: 'neu', ticket: 'ADFCR-5', app: 'neu', top: [], parts: { t: 2, g: 0, o: 0, iu: 0, ii: 0, ig: 0, ia: 0 } },
+      // verwandt: weder Wahrheit „neu“ noch App-Urteil gehen in die Klassen ein
+      { art: A.vrel, truth: 'neu', ticket: 'ADFCR-6', app: 'teilweise', top: ['ADFCR-6'], parts: { t: 1, g: 1, o: 0 } },
+      { art: A.vrel, truth: 'neu', ticket: 'ADFCR-7', app: 'gibt es schon', top: ['ADFCR-7'], parts: { t: 1, g: 1, o: 0 } },
+    ];
+    const J = (v) => JSON.parse(JSON.stringify(v)), b = rt.psBench_(rows), near = (a, e) => assert.ok(Math.abs(a - e) < 1e-9, a + ' ≠ ' + e);
+    assert.deepStrictEqual(J([b.ret.n, b.ret.h1, b.ret.h5, b.ret.h10]), [3, 1, 2, 2]);
+    near(b.ret.rec, 2 / 3); near(b.ret.mrr, (1 + 1 / 4) / 3); near(b.ret.ndcg, (1 + 1 / Math.log2(5)) / 3);
+    assert.deepStrictEqual(J([b.cls['gibt es schon'].tp, b.cls['gibt es schon'].said, b.cls['gibt es schon'].real]), [1, 1, 2]);
+    near(b.cls['gibt es schon'].f1, 2 * 1 * 0.5 / 1.5);
+    assert.deepStrictEqual(J([b.cls.teilweise.tp, b.cls.teilweise.said, b.cls.teilweise.real]), [1, 3, 1]);
+    assert.deepStrictEqual(J([b.cls.neu.tp, b.cls.neu.said, b.cls.neu.real]), [1, 1, 2]);
+    near(b.macro, (2 / 3 + 0.5 + 2 / 3) / 3);
+    assert.strictEqual(b.lab, 5, 'verwandt nicht in der Klassifikation');
+    assert.deepStrictEqual(J(b.rel), [1, 2]);
+    assert.deepStrictEqual(J(b.ev), [7, 5, 3], 'belegte Teile bei gibt es schon/teilweise');
+    assert.deepStrictEqual(J(b.ctx), [4, 1, 7, 2], 'fachfremd bei irreführend, anderes Ticket sonst');
+    assert.deepStrictEqual(J(b.impl), { iu: 2, ii: 1, ig: 1, ia: 1 });
+    assert.strictEqual(rows.filter((r) => r.art === A.vrel && r.truth === 'neu').length, 2, 'Wahrheit unverändert');
+  });
+
+  test('Anforderungs-Benchmark: Start sichert die Ergebnisse als eigenes Blatt, leert nur App-Spalten, prüft dieselben Wünsche neu und berichtet ohne Texte', () => {
+    const { rt, sh } = psWorld();
+    rt.pruefsatzAnlegen();
+    let n = 0;
+    rt.ragAnalyse_ = () => ({ verdict: { state: n++ % 2 ? 'teilweise' : 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' },
+      hits: Array.from({ length: 12 }, (_, i) => ({ id: 'ADFCR-' + (i + 1) })), points: { method: 'gemini', items: [{ text: 'Teil eins zwei', verdict: 'identisch', ref: { id: 'ADFCR-1' }, impl: { state: 'umgesetzt' } }] } });
+    rt.pruefsatzPruefen();
+    const C = rt.PS_C_, wishes = sh.cells.slice(1).map((r) => r[C.Wunsch]), before = sh.cells.slice(1).map((r) => r[C['App-Urteil']]);
+    assert.ok(before.every(Boolean));
+    assert.ok(sh.cells.slice(1).every((r) => r[C['App-Tickets 6–10']] === 'ADFCR-6, ADFCR-7, ADFCR-8, ADFCR-9, ADFCR-10'));
+    rt.ragAnalyse_ = () => { throw new Error('stop'); };
+    let cleared = null;
+    const orig = rt.psRun_;
+    rt.psRun_ = () => { cleared = sh.cells.slice(1).map((r) => r[C['App-Urteil']] + r[C['App-Teile']]); return {}; };
+    rt.anforderungsBenchmarkStart();
+    rt.psRun_ = orig;
+    assert.strictEqual(sh.copies.length, 1);
+    assert.ok(/^Sicherung \d{4}-\d\d-\d\d/.test(sh.copies[0].name));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(sh.copies[0].cells.slice(1).map((r) => r[C['App-Urteil']]))), JSON.parse(JSON.stringify(before)), 'Sicherung enthält die alten Urteile');
+    assert.ok(cleared.every((x) => x === ''), 'App-Spalten leer vor dem Neulauf');
+    assert.deepStrictEqual(sh.cells.slice(1).map((r) => r[C.Wunsch]), wishes, 'dieselben Wünsche');
+    assert.strictEqual(sh.cells[0][C['App-Tickets 6–10']], 'App-Tickets 6–10');
+    rt.ragAnalyse_ = () => ({ verdict: { state: 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } });
+    rt.pruefsatzPruefen();
+    const text = rt.anforderungsBenchmark();
+    assert.ok(/Hit@10/.test(text) && /Macro-F1/.test(text) && /Precision/.test(text) && /Umsetzung/.test(text));
+    assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
   });
 
   test('Prüfsatz: Bericht enthält keine Texte und keine Ticketnummern', () => {
