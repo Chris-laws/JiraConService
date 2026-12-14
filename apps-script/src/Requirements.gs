@@ -504,22 +504,37 @@ var RQ_WHOLE_STRICT_ = 'Zweite, strenge Prüfung: Eine erste Prüfung hält den 
  * Der Abstand der Stücke ist frei: geprüft wird gegen das ganze Ticket. Reiht das Modell Sätze ohne Auslassungszeichen aneinander,
  * muss jeder Satz für sich im Ticket stehen (höchstens acht Sätze).
  */
-function rqQuoteWhole_(quote, hay) {
+function rqQuoteWhole_(quote, hay) { return !rqQuoteWhy_(quote, hay); }
+
+/**
+ * Warum ein Beleg der Ganzprüfung nicht zählt, als feste Kategorie (nie Inhalt): '' = zählt, 'stuecke' = leer oder mehr als vier
+ * Stücke, 'kurz' = zu wenige Wörter, 'umgestellt' = fast alle Wörter stehen im Ticket, aber nicht in dieser Folge (anders
+ * zusammengesetzt oder Wörter ausgelassen), 'frei' = frei formuliert oder übersetzt (die Wörter fehlen im Ticket).
+ * Für die Auswertung am Prüfsatz: sie zeigt, ob Gemini die Stellen anders zitiert als erwartet.
+ */
+function rqQuoteWhy_(quote, hay) {
   var norm = function (x) { return ' ' + String(x || '').toLowerCase().replace(/[^0-9a-zÀ-ɏ<>_]+/g, ' ').trim() + ' '; };
   var h = norm(hay), raw = String(quote || '').split(/\s*\[?\s*(?:…|\.{3})\s*\]?\s*/).filter(function (x) { return norm(x).trim(); });
-  if (!raw.length || raw.length > 4) return false;
-  var words = 0, two = false, n = 0;
+  if (!raw.length || raw.length > 4) return 'stuecke';
+  var words = 0, two = false, n = 0, missing = false;
   for (var i = 0; i < raw.length; i++) {
     // Stück nicht am Stück im Ticket: das Modell hat Sätze oder Aufzählungspunkte ohne Auslassungszeichen aneinandergereiht.
     // Dann muss jeder seiner Sätze für sich wörtlich im Ticket stehen.
     var list = h.indexOf(norm(raw[i])) >= 0 ? [raw[i]] : raw[i].split(/[.;:!?]\s+|\s+[-–•*]\s+|\n+/).filter(function (x) { return norm(x).trim(); });
     for (var k = 0; k < list.length; k++) {
       var piece = norm(list[k]), len = piece.trim().split(' ').length;
-      if (h.indexOf(piece) < 0 || (n += 1) > 8) return false;
+      if (h.indexOf(piece) < 0) missing = true;
+      if ((n += 1) > 8) return 'stuecke';
       words += len; if (len >= 2) two = true;
     }
   }
-  return two && words >= 3;
+  if (missing) {
+    var have = {}, all = norm(quote).trim().split(' ').filter(Boolean), hit = 0;
+    h.trim().split(' ').forEach(function (w) { have[w] = true; });
+    all.forEach(function (w) { if (have[w]) hit += 1; });
+    return all.length && hit / all.length >= 0.8 ? 'umgestellt' : 'frei';
+  }
+  return two && words >= 3 ? '' : 'kurz';
 }
 
 /**
@@ -539,18 +554,19 @@ function rqWhole_(c, parts, rows, full, wish, strict) {
     if (got[n] instanceof Error) { if (!(got[n] instanceof LlmUnavailable)) throw got[n]; return null; }
     try { data = JSON.parse(got[n]); } catch (exc) { if (!(exc instanceof SyntaxError)) throw exc; return null; }
     if (!data || typeof data.same_context !== 'boolean' || !Array.isArray(data.parts)) return null;
-    var hay = redact((String(full[k]) + ' ' + String(r.title || '')).replace(/\s+/g, ' ')), res = parts.map(function () { return { v: 'fehlt', quote: '' }; }), qno = 0;
+    var hay = redact((String(full[k]) + ' ' + String(r.title || '')).replace(/\s+/g, ' ')), res = parts.map(function () { return { v: 'fehlt', quote: '' }; }), qno = 0, qwhy = {};
     if (data.same_context) data.parts.forEach(function (it) {
       var i = Number(it && it.part) - 1, v = String((it && it.verdict) || '').toLowerCase();
       if (!(i >= 0 && i < parts.length) || (v !== 'identisch' && v !== 'teilweise')) return;
       var quote = String((it && it.quote) || '').replace(/\s+/g, ' ').trim().slice(0, POINT_QUOTE_CHARS_);
       // Beleg wörtlich im Ticket (auch mehrere nahe Stellen), mindestens zwei Wörter; sonst kein Treffer
-      if (!quote || distinct_(tokens(quote)).length < 2 || !rqQuoteWhole_(redact(quote), hay)) { qno += 1; return; }
+      var why = !quote || distinct_(tokens(quote)).length < 2 ? 'kurz' : rqQuoteWhy_(redact(quote), hay);
+      if (why) { qno += 1; qwhy[why] = (qwhy[why] || 0) + 1; return; }
       res[i] = { v: v, quote: quote };
     });
     var extra = (Array.isArray(data.extra) ? data.extra : []).map(function (x) { return cleanPoint_(typeof x === 'string' ? x : (x && x.text) || '').slice(0, 200); })
       .filter(function (x) { return x && !/^(keine?[rn]?\b|nichts\b|none\b|no\b|n\/a\b|-+$)/i.test(x); }); // „Keine zusätzlichen Anforderungen“ ist kein Zusatz
-    return { k: k, row: r, ctx: data.same_context, parts: res, extra: extra, dup: data.duplicate === true, qno: qno };
+    return { k: k, row: r, ctx: data.same_context, parts: res, extra: extra, dup: data.duplicate === true, qno: qno, qwhy: qwhy };
   });
 }
 
@@ -748,6 +764,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       overall = rqOverall_(items);
       overall.whole = { checked: wRes.length, context_no: wRes.filter(function (w) { return !w.ctx; }).map(function (w) { return w.row.doc_id; }), dup: dupT ? dupT.row.doc_id : '',
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
+        quote_why: wRes.reduce(function (o, w) { Object.keys(w.qwhy || {}).forEach(function (k) { o[k] = (o[k] || 0) + w.qwhy[k]; }); return o; }, {}),
         tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup }; }),
         near: nearT ? nearT.row.doc_id : '', denied: wDenied };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {

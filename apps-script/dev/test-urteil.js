@@ -484,6 +484,11 @@ module.exports = function (test) {
     assert.ok(rt.rqQuoteWhole_('Order proposal = forecast + safety stock. Scope: all stores.', T));
     assert.ok(!rt.rqQuoteWhole_('Safety stock in pieces per store and article. - Maintenance by the central dispatcher.', T), 'ein Satz steht so nicht im Ticket');
     assert.ok(!rt.rqQuoteWhole_('Safety stock by the regional dispatcher', T), 'Wörter aus zwei Sätzen ohne Satzgrenze zusammengezogen');
+    assert.strictEqual(rt.rqQuoteWhy_('Safety stock in pieces per store and article.', T), '');
+    assert.strictEqual(rt.rqQuoteWhy_('Safety stock by the regional dispatcher', T), 'umgestellt', 'Wörter da, Folge anders');
+    assert.strictEqual(rt.rqQuoteWhy_('Der Sicherheitsbestand wird je Filiale pro Artikel in Stück gepflegt', T), 'frei', 'übersetzt');
+    assert.strictEqual(rt.rqQuoteWhy_('a … b … c … d … e', T), 'stuecke');
+    assert.strictEqual(rt.rqQuoteWhy_('Scope', T), 'kurz');
   });
 
   test('Hauptsache (Chris 11.12.): Funktion Y für eine andere Maske ist nur verwandt, für dieselbe Maske ein Treffer', () => {
