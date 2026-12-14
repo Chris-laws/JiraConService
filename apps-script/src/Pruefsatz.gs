@@ -415,6 +415,10 @@ function psParts_(items, ticket, whole) {
     // gq Treffer der Ganzprüfung ohne wörtlichen Beleg (verworfen), gu Teil-Treffer ohne Ganzprüfung (zählen nicht), gi fast ein Duplikat (gemeldet, aber ein Teil nur teilweise)
     n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0; n.gz = whole.denied ? 1 : 0; n.gs = (whole.context_strict || []).length; // gs: von der Gegenprobe des Zusammenhangs gestrichen
     var qw = whole.quote_why || {}; n.qs = qw.stuecke || 0; n.qk = qw.kurz || 0; n.qu = qw.umgestellt || 0; n.qf = qw.frei || 0; // Beleg verworfen: Stücke, kurz, umgestellt, frei formuliert
+    n.qa = qw.abweichung || 0; // Beleg verworfen: Zahl oder Verneinung weicht vom Ticket ab
+    // zweite Prüfung des Duplikat-Kandidaten (Paket y): ihr Befund als feste Kategorie
+    var ck = PS_COUNTER_[whole.counter];
+    if (ck) n[ck[0]] = 1;
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
 }
@@ -445,6 +449,11 @@ function psWhy_(label) {
   if (/ohne KI/.test(s)) return 'Urteil ohne KI';
   return 'Urteil der Teile';
 }
+
+// Befund der zweiten Prüfung (Requirements.gs → rqCounterOk_) → Kürzel in App-Teile und Text im Bericht
+var PS_COUNTER_ = { bestaetigt: ['cb', 'bestätigt'], anderer_zusammenhang: ['cz', 'anderer Zusammenhang'], andere_funktion: ['cf', 'andere Funktion'],
+  widerspruch: ['cw', 'Widerspruch'], nicht_abgedeckt: ['cn', 'Anforderung nicht abgedeckt'], gegenbeispiel: ['ce', 'Gegenbeispiel gefunden'],
+  nicht_ganz: ['cg', 'nicht ganz abgedeckt'], ausfall: ['ca', 'Ausfall'] };
 
 /** „t=6 r=1 …“ aus der Spalte App-Teile als Zahlen; leer: null. */
 function psPartsRead_(v) {
@@ -540,7 +549,9 @@ function pruefsatzAuswerten() {
       L.push('  ' + a + ': gelaufen bei ' + rs.filter(function (r) { return r.parts.gp > 0; }).length + ' von ' + rs.length + ' Wünschen, ' + sum('gp') + ' Tickets geprüft, ' + sum('gx') +
         ' wegen anderem Zusammenhang gestrichen (davon erst von der Gegenprobe ' + sum('gs') + '); Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi') + '; von der zweiten Prüfung abgelehnt ' + sum('gz'));
       L.push('    Treffer der Ganzprüfung ohne wörtlichen Beleg verworfen: ' + sum('gq') + '; Teil-Treffer ohne Ganzprüfung (zählen nicht): ' + sum('gu'));
-      L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs'));
+      L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs') + ', Zahl oder Verneinung abweichend ' + sum('qa'));
+      var cs = Object.keys(PS_COUNTER_).filter(function (k) { return sum(PS_COUNTER_[k][0]); });
+      if (cs.length) L.push('    Zweite Prüfung (blind, mit Gegenbeispiel): ' + cs.map(function (k) { return PS_COUNTER_[k][1] + ' ' + sum(PS_COUNTER_[k][0]); }).join(', '));
     });
   }
   // Gründe der falschen Urteile als feste Kategorien (aus der Kopfzeile, ohne Inhalte)
@@ -626,6 +637,42 @@ function psBench_(rows) {
   return out;
 }
 
+/** Jüngstes Blatt „Sicherung …“ derselben Tabelle (aus Pruefsatz.gs → anforderungsBenchmarkStart) oder null. */
+function psPrevSheet_(sh) {
+  var p = sh.getParent && sh.getParent();
+  var all = p && p.getSheets ? p.getSheets().filter(function (x) { return /^Sicherung \d{4}-\d\d-\d\d/.test(x.getName()) && x.getLastRow() > 1; }) : [];
+  all.sort(function (a, b) { return a.getName() < b.getName() ? 1 : -1; });
+  return all[0] || null;
+}
+
+/**
+ * Übergänge je Fall zwischen altem und neuem Urteil (nur Kategorien und Zahlen). Richtig heißt: Urteil = Wahrheit, bei Variante verwandt
+ * jedes Urteil außer „gibt es schon“. Kritisch: falsches „gibt es schon“ und verfehltes Duplikat, je behoben / neu entstanden / geblieben.
+ * Dazu der exakte Vorzeichentest über die Fälle, die kippten (ein Hinweis, keine Entscheidungsregel).
+ */
+function psTransitions_(pairs) {
+  var ok = function (p, a) { return p.art === PS_ART_.vrel ? a !== 'gibt es schon' : a === p.truth; };
+  var fd = function (p, a) { return a === 'gibt es schon' && (p.truth !== 'gibt es schon' || p.art === PS_ART_.vrel); };
+  var md = function (p, a) { return p.truth === 'gibt es schon' && p.art !== PS_ART_.vrel && a !== 'gibt es schon'; };
+  var c = { kept: 0, bad: 0, fixed: 0, broke: 0 }, crit = function (f) {
+    return { fixed: pairs.filter(function (p) { return f(p, p.was) && !f(p, p.now); }).length, broke: pairs.filter(function (p) { return !f(p, p.was) && f(p, p.now); }).length,
+      stay: pairs.filter(function (p) { return f(p, p.was) && f(p, p.now); }).length };
+  };
+  pairs.forEach(function (p) { var a = ok(p, p.was), b = ok(p, p.now); c[a && b ? 'kept' : !a && !b ? 'bad' : b ? 'fixed' : 'broke'] += 1; });
+  var n = c.fixed + c.broke, k = Math.min(c.fixed, c.broke), pv = 0;
+  for (var i = 0; i <= k; i++) pv += psBinom_(n, i);
+  pv = n ? Math.min(1, 2 * pv) : 1;
+  var f1 = crit(fd), f2 = crit(md), L = [];
+  L.push('richtig geblieben ' + c.kept + ' • falsch geblieben ' + c.bad + ' • behoben ' + c.fixed + ' • neu falsch ' + c.broke + ' (Vorzeichentest p ' + pv.toFixed(2) + ')');
+  L.push('falsches „gibt es schon“: behoben ' + f1.fixed + ' • neu entstanden ' + f1.broke + ' • geblieben ' + f1.stay);
+  L.push('verfehltes Duplikat: behoben ' + f2.fixed + ' • neu entstanden ' + f2.broke + ' • geblieben ' + f2.stay);
+  var ch = {};
+  pairs.forEach(function (p) { if (p.was !== p.now) { var key = p.art + ': „' + p.was + '“ → „' + p.now + '“' + (ok(p, p.now) === ok(p, p.was) ? '' : ok(p, p.now) ? ' (behoben)' : ' (neu falsch)'); ch[key] = (ch[key] || 0) + 1; } });
+  Object.keys(ch).sort().forEach(function (key) { L.push('  ' + ch[key] + '× ' + key); });
+  return L;
+}
+function psBinom_(n, k) { var r = 1; for (var i = 0; i < k; i++) r = r * (n - i) / (i + 1); return r / Math.pow(2, n); }
+
 /** Im Editor ausführen: Kennzahlen des Anforderungs-Benchmarks. Nur Zahlen, teilbar. */
 function anforderungsBenchmark() {
   var sh = psSheet_(buildContainer(), false);
@@ -656,6 +703,16 @@ function anforderungsBenchmark() {
   };
   one('Alle', rows);
   ['Train', 'Test'].forEach(function (h) { one(h, rows.filter(function (r) { return r.half === h; })); });
+  // Übergänge gegenüber der letzten Sicherung (gleiche Wünsche): was wurde behoben, was ist neu falsch (Chris 14.12.2026)
+  var prev = psPrevSheet_(sh);
+  if (prev) {
+    var old = {};
+    prev.getRange(2, 1, prev.getLastRow() - 1, PS_COLS_.length).getValues().forEach(function (r) { var k = String(r[PS_C_.Fall] || ''); if (k) old[k] = String(r[PS_C_['App-Urteil']] || ''); });
+    var pairs = data.map(function (r, i) { return { art: rows[i].art, truth: rows[i].truth, now: rows[i].app, was: old[String(r[PS_C_.Fall] || '')] || '' }; })
+      .filter(function (p) { return p.now && p.was && PS_TRUTH_.indexOf(p.truth) >= 0; });
+    L.push('', 'Übergänge gegenüber „' + prev.getName() + '“ (dieselben Wünsche, n=' + pairs.length + ')');
+    psTransitions_(pairs).forEach(function (x) { L.push('  ' + x); });
+  }
   var text = L.join('\n');
   Logger.log(text);
   return text;

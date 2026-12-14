@@ -4,16 +4,17 @@ const assert = require('assert');
 const { rankWorld } = require('./test-ov');
 
 /** Nachbildung einer Google-Tabelle (ein Blatt) für SpreadsheetApp. */
-function fakeSheet() {
-  const cells = [];
+function fakeSheet(init, book) {
+  const cells = init || [];
   const sh = {
-    cells, url: 'https://docs.example/pruefsatz',
+    cells, url: 'https://docs.example/pruefsatz', name: 'Prüfsatz automatisch',
     getLastRow: () => cells.length,
+    getName: () => sh.name, setName: (n) => { sh.name = n; return sh; },
     clear: () => { cells.length = 0; },
     setFrozenRows: () => {},
-    getParent: () => ({ getUrl: () => sh.url }),
+    getParent: () => ({ getUrl: () => sh.url, getSheets: () => book.sheets }),
     copies: [],
-    copyTo: () => { const copy = { cells: JSON.parse(JSON.stringify(cells)), name: '', setName: (n) => { copy.name = n; return copy; }, getName: () => copy.name }; sh.copies.push(copy); return copy; },
+    copyTo: () => { const copy = fakeSheet(JSON.parse(JSON.stringify(cells)), book); copy.name = ''; sh.copies.push(copy); book.sheets.push(copy); return copy; },
     getRange: (r, c, nr, nc) => ({
       setValues: (vals) => { vals.forEach((row, i) => { const at = r - 1 + i; while (cells.length <= at) cells.push([]); row.forEach((v, j) => { cells[at][c - 1 + j] = v; }); }); return { setFontWeight: () => {} }; },
       getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => { const v = (cells[r - 1 + i] || [])[c - 1 + j]; return v === undefined ? '' : v; })),
@@ -21,6 +22,8 @@ function fakeSheet() {
       setDataValidation: () => {},
     }),
   };
+  if (!book) { book = { sheets: [] }; }
+  if (!book.sheets.includes(sh)) book.sheets.push(sh);
   return sh;
 }
 
@@ -120,7 +123,7 @@ module.exports = function (test) {
     assert.ok(qr.length >= 4 && qr.length % 4 === 0 && qr.length <= 60, 'Richtungstest: ' + qr.length);
     assert.strictEqual(qa('Variante Duplikat').length, qr.length / 4);
     qa('Variante Ticket plus Funktion').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'teilweise'); assert.ok(x[C['Richtiges Ticket']]); });
-    assert.ok(qr.every((x) => / iu=\d+ ii=\d+ ig=\d+ ia=\d+ gp=2 gx=1 gd=0 gg=0 gq=2 gu=1 gi=0 gz=1 gs=0 qs=0 qk=0 qu=1 qf=1$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
+    assert.ok(qr.every((x) => / iu=\d+ ii=\d+ ig=\d+ ia=\d+ gp=2 gx=1 gd=0 gg=0 gq=2 gu=1 gi=0 gz=1 gs=0 qs=0 qk=0 qu=1 qf=1 qa=0$/.test(x[C['App-Teile']])), qr[0][C['App-Teile']]);
     qa('Variante Duplikat').forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.ok(x[C['Richtiges Ticket']]); assert.strictEqual(x[C.Ausgeblendet], ''); });
     qa('Variante verwandt').concat(qa('Variante irreführend')).forEach((x) => assert.strictEqual(x[C['Richtiges Urteil']], 'neu'));
     qr.forEach((x) => { assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch'); assert.ok(/^R\d+-\d{3}$/.test(x[C.Fall])); assert.ok(x[C['App-Urteil']]); });
@@ -320,6 +323,50 @@ module.exports = function (test) {
     const text = rt.anforderungsBenchmark();
     assert.ok(/Hit@10/.test(text) && /Macro-F1/.test(text) && /Precision/.test(text) && /Umsetzung/.test(text));
     assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
+  });
+
+  test('Anforderungs-Benchmark: Übergänge gegenüber der Sicherung (behoben, neu falsch, kritische Fehler) nur mit Kategorien und Zahlen', () => {
+    const { rt } = psWorld(), A = rt.PS_ART_;
+    const P = (art, truth, was, now) => ({ art, truth, was, now });
+    const L = rt.psTransitions_([
+      P(A.vdup, 'gibt es schon', 'teilweise', 'gibt es schon'), // verfehltes Duplikat behoben
+      P(A.vdup, 'gibt es schon', 'gibt es schon', 'teilweise'), // Duplikat neu verfehlt
+      P(A.vdup, 'gibt es schon', 'neu', 'neu'), // verfehlt geblieben
+      P(A.vrel, 'neu', 'gibt es schon', 'teilweise'), // falsches „gibt es schon“ behoben (verwandt: teilweise ist richtig)
+      P(A.vfar, 'neu', 'teilweise', 'gibt es schon'), // falsches „gibt es schon“ neu entstanden
+      P(A.vfar, 'neu', 'teilweise', 'neu'), // behoben
+      P(A.vplus, 'teilweise', 'teilweise', 'teilweise'), // richtig geblieben
+    ]).join('\n');
+    assert.ok(/richtig geblieben 1 • falsch geblieben 2 • behoben 3 • neu falsch 1 \(Vorzeichentest p 0\.63\)/.test(L), L);
+    assert.ok(/falsches „gibt es schon“: behoben 1 • neu entstanden 1 • geblieben 0/.test(L), L);
+    assert.ok(/verfehltes Duplikat: behoben 1 • neu entstanden 1 • geblieben 1/.test(L), L);
+    assert.ok(L.includes('1× ' + A.vfar + ': „teilweise“ → „gibt es schon“\n') || L.endsWith('1× ' + A.vfar + ': „teilweise“ → „gibt es schon“'), L);
+    assert.ok(L.includes('1× ' + A.vdup + ': „gibt es schon“ → „teilweise“ (neu falsch)'), L);
+    assert.ok(L.includes('1× ' + A.vrel + ': „gibt es schon“ → „teilweise“ (behoben)'), L);
+    assert.ok(Math.abs(rt.psBinom_(4, 0) - 1 / 16) < 1e-12);
+    // im Bericht: gegen das jüngste Blatt „Sicherung …“, gleiche Fälle über die Spalte Fall
+    const w = psWorld(), sh = w.sh;
+    w.rt.pruefsatzAnlegen();
+    w.rt.ragAnalyse_ = () => ({ verdict: { state: 'teilweise', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } });
+    w.rt.pruefsatzPruefen();
+    const orig = w.rt.psRun_;
+    w.rt.psRun_ = () => ({});
+    w.rt.anforderungsBenchmarkStart();
+    w.rt.psRun_ = orig;
+    w.rt.ragAnalyse_ = () => ({ verdict: { state: 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } });
+    w.rt.pruefsatzPruefen();
+    const text = w.rt.anforderungsBenchmark(), n = sh.cells.length - 1;
+    assert.ok(new RegExp('Übergänge gegenüber „Sicherung [^“]+“ \\(dieselben Wünsche, n=\\d+\\)').test(text), text);
+    assert.ok(/„teilweise“ → „gibt es schon“/.test(text), text);
+    assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
+    assert.ok(n > 0);
+  });
+
+  test('Prüfsatz: zweite Prüfung und abweichende Belege als Kürzel in App-Teile und im Bericht', () => {
+    const { rt } = psWorld();
+    const t = rt.psParts_([], '', { checked: 1, context_no: [], counter: 'gegenbeispiel', quote_why: { abweichung: 2 } });
+    assert.ok(/\bce=1\b/.test(t) && /\bqa=2\b/.test(t), t);
+    assert.ok(!/\bcb=/.test(rt.psParts_([], '', { checked: 1, context_no: [] })), 'ohne zweite Prüfung kein Kürzel');
   });
 
   test('Prüfsatz: Bericht enthält keine Texte und keine Ticketnummern', () => {

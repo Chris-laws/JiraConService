@@ -17,6 +17,8 @@ function fakeC(answer, seen) {
 const ROW1 = { source: 'jira', doc_id: 'ADFCR-1', title: 'Sicherheitsbestand O+G', heading: 'Ist-Zustand', text: 'Heute gibt es keinen Sicherheitsbestand.' };
 const ROW2 = { source: 'jira', doc_id: 'ADFCR-2', title: 'Leergut', heading: '', text: 'Leergut am Automaten zählen.' };
 const PARTS = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {} }, { text: 'Dies soll für alle Länder gelten', fields: {} }];
+// Antwort der zweiten Prüfung (Requirements.gs → rqCounter_), die ein Duplikat bestätigt
+const CONF = { same_context: true, same_function: true, counterexample: '', uncovered_requirements: [], contradictions: [], fully_covered: true };
 const num = (prompt, id) => Number((new RegExp('\\[(\\d+)\\] Ticket ' + id + ' ').exec(prompt) || [])[1]);
 
 module.exports = function (test) {
@@ -72,7 +74,7 @@ module.exports = function (test) {
     const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'T', heading: '', text: 'x' };
     rt.rqMatchLlm_ = (cc, parts) => { const out = parts.map(() => ({ verdict: 'identisch', row, quote: Q, same: [] })); out.missing = missing; if (withFull) out.full = { 'jira:ADFCR-9': Q }; return out; };
     const parts = [1, 2, 3, 4, 5, 6].map((i) => ({ text: 'Teil ' + i, fields: {} }));
-    c.llm = { available: true, generate: (p) => (!wholeOk || !/Prüfe, ob ein vorhandenes Ticket/.test(p) ? 'kein JSON'
+    c.llm = { available: true, generate: (p) => (wholeOk && /^Prüfe unabhängig/.test(p) ? JSON.stringify(CONF) : !wholeOk || !/Prüfe, ob ein vorhandenes Ticket/.test(p) ? 'kein JSON'
       : JSON.stringify({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: parts.map((x, i) => ({ part: i + 1, verdict: 'identisch', quote: Q })), extra: [], duplicate: true })) };
     const long = 'Ticket als Wunsch. '.repeat(200); // 3800 Zeichen: über der alten Grenze von 3000
     const run = (opts) => rt.requirementsAnalyse_(c, long, [], [], rt.RAG_SOURCES_, Object.assign({ parts }, opts));
@@ -362,12 +364,18 @@ module.exports = function (test) {
       const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object', 'action'] }, { verdict: 'teilweise', row: r8, quote: Q8, same: ['object', 'action'] }];
       out.missing = []; out.full = full; return out;
     };
-    let whole = {}, strict, strictCalls = 0;
+    let whole = {}, strict, strictCalls = 0, ctxCalls = [];
     c.llm = { available: true, generate: (prompt) => {
+      if (/^Prüfe unabhängig, ob ein vorhandenes Ticket/.test(prompt)) {
+        strictCalls += 1;
+        assert.ok(!/erste Prüfung|Duplikat/i.test(prompt), 'zweite Prüfung blind: kein Hinweis auf das erste Urteil');
+        assert.ok(/Gegenbeispiel|counterexample/.test(prompt) && /Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt));
+        const v = strict === undefined ? CONF : strict; return typeof v === 'string' ? v : JSON.stringify(v);
+      }
       if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
       assert.ok(/Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt), 'Hauptsache im Prompt');
-      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1], second = /^Zweite, strenge Prüfung/.test(prompt);
-      if (second) { strictCalls += 1; if (strict !== undefined) return typeof strict === 'string' ? strict : JSON.stringify(strict); }
+      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1];
+      if (/^Gegenprobe des Zusammenhangs/.test(prompt)) ctxCalls.push(id);
       return typeof whole[id] === 'string' ? whole[id] : JSON.stringify(whole[id]);
     } };
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }, { text: 'Pflege im Dispo-System', fields: {}, main: 'Sicherheitsbestand O+G' }];
@@ -395,19 +403,52 @@ module.exports = function (test) {
     assert.strictEqual(r.overall.confirmed.id, 'ADFCR-9');
     assert.strictEqual(r.overall.whole.near, '');
     assert.strictEqual(r.items[1].ref.id, 'ADFCR-9', 'der Teil zeigt auf das Ticket, das ihn wirklich deckt');
-    assert.strictEqual(strictCalls, 1, 'vor „gibt es schon“ läuft genau eine zweite, strenge Prüfung');
-    // 3a. die zweite Prüfung findet eine Zusatzanforderung: kein „gibt es schon“, Grund in der Kopfzeile
-    strict = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['gilt nur für Österreich'], false);
+    assert.strictEqual(strictCalls, 1, 'vor „gibt es schon“ läuft genau eine zweite Prüfung');
+    assert.strictEqual(r.overall.whole.counter, 'bestaetigt');
+    // 3a. die zweite Prüfung nennt eine nicht abgedeckte Anforderung: kein „gibt es schon“, Grund in der Kopfzeile; Ticket bleibt teilweise
+    strict = Object.assign({}, CONF, { uncovered_requirements: ['gilt nur für Österreich'], fully_covered: false });
+    ctxCalls = [];
     r = run();
     assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
     assert.ok(/zweite Prüfung bestätigt das Duplikat nicht \(zusätzlich: „Gilt nur für Österreich“\)/i.test(r.overall.label), r.overall.label);
     assert.strictEqual(r.overall.whole.denied, 'ADFCR-9');
+    assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt');
+    assert.strictEqual(r.items[0].ref.id, 'ADFCR-9', 'gleicher Zusammenhang und Funktion bestätigt: Quelle bleibt als teilweise');
+    assert.ok(!ctxCalls.includes('ADFCR-9'), 'Zusammenhang schon von der zweiten Prüfung geprüft: keine weitere Gegenprobe');
     // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
     strict = 'kein JSON';
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise');
+    assert.strictEqual(r.overall.whole.counter, 'ausfall');
+    // 3c. nur ein Gegenbeispiel, sonst alles bestätigt: nicht bestätigt
+    strict = Object.assign({}, CONF, { counterexample: 'Eine Umsetzung, die nur im Zentrallager pflegt, erfüllt das Ticket, aber nicht den Wunsch.' });
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise');
+    assert.strictEqual(r.overall.whole.counter, 'gegenbeispiel');
+    // 3d. kein Gegenbeispiel, aber fully_covered false: ein fehlendes Gegenbeispiel allein genügt nicht
+    strict = Object.assign({}, CONF, { fully_covered: false });
     assert.strictEqual(run().overall.state, 'teilweise');
-    // 3c. die zweite Prüfung sieht einen Teil nur teilweise: nicht bestätigt
-    strict = ok9({ part: 2, verdict: 'teilweise', quote: Q9b }, [], true);
-    assert.strictEqual(run().overall.state, 'teilweise');
+    strict = Object.assign({}, CONF, { same_function: undefined });
+    r = run();
+    assert.notStrictEqual(r.overall.state, 'abgedeckt', 'same_function fehlt: nicht bestätigt');
+    assert.ok(r.items.every((it) => !it.ref || it.ref.id !== 'ADFCR-9'), 'Funktion nicht positiv bestätigt: Quelle fällt weg');
+    // 3e. Widerspruch: nicht bestätigt, Kopfzeile nennt ihn
+    strict = Object.assign({}, CONF, { contradictions: ['Ticket verbietet die Pflege im Dispo-System'] });
+    r = run();
+    assert.ok(/\(Widerspruch: „Ticket verbietet/.test(r.overall.label), r.overall.label);
+    assert.strictEqual(r.overall.whole.counter, 'widerspruch');
+    // 3f. andere Funktion oder anderer Zusammenhang: die Quelle fällt ganz weg (gemeinsamer Gegenstand allein reicht nicht)
+    for (const bad of [{ same_function: false }, { same_context: false }]) {
+      strict = Object.assign({}, CONF, bad);
+      r = run();
+      assert.notStrictEqual(r.overall.state, 'abgedeckt');
+      assert.ok(r.items.every((it) => !it.ref || it.ref.id !== 'ADFCR-9'), 'ADFCR-9 taucht nicht mehr auf: ' + JSON.stringify(r.items));
+      assert.strictEqual(r.items[0].why, 'anderer Zusammenhang');
+      assert.ok(r.overall.whole.context_strict.includes('ADFCR-9'));
+    }
+    // 3g. „keine“ in den Listen der zweiten Prüfung ist kein Befund
+    strict = Object.assign({}, CONF, { counterexample: 'Kein Gegenbeispiel.', uncovered_requirements: ['Keine'], contradictions: ['none'] });
+    assert.strictEqual(run().overall.state, 'abgedeckt');
     strict = undefined; strictCalls = 0;
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'fehlt', quote: '' });
     run();
@@ -423,20 +464,25 @@ module.exports = function (test) {
     assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
     assert.ok(/^Fast deckungsgleich mit ADFCR-9/.test(r.overall.label), r.overall.label);
     assert.strictEqual(r.overall.whole.near, 'ADFCR-9');
-    // 4b. „Keine zusätzlichen Anforderungen“ in extra ist kein Zusatz
-    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['Keine zusätzlichen Anforderungen.', '-'], true);
+    // 4b. „Keine zusätzlichen Anforderungen“ in extra ist kein Zusatz; „Keine automatische Freigabe am Sonntag“ schon
+    whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['Keine zusätzlichen Anforderungen.', '-', 'None', 'Es gibt keine weiteren Anforderungen'], true);
     assert.strictEqual(run().overall.state, 'abgedeckt');
+    for (const x of ['Keine automatische Freigabe am Sonntag', 'No automatic approval for blocked articles', 'Kein Export für gesperrte Artikel']) {
+      whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, [x], true);
+      r = run();
+      assert.strictEqual(r.overall.state, 'teilweise', x);
+      assert.ok(r.overall.label.indexOf('zusätzlich: „' + x) >= 0, r.overall.label);
+    }
     // 4c. Beleg mit Auslassung in eckigen Klammern über zwei Stellen zählt
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: 'Der Safety Stock wird je Store [...] Pflege erfolgt im Dispo-System.' }, [], true);
     assert.strictEqual(run().overall.state, 'abgedeckt');
-    // 5. die erste Prüfung meldet „Duplikat“ und nennt trotzdem einen Zusatz: die zweite, strenge Prüfung entscheidet
+    // 5. die erste Prüfung meldet „Duplikat“ und nennt trotzdem einen Zusatz: widersprüchlich, nie „gibt es schon“, auch wenn die zweite nichts findet
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['wöchentliche Pflege'], true);
-    r = run(); // die zweite Prüfung findet den Zusatz auch
+    strictCalls = 0;
+    r = run();
     assert.strictEqual(r.overall.state, 'teilweise');
-    assert.ok(/zweite Prüfung bestätigt das Duplikat nicht \(zusätzlich: „Wöchentliche Pflege“\)/.test(r.overall.label), r.overall.label);
-    strict = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, [], true); // die zweite Prüfung findet nichts: Duplikat
-    assert.strictEqual(run().overall.state, 'abgedeckt');
-    strict = undefined;
+    assert.ok(/verlangt mehr \(zusätzlich: „Wöchentliche Pflege“\)/.test(r.overall.label), r.overall.label);
+    assert.strictEqual(strictCalls, 0, 'kein Duplikat-Kandidat: keine zweite Prüfung');
     // 6. ohne „Duplikat“ der ersten Prüfung bleibt es bei teilweise, mit dem Zusatz in der Kopfzeile
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'identisch', quote: Q9b }, ['wöchentliche Pflege'], false);
     r = run();
@@ -451,7 +497,9 @@ module.exports = function (test) {
     rt.rqMatchLlm_ = () => { const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object'] }, { verdict: 'fehlt', row: null, quote: '' }]; out.missing = []; out.full = { 'jira:ADFCR-9': Q9 + ' ' + Q9b }; return out; };
     const ok = (p2, dup) => ({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q9 }, p2], extra: [], duplicate: !!dup });
     let first, ctx, ctxCalls = 0;
+    let counter = CONF;
     c.llm = { available: true, generate: (prompt) => {
+      if (/^Prüfe unabhängig/.test(prompt)) return JSON.stringify(counter);
       if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
       if (/^Gegenprobe des Zusammenhangs/.test(prompt)) { ctxCalls += 1; assert.ok(/Hauptgegenstand des Wunsches: Kassenbon/.test(prompt)); return typeof ctx === 'string' ? ctx : JSON.stringify(ctx); }
       return JSON.stringify(first);
@@ -478,12 +526,31 @@ module.exports = function (test) {
     // 3. Gegenprobe fällt aus (kein JSON): das erste Urteil bleibt
     ctx = 'kein JSON';
     assert.strictEqual(run().items[0].verdict, 'identisch');
-    // 4. bestätigtes Duplikat (zweite strenge Prüfung bestanden): keine Gegenprobe nötig
+    // 4. bestätigtes Duplikat (zweite Prüfung bestanden): keine Gegenprobe nötig
     first = ok({ part: 2, verdict: 'identisch', quote: Q9b }, true);
     ctxCalls = 0;
     r = run();
     assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
     assert.strictEqual(ctxCalls, 0);
+    // 5. abgelehntes Duplikat, gleicher Zusammenhang und Funktion bestätigt: bleibt teilweise, keine weitere Gegenprobe (sie strich früher das richtige Ticket)
+    counter = Object.assign({}, CONF, { uncovered_requirements: ['Anzeige an der Kasse'], fully_covered: false });
+    ctx = { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false };
+    r = run();
+    assert.strictEqual(ctxCalls, 0);
+    assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
+    assert.strictEqual(r.items[0].ref.id, 'ADFCR-9');
+    // 6. abgelehnt, andere Funktion: Quelle fällt ganz weg, Wunsch neu
+    counter = Object.assign({}, CONF, { same_function: false });
+    r = run();
+    assert.strictEqual(r.overall.state, 'neu', JSON.stringify(r.overall));
+    assert.strictEqual(r.items[0].ref, null);
+    // 7. zweite Prüfung fällt aus: Duplikat nicht bestätigt, die Gegenprobe entscheidet wie bei jedem anderen Ticket
+    counter = 'x';
+    c.llm.generate = ((g) => (prompt) => (/^Prüfe unabhängig/.test(prompt) ? 'kein JSON' : g(prompt)))(c.llm.generate);
+    r = run();
+    assert.strictEqual(ctxCalls, 1);
+    assert.strictEqual(r.overall.state, 'neu', JSON.stringify(r.overall));
+    assert.strictEqual(r.overall.whole.counter, 'ausfall');
   });
 
   test('Ganzprüfung: die ersten zwei Tickets der Trefferliste werden immer geprüft, auch wenn kein Teil sie nennt (Text wird nachgeladen)', () => {
@@ -495,6 +562,7 @@ module.exports = function (test) {
     rt.rqFullTexts_ = (cc, rows) => { const o = {}; rows.forEach((r) => { loaded.push(r.doc_id); o[r.source + ':' + r.doc_id] = [[0, 'Ziel', Q7]]; }); return o; };
     const asked = [];
     c.llm = { available: true, generate: (prompt) => {
+      if (/^Prüfe unabhängig/.test(prompt)) { asked.push('2:' + /Ticket (ADFCR-\d+) „/.exec(prompt)[1]); return JSON.stringify(CONF); }
       if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
       const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1]; asked.push(id);
       return JSON.stringify(id === 'ADFCR-7' ? { ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q7 }], extra: [], duplicate: true }
@@ -503,7 +571,7 @@ module.exports = function (test) {
     const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }];
     const hits = [{ source: 'jira', id: 'ADFCR-7', title: 'Sicherheitsbestand O+G' }, { source: 'confluence', id: 'C-1', title: 'Seite' }, { source: 'jira', id: 'ADFCR-9', title: 'Anderes' }, { source: 'jira', id: 'ADFCR-5', title: 'Drittes' }];
     const r = rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen.', [r9], hits, rt.RAG_SOURCES_, { parts, rq: 2 });
-    assert.deepStrictEqual(asked.slice().sort(), ['ADFCR-7', 'ADFCR-7', 'ADFCR-9'], 'nur die ersten zwei Jira-Treffer, das Duplikat ein zweites Mal (strenge Prüfung)');
+    assert.deepStrictEqual(asked.slice().sort(), ['2:ADFCR-7', 'ADFCR-7', 'ADFCR-9'], 'nur die ersten zwei Jira-Treffer, das Duplikat ein zweites Mal (zweite Prüfung)');
     assert.deepStrictEqual(loaded, ['ADFCR-7'], 'nur der fehlende Text wird nachgeladen');
     assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
     assert.strictEqual(r.items[0].ref.id, 'ADFCR-7');
@@ -536,6 +604,26 @@ module.exports = function (test) {
     assert.strictEqual(rt.rqQuoteWhy_('Der Sicherheitsbestand wird je Filiale pro Artikel in Stück gepflegt', T), 'frei', 'übersetzt');
     assert.strictEqual(rt.rqQuoteWhy_('a … b … c … d … e', T), 'stuecke');
     assert.strictEqual(rt.rqQuoteWhy_('Scope', T), 'kurz');
+  });
+
+  test('Ganzprüfung: Beleg aus Stücken zählt nie, wenn eine Zahl oder Verneinung vom Ticket abweicht (ChatGPT-Gegengutachten 14.12.2026)', () => {
+    const rt = rankWorld().rt;
+    const D = 'Die maximale Dauer der Sperre beträgt 6 Tage je Filiale und Artikel, danach wird sie automatisch aufgehoben und protokolliert.';
+    const E = 'Die automatische Freigabe der Bestellung ist erlaubt für alle Filialen im Land und wird im Protokoll vermerkt.';
+    const N = 'Die automatische Freigabe der Bestellung ist nicht erlaubt für alle Filialen im Land und wird im Protokoll vermerkt.';
+    // Fehlerbilder: andere Zahl, Verneinung dazu, Verneinung weggelassen
+    assert.strictEqual(rt.rqQuoteWhy_('Die maximale Dauer der Sperre beträgt 8 Tage je Filiale und Artikel, danach wird sie automatisch aufgehoben und protokolliert.', D), 'abweichung');
+    assert.strictEqual(rt.rqQuoteWhy_('Die automatische Freigabe der Bestellung ist nicht erlaubt für alle Filialen im Land und wird im Protokoll vermerkt.', E), 'abweichung');
+    assert.strictEqual(rt.rqQuoteWhy_('Die automatische Freigabe der Bestellung ist erlaubt für alle Filialen im Land und wird im Protokoll vermerkt.', N), 'abweichung');
+    assert.strictEqual(rt.rqQuoteWhy_('erlaubt für alle Filialen im Land', N), 'abweichung', 'wörtliches Stück direkt hinter einer Verneinung');
+    // korrekte Gegenbeispiele: wörtlich, umgestellt ohne Sinnänderung, Verneinung mitzitiert
+    assert.strictEqual(rt.rqQuoteWhy_('Die maximale Dauer der Sperre beträgt 6 Tage je Filiale und Artikel', D), '');
+    assert.strictEqual(rt.rqQuoteWhy_('Die automatische Freigabe der Bestellung ist nicht erlaubt', N), '');
+    assert.strictEqual(rt.rqQuoteWhy_('danach wird sie automatisch aufgehoben und protokolliert die maximale Dauer der Sperre beträgt 6 Tage', D), '', 'umgestellte Stücke, Zahl gleich');
+    assert.strictEqual(rt.rqQuoteWhy_('erlaubt für alle Filialen im Land', E), '');
+    assert.strictEqual(rt.rqQuoteWhy_('Freigabe der Bestellung ist erlaubt', 'Keine Sperre. Freigabe der Bestellung ist erlaubt.'), '', 'Verneinung im Satz davor zählt nicht');
+    assert.ok(rt.rqNoPoint_('Keine zusätzlichen Anforderungen.') && rt.rqNoPoint_('none') && rt.rqNoPoint_('-') && rt.rqNoPoint_(''));
+    assert.ok(!rt.rqNoPoint_('Keine automatische Freigabe am Sonntag') && !rt.rqNoPoint_('No automatic approval for blocked articles'));
   });
 
   test('Hauptsache (Chris 11.12.): Funktion Y für eine andere Maske ist nur verwandt, für dieselbe Maske ein Treffer', () => {

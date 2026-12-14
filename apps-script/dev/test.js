@@ -7,7 +7,7 @@ const { createRuntime } = require('./runtime');
 let failed = 0;
 const pendingAsync = [];
 // Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
-const RQ_PROMPT = /fachlichen? Teilanforderungen|Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
+const RQ_PROMPT = /fachlichen? Teilanforderungen|Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält|Prüfe unabhängig, ob ein vorhandenes Ticket|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
 
 // Nur die Aufrufe, die Karten oder Prüffälle schreiben (die Messung ruft Gemini für das Urteil der App auf).
 const genPrompts = (w) => w.prompts.filter((p) => /Schreibe zu jedem eine Karte|Unten steht ein vorhandenes Ticket/.test(typeof p === 'string' ? p : p.prompt)).length;

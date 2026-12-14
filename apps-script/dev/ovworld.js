@@ -208,6 +208,11 @@ function gemini(prompt, model, opts) {
     return { items, missing };
   }
   if (/Prüfe für jede Teilanforderung/.test(prompt)) return { items: [{ part: 1, verdict: 'kein_treffer' }] };
+  if (/Prüfe unabhängig, ob ein vorhandenes Ticket einen Wunsch vollständig abdeckt/.test(prompt)) { // zweite Prüfung (Gegenbeispiel), gleiche Sicht wie die Ganzprüfung
+    const a = gemini(prompt.replace('Prüfe unabhängig, ob ein vorhandenes Ticket einen Wunsch vollständig abdeckt', 'Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält'));
+    return { same_context: a.same_context, same_function: a.same_context && a.parts.some((x) => x.verdict === 'identisch'), counterexample: '',
+      uncovered_requirements: a.extra, contradictions: [], fully_covered: a.duplicate };
+  }
   if (/Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält/.test(prompt)) { // Ganzprüfung je Ticket
     const b = between(prompt), wish = (/Wunsch:\n([\s\S]*?)\n\nHauptgegenstand/.exec(b) || [])[1] || '', ticket = (/\nTicket [^\n]*:\n([\s\S]*)$/.exec(b) || [])[1] || '';
     const list = ((/Teilanforderungen:\n([\s\S]*?)\n\nTicket /.exec(b) || [])[1] || '').split('\n').filter(Boolean);
