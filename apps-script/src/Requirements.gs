@@ -532,9 +532,32 @@ function rqQuoteWhy_(quote, hay) {
     var have = {}, all = norm(quote).trim().split(' ').filter(Boolean), hit = 0;
     h.trim().split(' ').forEach(function (w) { have[w] = true; });
     all.forEach(function (w) { if (have[w]) hit += 1; });
-    return all.length && hit / all.length >= 0.8 ? 'umgestellt' : 'frei';
+    var share = all.length ? hit / all.length : 0;
+    // Umgestellt, aber aus wörtlichen Stücken: Gemini setzt Stellen ohne Auslassungszeichen neu zusammen (QAS 14.12.2026, 5 von 13
+    // verworfenen Belegen). Zählt, wenn mindestens 90 % der Wörter in Stücken von mindestens drei Wörtern am Stück im Ticket stehen.
+    if (share >= 0.8 && all.length >= 4 && rqQuoteRuns_(all, h) / all.length >= 0.9) return '';
+    return share >= 0.8 ? 'umgestellt' : 'frei';
   }
   return two && words >= 3 ? '' : 'kurz';
+}
+
+/** Zwei-Wort-Beleg: steht am Stück im Ticket, und jedes seiner Wörter steht auch im Teil des Wunsches. */
+function rqQuoteShortOk_(quote, hay, part) {
+  var norm = function (x) { return ' ' + String(x || '').toLowerCase().replace(/[^0-9a-zÀ-ɏ<>_]+/g, ' ').trim() + ' '; };
+  var q = norm(quote), w = q.trim().split(' ').filter(Boolean), p = norm(part);
+  if (w.length < 2 || norm(hay).indexOf(q) < 0) return false;
+  return w.every(function (x) { return x.length >= 3 && p.indexOf(' ' + x + ' ') >= 0; });
+}
+
+/** Anzahl der Zitatwörter, die in Stücken von mindestens drei Wörtern am Stück im Ticket stehen (h: normalisiert mit Leerzeichen). */
+function rqQuoteRuns_(all, h) {
+  var covered = 0, i = 0;
+  while (i < all.length) {
+    var len = 0;
+    while (i + len < all.length && h.indexOf(' ' + all.slice(i, i + len + 1).join(' ') + ' ') >= 0) len += 1;
+    if (len >= 3) { covered += len; i += len; } else i += 1;
+  }
+  return covered;
 }
 
 /**
@@ -561,6 +584,9 @@ function rqWhole_(c, parts, rows, full, wish, strict) {
       var quote = String((it && it.quote) || '').replace(/\s+/g, ' ').trim().slice(0, POINT_QUOTE_CHARS_);
       // Beleg wörtlich im Ticket (auch mehrere nahe Stellen), mindestens zwei Wörter; sonst kein Treffer
       var why = !quote || distinct_(tokens(quote)).length < 2 ? 'kurz' : rqQuoteWhy_(redact(quote), hay);
+      // Kurzer Beleg (zwei Wörter, z. B. ein Maskenname) zählt, wenn er am Stück im Ticket steht und der Teil des Wunsches dieselben
+      // Wörter nennt: dann belegt er genau den Gegenstand (QAS 14.12.2026, 7 von 13 verworfenen Belegen „zu kurz“)
+      if (why === 'kurz' && rqQuoteShortOk_(quote, hay, parts[i].text)) why = '';
       if (why) { qno += 1; qwhy[why] = (qwhy[why] || 0) + 1; return; }
       res[i] = { v: v, quote: quote };
     });

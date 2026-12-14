@@ -479,6 +479,11 @@ module.exports = function (test) {
     assert.ok(!rt.rqQuoteWhole_('Freigabe … Category … Lead … Store … Wert', H), 'mehr als vier Stücke');
     assert.ok(!rt.rqQuoteWhole_('Freigabe Category Lead … steht so nicht da', H), 'ein Stück fehlt');
     assert.ok(!rt.rqQuoteWhole_('Stock wird je Stor', H), 'kein Teilwort');
+    assert.ok(rt.rqQuoteWhole_('Der Safety Stock wird je Store gepflegt Max. Menge 6 Wochen', H), 'zwei wörtliche Stücke ohne Auslassungszeichen');
+    assert.strictEqual(rt.rqQuoteWhy_('Menge Wochen Prognose Store', H), 'umgestellt', 'lose Wörter zählen nie');
+    assert.ok(rt.rqQuoteShortOk_('Category Lead', H, 'Freigabe durch den Category Lead'), 'Zwei-Wort-Beleg, den der Teil nennt');
+    assert.ok(!rt.rqQuoteShortOk_('Category Lead', H, 'Freigabe durch die Filiale'), 'Zwei-Wort-Beleg, den der Teil nicht nennt');
+    assert.ok(!rt.rqQuoteShortOk_('Lead Category', H, 'Category Lead'), 'nicht am Stück im Ticket');
     const T = 'Soll-Zustand - Safety stock in pieces per store and article. - Order proposal = forecast + safety stock. - Maintenance by the regional dispatcher. Scope: all stores.';
     assert.ok(rt.rqQuoteWhole_('Safety stock in pieces per store and article. - Maintenance by the regional dispatcher.', T), 'zwei Aufzählungspunkte ohne Auslassungszeichen aneinandergereiht');
     assert.ok(rt.rqQuoteWhole_('Order proposal = forecast + safety stock. Scope: all stores.', T));
