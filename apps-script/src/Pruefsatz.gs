@@ -61,10 +61,12 @@ var PS_VAR_BATCH_ = 25;     // so viele Tickets je Anfrage-Paket beim Schreiben 
 var PS_VAR_PROMPT_ = 'Du hilfst, eine Duplikat-Prüfung zu testen. Unten steht ein vorhandenes Ticket. Schreibe vier Wünsche auf Deutsch, so wie ' +
   'eine Fachkraft aus einem Land sie formulieren würde (zwei bis fünf Sätze, eigene Worte, keine Ticketnummer, kein Titel abgeschrieben, ' +
   'keine Überschriften aus dem Ticket):\n' +
-  '"duplikat": dasselbe Anliegen wie das Ticket, vollständig, aber anders formuliert. Nichts hinzufügen, was das Ticket nicht verlangt, ' +
-  'und nichts Wesentliches weglassen.\n' +
-  '"erweitert": dasselbe Anliegen wie das Ticket, vollständig und anders formuliert, und zusätzlich genau eine neue Funktion für ' +
-  'denselben Gegenstand, die das Ticket nicht enthält und die nicht aus ihm folgt.\n' +
+  '"duplikat" und "erweitert" schreibt jemand, der das Ticket NICHT kennt und es nie gelesen hat: Alltagsworte aus seiner Arbeit statt ' +
+  'der Begriffe des Tickets (keine System-, Masken- oder Feldnamen, keine englischen Fachwörter, keine Abkürzungen aus dem Ticket), ' +
+  'andere Reihenfolge, zwei bis drei Sätze, nur das Anliegen: was soll anders werden, für wen, wozu.\n' +
+  '"duplikat": dasselbe Anliegen wie das Ticket. Nichts verlangen, was das Ticket nicht verlangt; Einzelheiten des Tickets dürfen fehlen.\n' +
+  '"erweitert": dasselbe Anliegen wie das Ticket und zusätzlich genau eine neue Funktion für denselben Gegenstand, die das Ticket nicht ' +
+  'enthält und die nicht aus ihm folgt.\n' +
   '"verwandt": derselbe Gegenstand und derselbe Ablauf wie im Ticket, aber eine andere Änderung, die das Ticket nicht enthält ' +
   '(eine andere Funktion oder ein anderes Ziel). Wer das Ticket umsetzt, erfüllt diesen Wunsch nicht.\n' +
   '"irrefuehrend": ein Wunsch aus einem anderen Fachgebiet oder für einen anderen Gegenstand, der aber auffällig viele Fachwörter des ' +
@@ -202,7 +204,8 @@ function pruefsatzSchnell() { return psAuto_(null, true); }
  * (etwa 30–40 Minuten). Auswertung am Ende von selbst; erneut: Pruefsatz.gs → anforderungsBenchmark bzw. pruefsatzAuswerten.
  */
 var PS_BIG_TICKETS_ = 100;
-function pruefsatzGross() { return psAuto_(null, true, PS_BIG_TICKETS_); }
+var PS_BIG_PAIRS_ = 100; // dazu echte Jira-Duplikatpaare: zwei Tickets, die Menschen unabhängig geschrieben haben (Chris 15.12.2026)
+function pruefsatzGross() { return psAuto_(null, true, PS_BIG_TICKETS_, PS_BIG_PAIRS_); }
 
 /** Zeilen des Richtungstests: je Ticket der Runde drei von Gemini geschriebene Wünsche. */
 function psVariantRows_(c, round, count) {
@@ -251,10 +254,12 @@ function psVariantRows_(c, round, count) {
   return rows;
 }
 
-function psAuto_(size, quick, tickets) {
+function psAuto_(size, quick, tickets, pairs) {
   psUse_(PS_AUTO_NAME_);
   var c = buildContainer(), props = PropertiesService.getScriptProperties(), round = Number(props.getProperty('PRUEFSATZ_RUNDE') || 0) + 1;
   var rows = quick ? psVariantRows_(c, round, tickets) : psRows_(c, true, size), sh = psSheet_(c, true);
+  // Varianten nehmen nur Tickets ohne Links, Paare nur verlinkte: keine Überschneidung
+  if (quick && pairs) rows = rows.concat(psRows_(c, true, { pair: pairs, eigen: 0, zusatz: 0, neu: 0 }));
   // die Runde zählt in Schritten zu PS_QUICK_TICKETS_ Tickets: nach dem großen Test nimmt die nächste Runde wieder unberührte Tickets
   if (quick) props.setProperty('PRUEFSATZ_RUNDE', String(round - 1 + Math.ceil((tickets || PS_QUICK_TICKETS_) / PS_QUICK_TICKETS_)));
   sh.clear();
@@ -438,6 +443,8 @@ function psParts_(items, ticket, whole) {
     // zweite Prüfung des Duplikat-Kandidaten (Paket y): ihr Befund als feste Kategorie
     var ck = PS_COUNTER_[whole.counter];
     if (ck) n[ck[0]] = 1;
+    // Lückenprüfung nach der zweiten Prüfung: lp Punkte geprüft, lt per Ticketstelle geschlossen, lw vom Wunsch nicht verlangt
+    if (whole.gap) { n.lp = whole.gap.n || 0; n.lt = whole.gap.t || 0; n.lw = whole.gap.w || 0; }
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
 }
@@ -470,7 +477,7 @@ function psWhy_(label) {
 }
 
 // Befund der zweiten Prüfung (Requirements.gs → rqCounterOk_) → Kürzel in App-Teile und Text im Bericht
-var PS_COUNTER_ = { bestaetigt: ['cb', 'bestätigt'], anderer_zusammenhang: ['cz', 'anderer Zusammenhang'], andere_funktion: ['cf', 'andere Funktion'],
+var PS_COUNTER_ = { bestaetigt: ['cb', 'bestätigt'], nachgeprueft: ['cr', 'bestätigt nach Lückenprüfung'], anderer_zusammenhang: ['cz', 'anderer Zusammenhang'], andere_funktion: ['cf', 'andere Funktion'],
   widerspruch: ['cw', 'Widerspruch'], nicht_abgedeckt: ['cn', 'Anforderung nicht abgedeckt'], gegenbeispiel: ['ce', 'Gegenbeispiel gefunden'],
   nicht_ganz: ['cg', 'nicht ganz abgedeckt'], ausfall: ['ca', 'Ausfall'] };
 
@@ -504,6 +511,45 @@ function psStats_(rows) {
 }
 
 /** Im Editor ausführen: Kennzahlen gegen die eingetragene Wahrheit. Nur Zahlen, teilbar. */
+/*
+ * Probe ohne neuen Lauf (Chris 15.12.2026: „teilweise“ ist zu oft falsch): rechnet auf dem fertigen Blatt nach, was feste Regeln
+ * der Art „zu wenige belegte Teile → neu statt teilweise“ ändern würden. Nur Zahlen. Gewinn = irreführende Wünsche, die richtig „neu“
+ * würden; Schaden = Wünsche mit Wahrheit teilweise oder gibt es schon, die dann „neu“ hießen. Variante verwandt ist neutral.
+ * Pruefsatz.gs → teilweiseRegelPruefen
+ */
+var PS_PART_RULES_ = [
+  ['genau 1 belegter Teil bei 3 oder mehr Teilen', function (h, t) { return h === 1 && t >= 3; }],
+  ['genau 1 belegter Teil bei 2 oder mehr Teilen', function (h, t) { return h === 1 && t >= 2; }],
+  ['weniger als die Hälfte der Teile belegt', function (h, t) { return h * 2 < t; }],
+  ['höchstens ein Drittel der Teile belegt', function (h, t) { return h * 3 <= t; }]];
+function teilweiseRegelPruefen() {
+  var sh = psSheet_(buildContainer(), false);
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer.');
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().map(function (r) {
+    var n = psPartsRead_(r[PS_C_['App-Teile']]) || {};
+    return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), app: String(r[PS_C_['App-Urteil']] || ''), t: n.t || 0, h: (n.g || 0) + (n.o || 0), g: n.g || 0 };
+  }).filter(function (r) { return r.app === 'teilweise'; });
+  var arts = [PS_ART_.vdup, PS_ART_.vplus, PS_ART_.vrel, PS_ART_.vfar, PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz, PS_ART_.neu];
+  var L = ['Probe „teilweise“-Regeln auf „' + psName_() + '“ (teilbar, ohne Firmendaten): ' + rows.length + ' Fälle mit App-Urteil teilweise'];
+  L.push('', 'Belegte Teile / Teile je Wunsch (nur App-Urteil teilweise), Anzahl Fälle:');
+  arts.forEach(function (a) {
+    var rs = rows.filter(function (r) { return r.art === a; }), hist = {};
+    if (!rs.length) return;
+    rs.forEach(function (r) { var k = r.h + '/' + r.t; hist[k] = (hist[k] || 0) + 1; });
+    L.push('  ' + a + ' (' + rs.length + '): ' + Object.keys(hist).sort().map(function (k) { return k + ' ×' + hist[k]; }).join(', '));
+  });
+  L.push('', 'Wirkung je Regel (teilweise → neu):');
+  PS_PART_RULES_.forEach(function (rule) {
+    var hit = rows.filter(function (r) { return rule[1](r.h, r.t); }), by = function (a) { return hit.filter(function (r) { return r.art === a; }).length; };
+    var gain = hit.filter(function (r) { return r.truth === 'neu'; }).length, harm = hit.filter(function (r) { return r.truth === 'teilweise' || r.truth === 'gibt es schon'; }).length;
+    L.push('  ' + rule[0] + ': betrifft ' + hit.length + ' • richtig neu ' + gain + ' • schadet (Wahrheit teilweise/gibt es schon) ' + harm +
+      ' • je Variante: ' + arts.filter(by).map(function (a) { return a + ' ' + by(a); }).join(', '));
+  });
+  var text = L.join('\n');
+  Logger.log(text);
+  return text;
+}
+
 function pruefsatzAuswerten() {
   var sh = psSheet_(buildContainer(), false);
   if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
@@ -571,6 +617,7 @@ function pruefsatzAuswerten() {
       L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs') + ', Zahl oder Verneinung abweichend ' + sum('qa'));
       var cs = Object.keys(PS_COUNTER_).filter(function (k) { return sum(PS_COUNTER_[k][0]); });
       if (cs.length) L.push('    Zweite Prüfung (blind, mit Gegenbeispiel): ' + cs.map(function (k) { return PS_COUNTER_[k][1] + ' ' + sum(PS_COUNTER_[k][0]); }).join(', '));
+      if (sum('lp')) L.push('    Lückenprüfung (Befunde der zweiten Prüfung): ' + sum('lp') + ' Punkte geprüft, per wörtlicher Ticketstelle geschlossen ' + sum('lt') + ', vom Wunsch nicht verlangt ' + sum('lw') + ', offen geblieben ' + (sum('lp') - sum('lt') - sum('lw')));
     });
   }
   // Gründe der falschen Urteile als feste Kategorien (aus der Kopfzeile, ohne Inhalte)

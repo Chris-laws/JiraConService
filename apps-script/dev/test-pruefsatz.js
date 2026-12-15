@@ -145,13 +145,21 @@ module.exports = function (test) {
     // großer Test (Pruefsatz.gs → pruefsatzGross): mehr Tickets, Varianten in Paketen, Rundenzähler springt über die genutzten Tickets
     const sizes = [], viaBuild = rt.buildContainer;
     rt.buildContainer = () => { const c = viaBuild(), g = c.llm.generateAll; c.llm.generateAll = (ps, j, o) => { sizes.push(ps.length); return g(ps, j, o); }; return c; };
-    rt.PS_BIG_TICKETS_ = 20; rt.PS_VAR_BATCH_ = 3;
+    rt.PS_BIG_TICKETS_ = 20; rt.PS_VAR_BATCH_ = 3; rt.PS_BIG_PAIRS_ = 2;
     const props = rt.PropertiesService.getScriptProperties();
     rt.pruefsatzGross();
-    const big = sh.cells.slice(1), bigKeys = new Set(big.map((x) => x[C['Richtiges Ticket']]));
+    const all = sh.cells.slice(1), big = all.filter((x) => /^Variante/.test(x[C.Art])), bigKeys = new Set(big.map((x) => x[C['Richtiges Ticket']]));
     assert.ok(big.every((x) => /^R3-/.test(x[C.Fall])), 'Runde 3');
     assert.ok(sizes.length >= 2 && sizes.every((n) => n <= 3), 'Varianten in Paketen: ' + sizes);
-    assert.ok(bigKeys.size > 1 && big.length === bigKeys.size * 4 && big.every((x) => x[C['App-Urteil']]), 'je Ticket vier Fälle, alle geprüft');
+    assert.ok(bigKeys.size > 1 && big.length === bigKeys.size * 4 && all.every((x) => x[C['App-Urteil']]), 'je Ticket vier Fälle, alle geprüft');
+    // dazu echte Jira-Duplikatpaare (von Menschen geschrieben), nie mit einem Varianten-Ticket überschneidend
+    const pairs = all.filter((x) => x[C.Art] === 'Jira-Duplikat');
+    assert.strictEqual(pairs.length, 2, 'Jira-Paare im großen Test');
+    assert.strictEqual(all.length, big.length + 2, 'nur Varianten und Paare');
+    pairs.forEach((x) => { assert.strictEqual(x[C['Richtiges Urteil']], 'gibt es schon'); assert.ok(!bigKeys.has(x[C.Ausgeblendet]) && !x[C['Richtiges Ticket']].split(', ').some((k) => bigKeys.has(k))); });
+    assert.strictEqual(new Set(all.map((x) => x[C.Fall])).size, all.length, 'Fallnummern eindeutig');
+    // Variante Duplikat realistisch: schreibt jemand, der das Ticket nicht kennt, ohne dessen Begriffe
+    assert.ok(/das Ticket NICHT kennt/.test(rt.PS_VAR_PROMPT_) && /keine System-, Masken- oder Feldnamen/.test(rt.PS_VAR_PROMPT_) && !/vollständig, aber anders formuliert/.test(rt.PS_VAR_PROMPT_));
     assert.strictEqual(props.getProperty('PRUEFSATZ_RUNDE'), '4', '20 Tickets = zwei Runden zu 15');
     assert.ok(/var PS_WORKERS_ = 8;/.test(require('fs').readFileSync(require('path').join(__dirname, '../src/Pruefsatz.gs'), 'utf8')), 'acht Stränge im Betrieb');
     ['pruefsatzWeiter4', 'pruefsatzWeiter5', 'pruefsatzWeiter6', 'pruefsatzWeiter7'].forEach((f) => assert.strictEqual(typeof rt[f], 'function', f));
@@ -380,6 +388,28 @@ module.exports = function (test) {
     const t = rt.psParts_([], '', { checked: 1, context_no: [], counter: 'gegenbeispiel', quote_why: { abweichung: 2 } });
     assert.ok(/\bce=1\b/.test(t) && /\bqa=2\b/.test(t), t);
     assert.ok(!/\bcb=/.test(rt.psParts_([], '', { checked: 1, context_no: [] })), 'ohne zweite Prüfung kein Kürzel');
+    const g = rt.psParts_([], '', { checked: 1, context_no: [], counter: 'nachgeprueft', gap: { n: 3, t: 1, w: 1 } });
+    assert.ok(/\bcr=1\b/.test(g) && /\blp=3\b/.test(g) && /\blt=1\b/.test(g) && /\blw=1\b/.test(g), g);
+    assert.ok(!/\blp=/.test(t), 'ohne Lückenprüfung kein Kürzel');
+  });
+
+  test('Prüfsatz: Probe „teilweise“-Regeln rechnet Gewinn und Schaden je Regel nur aus Zahlen', () => {
+    const { rt, sh } = psWorld();
+    rt.pruefsatzAnlegen();
+    const C = rt.PS_C_, rows = sh.cells.slice(1);
+    const set = (i, art, truth, app, teile) => { const r = rows[i]; r[C.Art] = art; r[C['Richtiges Urteil']] = truth; r[C['App-Urteil']] = app; r[C['App-Teile']] = teile; };
+    set(0, 'Variante irreführend', 'neu', 'teilweise', 't=3 g=1 o=0');   // Gewinn bei Regel 1–4
+    set(1, 'Variante Ticket plus Funktion', 'teilweise', 'teilweise', 't=4 g=1 o=0'); // Schaden bei 1–4
+    set(2, 'Variante Ticket plus Funktion', 'teilweise', 'teilweise', 't=4 g=3 o=0'); // nie betroffen
+    set(3, 'Variante irreführend', 'neu', 'teilweise', 't=2 g=0 o=1');   // nur Regel 2 (und 3: 1*2<2 nein; 4: 3<=2 nein)
+    set(4, 'Variante irreführend', 'neu', 'neu', 't=3 g=0 o=0');         // kein teilweise: zählt nicht
+    for (let i = 5; i < rows.length; i++) rows[i][C['App-Urteil']] = '';
+    const text = rt.teilweiseRegelPruefen();
+    assert.ok(/4 Fälle mit App-Urteil teilweise/.test(text), text);
+    assert.ok(/genau 1 belegter Teil bei 3 oder mehr Teilen: betrifft 2 • richtig neu 1 • schadet \(Wahrheit teilweise\/gibt es schon\) 1/.test(text), text);
+    assert.ok(/genau 1 belegter Teil bei 2 oder mehr Teilen: betrifft 3 • richtig neu 2 • schadet \([^)]*\) 1 /.test(text), text);
+    assert.ok(/Variante irreführend \(2\): 1\/2 ×1, 1\/3 ×1/.test(text), text);
+    assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
   });
 
   test('Prüfsatz: Bericht enthält keine Texte und keine Ticketnummern', () => {
