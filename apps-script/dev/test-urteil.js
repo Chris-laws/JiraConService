@@ -606,47 +606,6 @@ module.exports = function (test) {
     assert.strictEqual(rt.rqQuoteWhy_('Scope', T), 'kurz');
   });
 
-  test('Ganzprüfung: Belege über nummerierte Stellen – Code holt den Originaltext, falsche Nummer verwirft den Beleg (Paket z)', () => {
-    const rt = rankWorld().rt;
-    // Stellen: Sätze, Aufzählungspunkte, Tabellenzeilen; Abkürzungen trennen nicht
-    const U = rt.rqUnits_('Ziel\nDer Safety Stock wird je Store gepflegt. Die Pflege erfolgt im Dispo-System.\n| Max. Menge | 6 Wochen | | Freigabe | Category Lead |\n- erster Punkt z. B. hier - zweiter Punkt');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(U)), ['Ziel', 'Der Safety Stock wird je Store gepflegt.', 'Die Pflege erfolgt im Dispo-System.', 'Max. Menge | 6 Wochen', 'Freigabe | Category Lead', 'erster Punkt z. B. hier', 'zweiter Punkt']);
-    assert.strictEqual(rt.rqEvidence_([3, 2], U), 'Der Safety Stock wird je Store gepflegt. … Die Pflege erfolgt im Dispo-System.', 'Reihenfolge wie im Ticket');
-    assert.strictEqual(rt.rqEvidence_(['[4]'], U), 'Max. Menge | 6 Wochen');
-    assert.strictEqual(rt.rqEvidence_([0], U), null);
-    assert.strictEqual(rt.rqEvidence_([8], U), null, 'Nummer außerhalb');
-    assert.strictEqual(rt.rqEvidence_([1.5], U), null);
-    assert.strictEqual(rt.rqEvidence_([1, 2, 3, 4, 5], U), null, 'mehr als vier Stellen');
-    assert.strictEqual(rt.rqEvidence_([], U), null);
-    assert.ok(rt.rqUnits_('x '.repeat(500)).every((u) => u.length <= rt.RQ_UNIT_CHARS_), 'lange Stellen geteilt');
-    // im Ablauf: das Modell nennt Nummern, der Beleg ist der Originaltext; im Prompt stehen die nummerierten Stellen
-    const w = rankWorld(), r2 = w.rt, c = r2.buildContainer();
-    const T = 'Der Safety Stock wird je Store für O+G gepflegt. Die Pflege erfolgt im Dispo-System.';
-    const row = { source: 'jira', doc_id: 'ADFCR-9', title: 'Sicherheitsbestand O+G', heading: '', text: 'x' };
-    r2.rqMatchLlm_ = () => { const out = [{ verdict: 'identisch', row, quote: 'Der Safety Stock wird je Store für O+G gepflegt.', same: [] }, { verdict: 'fehlt', row: null, quote: '' }]; out.missing = []; out.full = { 'jira:ADFCR-9': T }; return out; };
-    let ev2 = [2], seen = '';
-    c.llm = { available: true, generate: (p) => {
-      if (/^Prüfe unabhängig/.test(p)) return JSON.stringify(CONF);
-      if (!/Prüfe, ob ein vorhandenes Ticket/.test(p)) return '{}';
-      seen = p;
-      return JSON.stringify({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', evidence: [1] }, { part: 2, verdict: 'identisch', evidence: ev2 }], extra: [], duplicate: true });
-    } };
-    const parts = [{ text: 'Sicherheitsbestand je Filiale für O+G pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }, { text: 'Pflege im Dispo-System', fields: {}, main: 'Sicherheitsbestand O+G' }];
-    const run = () => r2.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, im Dispo-System.', [], [], r2.RAG_SOURCES_, { parts, rq: 2 });
-    let r = run();
-    assert.ok(/\[1\] Der Safety Stock wird je Store für O\+G gepflegt\.\n\[2\] Die Pflege erfolgt im Dispo-System\./.test(seen), 'nummerierte Stellen im Prompt');
-    assert.ok(/"evidence"/.test(seen) && !/"quote"/.test(seen), 'Antwortformat mit Nummern');
-    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
-    assert.strictEqual(r.items[1].ref.quote, 'Die Pflege erfolgt im Dispo-System.', 'Beleg = Originaltext der Stelle');
-    // falsche Nummer: Beleg verworfen, gezählt als „nummer“, kein Duplikat
-    ev2 = [7];
-    r = run();
-    assert.notStrictEqual(r.overall.state, 'abgedeckt');
-    assert.strictEqual(r.overall.whole.quote_why.nummer, 1);
-    ev2 = [];
-    assert.notStrictEqual(run().overall.state, 'abgedeckt', 'identisch ohne Stelle zählt nicht');
-  });
-
   test('Ganzprüfung: Beleg aus Stücken zählt nie, wenn eine Zahl oder Verneinung vom Ticket abweicht (ChatGPT-Gegengutachten 14.12.2026)', () => {
     const rt = rankWorld().rt;
     const D = 'Die maximale Dauer der Sperre beträgt 6 Tage je Filiale und Artikel, danach wird sie automatisch aufgehoben und protokolliert.';

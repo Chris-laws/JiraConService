@@ -217,18 +217,11 @@ function gemini(prompt, model, opts) {
     const b = between(prompt), wish = (/Wunsch:\n([\s\S]*?)\n\nHauptgegenstand/.exec(b) || [])[1] || '', ticket = (/\nTicket [^\n]*:\n([\s\S]*)$/.exec(b) || [])[1] || '';
     const list = ((/Teilanforderungen:\n([\s\S]*?)\n\nTicket /.exec(b) || [])[1] || '').split('\n').filter(Boolean);
     const head = (/\nTicket ([^\n]*):\n/.exec(b) || [])[1] || '';
-    // Stellen nummeriert („[n] Text“ je Zeile): wie Gemini antwortet das Modell mit Nummern
-    const lines = ticket.split('\n').map((x) => { const m = /^\[(\d+)\] ([\s\S]*)$/.exec(x); return m ? [+m[1], m[2]] : null; }).filter(Boolean);
-    const plain = lines.length ? lines.map((x) => x[1]).join(' ') : ticket;
-    const have = concepts(head + ' ' + plain), sents = plain.replace(/\s+/g, ' ').split(/(?<=\.)\s+/);
+    const have = concepts(head + ' ' + ticket), sents = ticket.replace(/\s+/g, ' ').split(/(?<=\.)\s+/);
     // wie ein sorgfältiges Modell: jeder Teil braucht alle seine Begriffe im Ticket; der Beleg ist der Satz mit den meisten davon
     const parts = list.map((line, i) => {
       const want = [...concepts(line.replace(/^\d+\.\s*/, ''))];
       if (!want.length || !want.every((x) => have.has(x))) return { part: i + 1, verdict: 'fehlt', quote: '' };
-      if (lines.length) {
-        const bl = lines.map((x) => [want.filter((y) => concepts(x[1]).has(y)).length, x[0]]).sort((p, q) => q[0] - p[0])[0];
-        return { part: i + 1, verdict: 'identisch', evidence: bl ? [bl[1]] : [] };
-      }
       const best = sents.map((x) => [want.filter((y) => concepts(x).has(y)).length, x]).sort((p, q) => q[0] - p[0])[0];
       return { part: i + 1, verdict: 'identisch', quote: best ? best[1].slice(0, 280) : '' };
     });
