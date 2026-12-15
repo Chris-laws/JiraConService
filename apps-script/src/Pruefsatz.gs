@@ -511,45 +511,6 @@ function psStats_(rows) {
 }
 
 /** Im Editor ausführen: Kennzahlen gegen die eingetragene Wahrheit. Nur Zahlen, teilbar. */
-/*
- * Probe ohne neuen Lauf (Chris 15.12.2026: „teilweise“ ist zu oft falsch): rechnet auf dem fertigen Blatt nach, was feste Regeln
- * der Art „zu wenige belegte Teile → neu statt teilweise“ ändern würden. Nur Zahlen. Gewinn = irreführende Wünsche, die richtig „neu“
- * würden; Schaden = Wünsche mit Wahrheit teilweise oder gibt es schon, die dann „neu“ hießen. Variante verwandt ist neutral.
- * Pruefsatz.gs → teilweiseRegelPruefen
- */
-var PS_PART_RULES_ = [
-  ['genau 1 belegter Teil bei 3 oder mehr Teilen', function (h, t) { return h === 1 && t >= 3; }],
-  ['genau 1 belegter Teil bei 2 oder mehr Teilen', function (h, t) { return h === 1 && t >= 2; }],
-  ['weniger als die Hälfte der Teile belegt', function (h, t) { return h * 2 < t; }],
-  ['höchstens ein Drittel der Teile belegt', function (h, t) { return h * 3 <= t; }]];
-function teilweiseRegelPruefen() {
-  var sh = psSheet_(buildContainer(), false);
-  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer.');
-  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().map(function (r) {
-    var n = psPartsRead_(r[PS_C_['App-Teile']]) || {};
-    return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), app: String(r[PS_C_['App-Urteil']] || ''), t: n.t || 0, h: (n.g || 0) + (n.o || 0), g: n.g || 0 };
-  }).filter(function (r) { return r.app === 'teilweise'; });
-  var arts = [PS_ART_.vdup, PS_ART_.vplus, PS_ART_.vrel, PS_ART_.vfar, PS_ART_.pair, PS_ART_.eigen, PS_ART_.zusatz, PS_ART_.neu];
-  var L = ['Probe „teilweise“-Regeln auf „' + psName_() + '“ (teilbar, ohne Firmendaten): ' + rows.length + ' Fälle mit App-Urteil teilweise'];
-  L.push('', 'Belegte Teile / Teile je Wunsch (nur App-Urteil teilweise), Anzahl Fälle:');
-  arts.forEach(function (a) {
-    var rs = rows.filter(function (r) { return r.art === a; }), hist = {};
-    if (!rs.length) return;
-    rs.forEach(function (r) { var k = r.h + '/' + r.t; hist[k] = (hist[k] || 0) + 1; });
-    L.push('  ' + a + ' (' + rs.length + '): ' + Object.keys(hist).sort().map(function (k) { return k + ' ×' + hist[k]; }).join(', '));
-  });
-  L.push('', 'Wirkung je Regel (teilweise → neu):');
-  PS_PART_RULES_.forEach(function (rule) {
-    var hit = rows.filter(function (r) { return rule[1](r.h, r.t); }), by = function (a) { return hit.filter(function (r) { return r.art === a; }).length; };
-    var gain = hit.filter(function (r) { return r.truth === 'neu'; }).length, harm = hit.filter(function (r) { return r.truth === 'teilweise' || r.truth === 'gibt es schon'; }).length;
-    L.push('  ' + rule[0] + ': betrifft ' + hit.length + ' • richtig neu ' + gain + ' • schadet (Wahrheit teilweise/gibt es schon) ' + harm +
-      ' • je Variante: ' + arts.filter(by).map(function (a) { return a + ' ' + by(a); }).join(', '));
-  });
-  var text = L.join('\n');
-  Logger.log(text);
-  return text;
-}
-
 function pruefsatzAuswerten() {
   var sh = psSheet_(buildContainer(), false);
   if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');

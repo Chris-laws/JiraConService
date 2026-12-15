@@ -393,25 +393,6 @@ module.exports = function (test) {
     assert.ok(!/\blp=/.test(t), 'ohne Lückenprüfung kein Kürzel');
   });
 
-  test('Prüfsatz: Probe „teilweise“-Regeln rechnet Gewinn und Schaden je Regel nur aus Zahlen', () => {
-    const { rt, sh } = psWorld();
-    rt.pruefsatzAnlegen();
-    const C = rt.PS_C_, rows = sh.cells.slice(1);
-    const set = (i, art, truth, app, teile) => { const r = rows[i]; r[C.Art] = art; r[C['Richtiges Urteil']] = truth; r[C['App-Urteil']] = app; r[C['App-Teile']] = teile; };
-    set(0, 'Variante irreführend', 'neu', 'teilweise', 't=3 g=1 o=0');   // Gewinn bei Regel 1–4
-    set(1, 'Variante Ticket plus Funktion', 'teilweise', 'teilweise', 't=4 g=1 o=0'); // Schaden bei 1–4
-    set(2, 'Variante Ticket plus Funktion', 'teilweise', 'teilweise', 't=4 g=3 o=0'); // nie betroffen
-    set(3, 'Variante irreführend', 'neu', 'teilweise', 't=2 g=0 o=1');   // nur Regel 2 (und 3: 1*2<2 nein; 4: 3<=2 nein)
-    set(4, 'Variante irreführend', 'neu', 'neu', 't=3 g=0 o=0');         // kein teilweise: zählt nicht
-    for (let i = 5; i < rows.length; i++) rows[i][C['App-Urteil']] = '';
-    const text = rt.teilweiseRegelPruefen();
-    assert.ok(/4 Fälle mit App-Urteil teilweise/.test(text), text);
-    assert.ok(/genau 1 belegter Teil bei 3 oder mehr Teilen: betrifft 2 • richtig neu 1 • schadet \(Wahrheit teilweise\/gibt es schon\) 1/.test(text), text);
-    assert.ok(/genau 1 belegter Teil bei 2 oder mehr Teilen: betrifft 3 • richtig neu 2 • schadet \([^)]*\) 1 /.test(text), text);
-    assert.ok(/Variante irreführend \(2\): 1\/2 ×1, 1\/3 ×1/.test(text), text);
-    assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
-  });
-
   test('Prüfsatz: Bericht enthält keine Texte und keine Ticketnummern', () => {
     const { rt, sh } = psWorld();
     rt.pruefsatzAnlegen();
