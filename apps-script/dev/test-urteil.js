@@ -364,9 +364,8 @@ module.exports = function (test) {
       const out = [{ verdict: 'identisch', row: r9, quote: Q9, same: ['object', 'action'] }, { verdict: 'teilweise', row: r8, quote: Q8, same: ['object', 'action'] }];
       out.missing = []; out.full = full; return out;
     };
-    let whole = {}, strict, strictCalls = 0, ctxCalls = [], gap, gapCalls = 0, gapPrompt = '';
+    let whole = {}, strict, strictCalls = 0, ctxCalls = [];
     c.llm = { available: true, generate: (prompt) => {
-      if (/^Eine Prüfung meint, dass einem Ticket/.test(prompt)) { gapCalls += 1; gapPrompt = prompt; return gap === undefined ? '{}' : typeof gap === 'string' ? gap : JSON.stringify(gap); }
       if (/^Prüfe unabhängig, ob ein vorhandenes Ticket/.test(prompt)) {
         strictCalls += 1;
         assert.ok(!/erste Prüfung|Duplikat/i.test(prompt), 'zweite Prüfung blind: kein Hinweis auf das erste Urteil');
@@ -450,51 +449,6 @@ module.exports = function (test) {
     // 3g. „keine“ in den Listen der zweiten Prüfung ist kein Befund
     strict = Object.assign({}, CONF, { counterexample: 'Kein Gegenbeispiel.', uncovered_requirements: ['Keine'], contradictions: ['none'] });
     assert.strictEqual(run().overall.state, 'abgedeckt');
-    // 3h. Lückenprüfung (QAS 15.12.2026): eine Lücke der zweiten Prüfung hält nur, wenn der Wunsch sie wörtlich verlangt und keine
-    // wörtliche Ticketstelle sie schließt
-    const WISH_AT = 'im Dispo-System';
-    const gapRun = (g, extra) => { gap = g; gapCalls = 0; strict = Object.assign({}, CONF, { uncovered_requirements: ['Pflege im Dispo-System'], fully_covered: false }, extra || {}); return run(); };
-    r = gapRun({ points: [{ point: 1, wish_quote: WISH_AT, ticket_quote: Q9b }] });
-    assert.strictEqual(r.overall.state, 'abgedeckt', 'wörtliche Ticketstelle schließt die Lücke: ' + JSON.stringify(r.overall));
-    assert.strictEqual(r.overall.whole.counter, 'nachgeprueft');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.gap)), { n: 1, t: 1, w: 0 });
-    assert.strictEqual(gapCalls, 1);
-    assert.ok(/Punkte:\n1\. Pflege im Dispo-System/.test(gapPrompt) && /Ticket ADFCR-9 „/.test(gapPrompt) && /Wunsch:\nWunsch: Sicherheitsbestand/.test(gapPrompt), gapPrompt);
-    r = gapRun({ points: [{ point: 1, wish_quote: '', ticket_quote: '' }] });
-    assert.strictEqual(r.overall.state, 'abgedeckt', 'der Wunsch verlangt den Punkt nicht');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.overall.whole.gap)), { n: 1, t: 0, w: 1 });
-    // offen: Ticketstelle nicht wörtlich, nur ähnlich, zu kurz oder mit anderer Zahl; Wunschzitat nicht wörtlich im Wunsch; Punkt ohne Antwort
-    for (const g of [{ point: 1, wish_quote: WISH_AT, ticket_quote: 'Gepflegt wird im Dispositionssystem.' },
-      { point: 1, wish_quote: WISH_AT, ticket_quote: 'Dispo-System' },
-      { point: 1, wish_quote: 'Pflege im Zentralsystem', ticket_quote: '' },
-      { point: 2, wish_quote: '', ticket_quote: Q9b }]) {
-      r = gapRun({ points: [g] });
-      assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(g));
-      assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt', JSON.stringify(g));
-      assert.ok(/zusätzlich: „Pflege im Dispo-System“/.test(r.overall.label), r.overall.label);
-    }
-    // Ausfall der Lückenprüfung: Ablehnung bleibt
-    for (const g of ['kein JSON', { points: 'x' }]) {
-      r = gapRun(g);
-      assert.strictEqual(r.overall.state, 'teilweise');
-      assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt');
-      assert.strictEqual(r.overall.whole.gap, null);
-    }
-    // zwei Punkte, einer geschlossen: der offene bleibt und steht in der Kopfzeile
-    r = gapRun({ points: [{ point: 1, wish_quote: WISH_AT, ticket_quote: Q9b }, { point: 2, wish_quote: 'O+G', ticket_quote: '' }] },
-      { uncovered_requirements: ['Pflege im Dispo-System', 'nur für Obst und Gemüse'] });
-    assert.strictEqual(r.overall.state, 'teilweise');
-    assert.ok(/zusätzlich: „Nur für Obst und Gemüse“/i.test(r.overall.label), r.overall.label);
-    // auch das Gegenbeispiel wird nachgeprüft; ohne Lücken mit Beleg bestätigt
-    r = gapRun({ points: [{ point: 1, wish_quote: WISH_AT, ticket_quote: Q9b }] }, { uncovered_requirements: [], counterexample: 'Eine Umsetzung ohne Dispo-System erfüllt das Ticket, aber nicht den Wunsch.' });
-    assert.strictEqual(r.overall.state, 'abgedeckt');
-    // ohne Lückenprüfung: Widerspruch, andere Funktion, anderer Zusammenhang, „nicht ganz“ ohne genannte Lücke
-    for (const bad of [{ contradictions: ['Ticket verbietet die Pflege im Dispo-System'] }, { same_function: false }, { same_context: false }, { uncovered_requirements: [] }]) {
-      r = gapRun({ points: [{ point: 1, wish_quote: WISH_AT, ticket_quote: Q9b }] }, bad);
-      assert.notStrictEqual(r.overall.state, 'abgedeckt', JSON.stringify(bad));
-      assert.strictEqual(gapCalls, 0, JSON.stringify(bad));
-    }
-    gap = undefined;
     strict = undefined; strictCalls = 0;
     whole['ADFCR-9'] = ok9({ part: 2, verdict: 'fehlt', quote: '' });
     run();
