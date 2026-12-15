@@ -415,7 +415,7 @@ function psParts_(items, ticket, whole) {
     // gq Treffer der Ganzprüfung ohne wörtlichen Beleg (verworfen), gu Teil-Treffer ohne Ganzprüfung (zählen nicht), gi fast ein Duplikat (gemeldet, aber ein Teil nur teilweise)
     n.gq = whole.quote_no || 0; n.gu = whole.loose || 0; n.gi = whole.near ? 1 : 0; n.gz = whole.denied ? 1 : 0; n.gs = (whole.context_strict || []).length; // gs: von der Gegenprobe des Zusammenhangs gestrichen
     var qw = whole.quote_why || {}; n.qs = qw.stuecke || 0; n.qk = qw.kurz || 0; n.qu = qw.umgestellt || 0; n.qf = qw.frei || 0; // Beleg verworfen: Stücke, kurz, umgestellt, frei formuliert
-    n.qa = qw.abweichung || 0; // Beleg verworfen: Zahl oder Verneinung weicht vom Ticket ab
+    n.qa = qw.abweichung || 0; n.qn = qw.nummer || 0; // Beleg verworfen: Zahl oder Verneinung weicht ab; Stellennummer passt nicht
     // zweite Prüfung des Duplikat-Kandidaten (Paket y): ihr Befund als feste Kategorie
     var ck = PS_COUNTER_[whole.counter];
     if (ck) n[ck[0]] = 1;
@@ -549,7 +549,7 @@ function pruefsatzAuswerten() {
       L.push('  ' + a + ': gelaufen bei ' + rs.filter(function (r) { return r.parts.gp > 0; }).length + ' von ' + rs.length + ' Wünschen, ' + sum('gp') + ' Tickets geprüft, ' + sum('gx') +
         ' wegen anderem Zusammenhang gestrichen (davon erst von der Gegenprobe ' + sum('gs') + '); Ursprungsticket gestrichen bei ' + sum('gg') + ' Wünschen; als Duplikat bestätigt ' + sum('gd') + '; fast ein Duplikat (ein Teil nur teilweise) ' + sum('gi') + '; von der zweiten Prüfung abgelehnt ' + sum('gz'));
       L.push('    Treffer der Ganzprüfung ohne wörtlichen Beleg verworfen: ' + sum('gq') + '; Teil-Treffer ohne Ganzprüfung (zählen nicht): ' + sum('gu'));
-      L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs') + ', Zahl oder Verneinung abweichend ' + sum('qa'));
+      L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs') + ', Zahl oder Verneinung abweichend ' + sum('qa') + ', Stellennummer ungültig ' + sum('qn'));
       var cs = Object.keys(PS_COUNTER_).filter(function (k) { return sum(PS_COUNTER_[k][0]); });
       if (cs.length) L.push('    Zweite Prüfung (blind, mit Gegenbeispiel): ' + cs.map(function (k) { return PS_COUNTER_[k][1] + ' ' + sum(PS_COUNTER_[k][0]); }).join(', '));
     });
