@@ -8580,6 +8580,7 @@ var PS_AUTO_ = { pair: 25, eigen: 20, zusatz: 25, neu: 25 }; // etwa 95 Fälle, 
  * Die Wünsche stammen aus dem Ticket: Die Suche findet sie leichter als echte Wünsche. Der Test zeigt, ob das Urteil stimmt.
  */
 var PS_QUICK_TICKETS_ = 15; // mal vier Varianten = 60 Fälle je Runde
+var PS_VAR_BATCH_ = 25;     // so viele Tickets je Anfrage-Paket beim Schreiben der Varianten
 var PS_VAR_PROMPT_ = 'Du hilfst, eine Duplikat-Prüfung zu testen. Unten steht ein vorhandenes Ticket. Schreibe vier Wünsche auf Deutsch, so wie ' +
   'eine Fachkraft aus einem Land sie formulieren würde (zwei bis fünf Sätze, eigene Worte, keine Ticketnummer, kein Titel abgeschrieben, ' +
   'keine Überschriften aus dem Ticket):\n' +
@@ -8719,8 +8720,16 @@ function pruefsatzAutomatisch() { return psAuto_(PS_AUTO_); }
 /** Im Editor ausführen: Richtungstest mit 24 Fällen (wie pruefsatzAutomatisch, nur kleiner und schneller). */
 function pruefsatzSchnell() { return psAuto_(null, true); }
 
+/**
+ * Großer Richtungstest (Chris 15.12.2026): 100 noch nicht genutzte Tickets × 4 Varianten = 400 Fälle, acht Stränge parallel
+ * (etwa 30–40 Minuten). Auswertung am Ende von selbst; erneut: Pruefsatz.gs → anforderungsBenchmark bzw. pruefsatzAuswerten.
+ */
+var PS_BIG_TICKETS_ = 100;
+function pruefsatzGross() { return psAuto_(null, true, PS_BIG_TICKETS_); }
+
 /** Zeilen des Richtungstests: je Ticket der Runde drei von Gemini geschriebene Wünsche. */
-function psVariantRows_(c, round) {
+function psVariantRows_(c, round, count) {
+  count = count || PS_QUICK_TICKETS_;
   var built = c.corpus.build_(), jira = c.store.meta().docs.jira || {}, have = {};
   built.docs.forEach(function (d) { if (d.source === 'jira') have[d.id] = d; });
   var links = evalLinks_(jira, have), mix = {};
@@ -8735,10 +8744,15 @@ function psVariantRows_(c, round) {
   free = [];
   for (var z = 0; z < Math.max(thin.length, rich.length); z++) { if (z < rich.length) free.push(rich[z]); if (z < thin.length) free.push(thin[z]); }
   var start = ((round - 1) * PS_QUICK_TICKETS_) % free.length, keys = [];
-  for (var i = 0; i < Math.min(PS_QUICK_TICKETS_, free.length); i++) keys.push(free[(start + i) % free.length]);
+  for (var i = 0; i < Math.min(count, free.length); i++) keys.push(free[(start + i) % free.length]);
   var nonce = promptNonce_('V'), mask = function (t) { return String(t).replace(RAG_KEY_, '[Ticket]'); };
   var prompts = keys.map(function (k) { return fill_(PS_VAR_PROMPT_, { ticket: redact(mask(String(have[k].title || '') + '\n' + String(have[k].body || '')).slice(0, 6000)), nonce: redact(nonce) }); });
-  var got = c.llm.generateAll ? c.llm.generateAll(prompts, true, { fast: false }) : prompts.map(function (p) { try { return c.llm.generate(p, true, { fast: false }); } catch (e) { return e; } });
+  // in Paketen zu 25 (beim großen Test sonst 100 Anfragen auf einmal an Vertex)
+  var got = [];
+  for (var b = 0; b < prompts.length; b += PS_VAR_BATCH_) {
+    var part = prompts.slice(b, b + PS_VAR_BATCH_);
+    got = got.concat(c.llm.generateAll ? c.llm.generateAll(part, true, { fast: false }) : part.map(function (p) { try { return c.llm.generate(p, true, { fast: false }); } catch (e) { return e; } }));
+  }
   var rows = [], n = 0, failed = 0, lastErr = '';
   var row = function (art, wish, truth, k) {
     n += 1;
@@ -8760,11 +8774,12 @@ function psVariantRows_(c, round) {
   return rows;
 }
 
-function psAuto_(size, quick) {
+function psAuto_(size, quick, tickets) {
   psUse_(PS_AUTO_NAME_);
   var c = buildContainer(), props = PropertiesService.getScriptProperties(), round = Number(props.getProperty('PRUEFSATZ_RUNDE') || 0) + 1;
-  var rows = quick ? psVariantRows_(c, round) : psRows_(c, true, size), sh = psSheet_(c, true);
-  if (quick) props.setProperty('PRUEFSATZ_RUNDE', String(round));
+  var rows = quick ? psVariantRows_(c, round, tickets) : psRows_(c, true, size), sh = psSheet_(c, true);
+  // die Runde zählt in Schritten zu PS_QUICK_TICKETS_ Tickets: nach dem großen Test nimmt die nächste Runde wieder unberührte Tickets
+  if (quick) props.setProperty('PRUEFSATZ_RUNDE', String(round - 1 + Math.ceil((tickets || PS_QUICK_TICKETS_) / PS_QUICK_TICKETS_)));
   sh.clear();
   sh.getRange(1, 1, 1, PS_COLS_.length).setValues([PS_COLS_]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, PS_COLS_.length).setValues(rows);
@@ -8781,7 +8796,7 @@ function psAuto_(size, quick) {
  * nie während der Prüfung: so laufen die Stränge nebeneinander, und Abgleich oder Testläufe blockieren weiter den Start.
  * Strang 0 läuft sofort im Editor, die übrigen starten über eigene Zeitauslöser (pruefsatzWeiter1 …).
  */
-var PS_WORKERS_ = 4;
+var PS_WORKERS_ = 8; // je Strang ein Zeitauslöser (pruefsatzWeiter1 … 7)
 function psStart_() {
   for (var w = 0; w < PS_WORKERS_; w++) { psClearStall_(w); if (w) psNext_(true, 1000, w); }
   return psRun_(0);
@@ -8834,6 +8849,10 @@ function pruefsatzWeiter() { return psRun_(0); }
 function pruefsatzWeiter1() { return psRun_(1); }
 function pruefsatzWeiter2() { return psRun_(2); }
 function pruefsatzWeiter3() { return psRun_(3); }
+function pruefsatzWeiter4() { return psRun_(4); }
+function pruefsatzWeiter5() { return psRun_(5); }
+function pruefsatzWeiter6() { return psRun_(6); }
+function pruefsatzWeiter7() { return psRun_(7); }
 
 function psClearStall_(w) { PropertiesService.getScriptProperties().deleteProperty(psKey_('PRUEFSATZ_LEER', w)); }
 var PS_GUARD_MS_ = 7 * 60 * 1000; // Ersatz-Folgelauf: erst nach der 6-Minuten-Grenze, nie neben der laufenden Etappe
