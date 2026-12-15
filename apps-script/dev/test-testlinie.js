@@ -252,8 +252,13 @@ module.exports = function (test) {
     seen.forEach((o) => assert.ok(o.diag === true && !o.searchOnly));
     assert.ok(logs.some((l) => /Entwicklungssatz „Prüfsatz Entwicklung“: 13 Fälle \(3 echte Jira-Paare, 6 weitere falsch beurteilte, 4 richtig beurteilte\)/.test(l)), logs.join('\n').slice(0, 800));
     assert.ok(logs.some((l) => /Anforderungs-Benchmark/.test(l)), 'wertet am Ende selbst aus');
-    // feste Auswahl; die alte Tabelle bleibt als Sicherung
+    // zweiter Aufruf: dieselben Fälle neu (auch wenn sich der große Satz inzwischen geändert hat); die alte Tabelle bleibt als Sicherung
+    books[rt.PS_AUTO_NAME_].sh.cells.splice(1, 1); // P1 fehlt jetzt im großen Satz
+    rt.psUse_(rt.PS_AUTO_NAME_);
+    seen.length = 0;
     rt.pruefsatzEntwicklung();
+    assert.strictEqual(rt.psName_(), rt.PS_DEV_NAME_);
+    assert.strictEqual(seen.length, 13, 'alle Fälle neu geprüft');
     assert.deepStrictEqual(books[rt.PS_DEV_NAME_].sh.cells.slice(1).map((x) => x[C.Fall]), falls);
     assert.ok(books[rt.PS_DEV_NAME_].book.sheets.some((s) => /^Sicherung \d{4}-\d\d-\d\d \d\d:\d\d$/.test(s.getName())), 'Sicherung');
   });

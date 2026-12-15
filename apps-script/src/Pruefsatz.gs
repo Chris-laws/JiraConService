@@ -153,15 +153,15 @@ function psRows_(c, auto, size) {
  *   Replay       Jeder Fall speichert die Antworten der KI (Ordner „Prüfsatz-Replay“ im Speicher-Ordner, eine Datei je Fall). Wird
  *                derselbe Fall wieder geprüft, kommt jede unveränderte Anfrage aus dem Speicher (Adapters.gs → REPLAY_): eine
  *                Regeländerung im Code kostet so nichts, eine Prompt-Änderung nur die Aufrufe, die sich wirklich ändern.
- *   Entwicklung  Pruefsatz.gs → pruefsatzEntwicklung baut aus dem großen Satz einen kleinen (alle echten Jira-Paare, bis zu
- *                PS_DEV_WRONG_ falsche Urteile reihum je Fehlerart, PS_DEV_RIGHT_ richtige reihum je Art) und prüft ihn.
- *                Nach einer Änderung: Pruefsatz.gs → anforderungsBenchmarkStart (dieselben Fälle, Übergänge Fall für Fall).
+ *   Entwicklung  Pruefsatz.gs → pruefsatzEntwicklung baut beim ersten Mal aus dem großen Satz einen kleinen (alle echten Jira-Paare,
+ *                bis zu PS_DEV_WRONG_ falsche Urteile reihum je Fehlerart, PS_DEV_RIGHT_ richtige reihum je Art) und prüft ihn.
+ *                Jeder weitere Aufruf prüft dieselben Fälle neu (Sicherung, Übergänge Fall für Fall).
  *   Suchtest     Pruefsatz.gs → sucheMessen prüft nur die Suche (ohne Urteil) und schreibt je Fall, wo das richtige Ticket steht:
  *                unter allen Kandidaten (k), im Eingang des Rerankers (p), in den ersten zehn (App-Tickets). sucheAuswerten zählt aus.
  */
 var PS_DEV_NAME_ = 'Prüfsatz Entwicklung';
-var PS_DEV_WRONG_ = 50;
-var PS_DEV_RIGHT_ = 30;
+var PS_DEV_WRONG_ = 40;
+var PS_DEV_RIGHT_ = 20;
 var PS_SEARCH_NAME_ = 'Suchtest';
 var PS_SEARCH_ONLY_ = 'nur Suche'; // App-Urteil im Suchtest (kein Urteil)
 var PS_REPLAY_DIR_ = 'Prüfsatz-Replay';
@@ -213,9 +213,13 @@ function psWriteSet_(c, name, rows) {
   return sh;
 }
 
-/** Im Editor ausführen: kleiner Entwicklungssatz aus dem großen (siehe oben), wird sofort geprüft. */
+/**
+ * Im Editor ausführen: das Urteil auf dem kleinen Entwicklungssatz messen. Beim ersten Mal wird er aus dem großen Satz gebaut (siehe oben);
+ * danach prüft jeder Aufruf dieselben Fälle neu (wie anforderungsBenchmarkStart: Sicherung, Übergänge Fall für Fall).
+ */
 function pruefsatzEntwicklung() {
-  var c = buildContainer();
+  var c = buildContainer(), dev = c.store ? c.store.sheet_(PS_DEV_NAME_, false) : null;
+  if (dev && dev.getSheets()[0].getLastRow() > 1) { psUse_(PS_DEV_NAME_); return anforderungsBenchmarkStart(); }
   psUse_(PS_AUTO_NAME_);
   var src = psSheet_(c, false);
   if (!src || src.getLastRow() < 2) throw new ConfigError('Tabelle „' + PS_AUTO_NAME_ + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzGross.');
