@@ -23,7 +23,7 @@ var PS_STAGE_MS_ = 240 * 1000; // so lange startet eine Etappe neue Prüfungen (
 var PS_STALL_ = 3;       // so viele Etappen ohne eine einzige geprüfte Zeile: anhalten (KI oder Speicher nicht erreichbar)
 var PS_TRUTH_ = ['gibt es schon', 'teilweise', 'neu'];
 var PS_COLS_ = ['Fall', 'Art', 'Wunsch', 'Ausgeblendet', 'Richtiges Urteil', 'Richtiges Ticket', 'Wahrheit von', 'Notiz',
-  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am', 'App-Teile', 'App-Tickets 6–10'];
+  'App-Urteil', 'App-Ticket 1', 'App-Tickets 2–5', 'App-Kopfzeile', 'App-Beleg', 'Geprüft am', 'App-Teile', 'App-Tickets 6–10', 'Such-Stufen'];
 var PS_C_ = {}; // Spaltennummer (ab 0) je Name
 PS_COLS_.forEach(function (n, i) { PS_C_[n] = i; });
 var PS_ART_ = { pair: 'Jira-Duplikat', neu: 'Ticket als neuer Wunsch', own: 'Echter Wunsch', eigen: 'Ticket wie es ist', zusatz: 'Ticket plus Zusatz',
@@ -146,6 +146,168 @@ function psRows_(c, auto, size) {
   });
   for (var f = 0; f < PS_FREE_; f++) row(PS_ART_.own, '', [], '', '', '');
   return rows;
+}
+
+/*
+ * Schnelle Testlinie (Chris 15.12.2026: „kleinste Änderung direkt 20 Dollar“, „dauert wieder so ewig“):
+ *   Replay       Jeder Fall speichert die Antworten der KI (Ordner „Prüfsatz-Replay“ im Speicher-Ordner, eine Datei je Fall). Wird
+ *                derselbe Fall wieder geprüft, kommt jede unveränderte Anfrage aus dem Speicher (Adapters.gs → REPLAY_): eine
+ *                Regeländerung im Code kostet so nichts, eine Prompt-Änderung nur die Aufrufe, die sich wirklich ändern.
+ *   Entwicklung  Pruefsatz.gs → pruefsatzEntwicklung baut aus dem großen Satz einen kleinen (alle echten Jira-Paare, bis zu
+ *                PS_DEV_WRONG_ falsche Urteile reihum je Fehlerart, PS_DEV_RIGHT_ richtige reihum je Art) und prüft ihn.
+ *                Nach einer Änderung: Pruefsatz.gs → anforderungsBenchmarkStart (dieselben Fälle, Übergänge Fall für Fall).
+ *   Suchtest     Pruefsatz.gs → sucheMessen prüft nur die Suche (ohne Urteil) und schreibt je Fall, wo das richtige Ticket steht:
+ *                unter allen Kandidaten (k), im Eingang des Rerankers (p), in den ersten zehn (App-Tickets). sucheAuswerten zählt aus.
+ */
+var PS_DEV_NAME_ = 'Prüfsatz Entwicklung';
+var PS_DEV_WRONG_ = 50;
+var PS_DEV_RIGHT_ = 30;
+var PS_SEARCH_NAME_ = 'Suchtest';
+var PS_SEARCH_ONLY_ = 'nur Suche'; // App-Urteil im Suchtest (kein Urteil)
+var PS_REPLAY_DIR_ = 'Prüfsatz-Replay';
+
+function psReplayFolder_(c) { return c.store ? c.store.subFiles(PS_REPLAY_DIR_) : null; }
+/** Öffnet den Speicher eines Falls (REPLAY_, Adapters.gs). Ein unlesbarer Speicher zählt als leer. */
+function psReplayOpen_(files, fall) {
+  var name = 'replay-' + String(fall).replace(/[^\w.-]/g, '_') + '.json', map = {};
+  try { var text = files.read(name); if (text) map = JSON.parse(text) || {}; } catch (e) { map = {}; }
+  REPLAY_ = { map: map, hits: 0, miss: 0, dirty: false, files: files, name: name };
+}
+/** Schließt den Speicher und schreibt neue Antworten (Store.gs → subFiles). Liefert {hits, miss} oder null. Schreibfehler halten den Lauf nicht an. */
+function psReplayClose_() {
+  var r = REPLAY_;
+  REPLAY_ = null;
+  if (!r) return null;
+  if (r.dirty) {
+    try { r.files.write(r.name, JSON.stringify(r.map)); } catch (e) { Logger.log('Prüfsatz: KI-Antworten von ' + r.name + ' nicht gespeichert (' + String(e.message).slice(0, 120) + ').'); }
+  }
+  return { hits: r.hits, miss: r.miss };
+}
+
+/** Such-Stufen eines Falls als Zahlen: k Rang unter allen Kandidaten, p Rang im Eingang des Rerankers (0 = nicht dabei), n/m Längen. */
+function psStages_(diag, ticket) {
+  if (!diag || !String(ticket || '').trim()) return '';
+  var norm = function (x) { return String(x || '').replace(/^jira:/i, '').trim().toUpperCase(); }, gold = {};
+  String(ticket).split(/[\s,;]+/).filter(Boolean).forEach(function (x) { gold[norm(x)] = true; });
+  var rank = function (list) { for (var i = 0; i < list.length; i++) if (gold[norm(list[i])]) return i + 1; return 0; };
+  return 'k=' + rank(diag.cand || []) + ' p=' + rank(diag.pass || []) + ' n=' + (diag.cand || []).length + ' m=' + (diag.pass || []).length;
+}
+
+/** Richtig? (Variante verwandt: alles außer „gibt es schon“); null ohne Urteil oder Wahrheit. */
+function psRight_(art, truth, app) {
+  if (!app || PS_TRUTH_.indexOf(truth) < 0) return null;
+  return art === PS_ART_.vrel ? app !== 'gibt es schon' : app === truth;
+}
+
+/** Eine neue Tabelle mit diesen Zeilen (App-Spalten leer); eine vorhandene wird vorher als Blatt „Sicherung …“ aufbewahrt. */
+function psWriteSet_(c, name, rows) {
+  psUse_(name);
+  var sh = psSheet_(c, true);
+  if (sh.getLastRow() > 1) sh.copyTo(sh.getParent()).setName('Sicherung ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss").slice(0, 16).replace('T', ' '));
+  sh.clear();
+  sh.getRange(1, 1, 1, PS_COLS_.length).setValues([PS_COLS_]).setFontWeight('bold');
+  var first = PS_C_['App-Urteil'];
+  var out = rows.map(function (r) { return r.slice(0, first).concat(PS_COLS_.slice(first).map(function () { return ''; })); });
+  if (out.length) sh.getRange(2, 1, out.length, PS_COLS_.length).setValues(out);
+  sh.setFrozenRows(1);
+  return sh;
+}
+
+/** Im Editor ausführen: kleiner Entwicklungssatz aus dem großen (siehe oben), wird sofort geprüft. */
+function pruefsatzEntwicklung() {
+  var c = buildContainer();
+  psUse_(PS_AUTO_NAME_);
+  var src = psSheet_(c, false);
+  if (!src || src.getLastRow() < 2) throw new ConfigError('Tabelle „' + PS_AUTO_NAME_ + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzGross.');
+  var data = src.getRange(2, 1, src.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim(); });
+  var info = function (r) { return { art: String(r[PS_C_.Art]), truth: String(r[PS_C_['Richtiges Urteil']] || '').trim(), app: String(r[PS_C_['App-Urteil']] || '') }; };
+  if (!data.some(function (r) { return psRight_(info(r).art, info(r).truth, info(r).app) !== null; })) throw new ConfigError('Im großen Satz stehen noch keine Urteile der App: erst fertig prüfen lassen (Pruefsatz.gs → pruefsatzStatus).');
+  var mix = function (r) { return textHash_('entwicklung:' + r[PS_C_.Fall]); };
+  data.sort(function (a, b) { return mix(a) < mix(b) ? -1 : mix(a) > mix(b) ? 1 : 0; });
+  var taken = {}, rows = [];
+  var add = function (r) { var k = String(r[PS_C_.Fall]); if (taken[k]) return false; taken[k] = true; rows.push(r); return true; };
+  // reihum aus Gruppen, bis max erreicht ist (jede Fehlerart bzw. Art kommt vor, keine überwiegt)
+  var roundRobin = function (list, group, max) {
+    var g = {}, n = 0;
+    list.forEach(function (r) { if (taken[String(r[PS_C_.Fall])]) return; var k = group(r); (g[k] = g[k] || []).push(r); });
+    var keys = Object.keys(g).sort();
+    for (var i = 0; n < max && keys.some(function (k) { return g[k].length; }); i++) { var q = g[keys[i % keys.length]]; if (q.length && add(q.shift())) n += 1; }
+    return n;
+  };
+  var pairs = 0;
+  data.forEach(function (r) { if (info(r).art === PS_ART_.pair && add(r)) pairs += 1; });
+  var wrong = roundRobin(data.filter(function (r) { var x = info(r); return psRight_(x.art, x.truth, x.app) === false; }), function (r) { var x = info(r); return x.art + '|' + x.truth + '|' + x.app; }, PS_DEV_WRONG_);
+  var right = roundRobin(data.filter(function (r) { var x = info(r); return psRight_(x.art, x.truth, x.app) === true; }), function (r) { return info(r).art; }, PS_DEV_RIGHT_);
+  psWriteSet_(c, PS_DEV_NAME_, rows);
+  Logger.log('Entwicklungssatz „' + PS_DEV_NAME_ + '“: ' + rows.length + ' Fälle (' + pairs + ' echte Jira-Paare, ' + wrong + ' weitere falsch beurteilte, ' + right + ' richtig beurteilte). ' +
+    'Erster Lauf füllt den Speicher der KI-Antworten; danach kostet ein Neulauf (Pruefsatz.gs → anforderungsBenchmarkStart) nur, was sich geändert hat.');
+  return psStart_();
+}
+
+/** Im Editor ausführen: nur die Suche messen, ohne Urteil (auf dem gewählten Satz; im Suchtest selbst: dieselben Fälle neu). */
+function sucheMessen() {
+  var c = buildContainer(), from = psName_();
+  if (from === PS_SEARCH_NAME_) {
+    var cur = psSheet_(c, false);
+    if (cur && cur.getLastRow() > 1) { anforderungsBenchmarkStart(); return; } // sichert, leert, prüft dieselben Fälle
+    from = PS_AUTO_NAME_; psUse_(from);
+  }
+  var src = psSheet_(c, false);
+  if (!src || src.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer.');
+  var rows = src.getRange(2, 1, src.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) {
+    var t = String(r[PS_C_['Richtiges Urteil']] || '').trim(), art = String(r[PS_C_.Art]);
+    return String(r[PS_C_.Wunsch] || '').trim() && String(r[PS_C_['Richtiges Ticket']] || '').trim() && t && t !== 'neu' && art !== PS_ART_.vrel && art !== PS_ART_.vfar;
+  });
+  if (!rows.length) throw new ConfigError('In „' + psName_() + '“ gibt es keine Fälle mit richtigem Ticket.');
+  psWriteSet_(c, PS_SEARCH_NAME_, rows);
+  Logger.log('Suchtest: ' + rows.length + ' Fälle aus „' + from + '“ (nur Suche, kein Urteil). Am Ende steht die Auswertung im Protokoll (erneut: Pruefsatz.gs → sucheAuswerten).');
+  return psStart_();
+}
+
+/** Im Editor ausführen: Kennzahlen des Suchtests (nur Zahlen): Treffer und wo das richtige Ticket verloren geht, je Art. */
+function sucheAuswerten() {
+  var sh = psSheet_(buildContainer(), false);
+  if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → sucheMessen.');
+  var split = function (v) { return String(v || '').split(/[\s,;]+/).filter(Boolean); };
+  var norm = function (x) { return String(x || '').replace(/^jira:/i, '').trim().toUpperCase(); };
+  var read = function (s) {
+    var out = {};
+    s.getRange(2, 1, s.getLastRow() - 1, PS_COLS_.length).getValues().forEach(function (r) {
+      var st = String(r[PS_C_['Such-Stufen']] || ''), gold = {};
+      if (!st || !String(r[PS_C_['Richtiges Ticket']] || '').trim()) return;
+      split(r[PS_C_['Richtiges Ticket']]).forEach(function (x) { gold[norm(x)] = true; });
+      var top = split(r[PS_C_['App-Ticket 1']]).slice(0, 1).concat(split(r[PS_C_['App-Tickets 2–5']]), split(r[PS_C_['App-Tickets 6–10']])).map(norm), hit = 0;
+      for (var i = 0; i < top.length && i < 10; i++) if (gold[top[i]]) { hit = i + 1; break; }
+      var n = {}; st.split(/\s+/).forEach(function (x) { var m = /^([a-z])=(\d+)$/.exec(x); if (m) n[m[1]] = Number(m[2]); });
+      out[String(r[PS_C_.Fall])] = { art: String(r[PS_C_.Art]), half: String(r[PS_C_.Notiz] || ''), hit: hit, k: n.k || 0, p: n.p || 0 };
+    });
+    return out;
+  };
+  var now = read(sh), all = Object.keys(now).map(function (k) { return now[k]; });
+  var pc = function (k, n) { return n ? k + '/' + n + ' (' + Math.round(100 * k / n) + ' %)' : '–'; };
+  var L = ['Suchtest „' + psName_() + '“ (teilbar, ohne Firmendaten)'];
+  var block = function (name, rs) {
+    if (!rs.length) return;
+    var n = rs.length, c = function (f) { return rs.filter(f).length; };
+    var ks = rs.filter(function (r) { return r.k; }).map(function (r) { return r.k; }).sort(function (a, b) { return a - b; });
+    L.push('', name + ' (n=' + n + '): Hit@1 ' + pc(c(function (r) { return r.hit === 1; }), n) + ' • Hit@5 ' + pc(c(function (r) { return r.hit && r.hit <= 5; }), n) + ' • Hit@10 ' + pc(c(function (r) { return r.hit; }), n));
+    L.push('  Unter allen Kandidaten ' + pc(ks.length, n) + (ks.length ? ' (mittlerer Rang ' + ks[Math.floor(ks.length / 2)] + ')' : '') + ' • im Eingang des Rerankers ' + pc(c(function (r) { return r.p; }), n));
+    L.push('  Verloren: schon bei den Kandidaten ' + c(function (r) { return !r.hit && !r.k; }) + ' • vor dem Reranker ' + c(function (r) { return !r.hit && r.k && !r.p; }) +
+      ' • beim Reranker/der Liste (nicht unter den ersten 10) ' + c(function (r) { return !r.hit && r.p; }) + ' • unter den ersten 10, aber nicht unter 5: ' + c(function (r) { return r.hit > 5; }));
+  };
+  block('Alle', all);
+  [PS_ART_.pair, PS_ART_.vdup, PS_ART_.vplus, PS_ART_.eigen, PS_ART_.zusatz].forEach(function (a) { block(a, all.filter(function (r) { return r.art === a; })); });
+  ['Train', 'Test'].forEach(function (h) { block(h, all.filter(function (r) { return r.half === h; })); });
+  // gegenüber der letzten Sicherung (dieselben Fälle): unter den ersten 5 gewonnen / verloren
+  var prev = psPrevSheet_(sh);
+  if (prev && prev.getLastRow() > 1) {
+    var old = read(prev), won = 0, lost = 0, both = 0;
+    Object.keys(now).forEach(function (k) { if (!old[k]) return; both += 1; var a = old[k].hit && old[k].hit <= 5, b = now[k].hit && now[k].hit <= 5; if (b && !a) won += 1; if (a && !b) lost += 1; });
+    L.push('', 'Gegenüber „' + prev.getName() + '“ (n=' + both + '): unter den ersten 5 gewonnen ' + won + ' • verloren ' + lost);
+  }
+  var text = L.join('\n');
+  Logger.log(text);
+  return text;
 }
 
 /** Tabellenblatt des Prüfsatzes (oder null, wenn es die Tabelle noch nicht gibt). */
@@ -313,7 +475,8 @@ function pruefsatzStatus() {
     var m = null, pre = PS_WORKERS_ > 1 ? 'Strang ' + (w + 1) + ': ' : '';
     try { m = JSON.parse(props.getProperty(psKey_('PRUEFSATZ_ETAPPE', w)) || 'null'); } catch (e) { m = null; }
     if (!m) lines.push(pre + 'Etappe: seit diesem Paket hat noch keine gearbeitet.');
-    else if (m.end) lines.push(pre + 'Letzte Etappe: beendet vor ' + mins(m.end) + (m.error ? ' mit Fehler: ' + m.error : ', ' + m.done + ' geprüft' + (m.failed ? ', ' + m.failed + ' nicht erreichbar' : '') + ', ' + m.open + ' offen') + '.');
+    else if (m.end) lines.push(pre + 'Letzte Etappe: beendet vor ' + mins(m.end) + (m.error ? ' mit Fehler: ' + m.error : ', ' + m.done + ' geprüft' + (m.failed ? ', ' + m.failed + ' nicht erreichbar' : '') + ', ' + m.open + ' offen' +
+      (m.ki ? ', KI-Antworten aus dem Speicher ' + m.ki.hits + ', neu gefragt ' + m.ki.miss : '')) + '.');
     else if (now - m.start > 7 * 60 * 1000) lines.push(pre + 'Letzte Etappe: vor ' + mins(m.start) + ' gestartet und ohne Abschluss geendet (6-Minuten-Grenze)' + (m.fall ? ', zuletzt bei Fall ' + m.fall : '') + '.');
     else lines.push(pre + 'Etappe LÄUFT seit ' + mins(m.start) + (m.fall ? ', arbeitet an Fall ' + m.fall + ' seit ' + mins(m.since) : ', bereitet vor') + '.');
     var idle = Number(props.getProperty(psKey_('PRUEFSATZ_LEER', w)) || 0);
@@ -354,7 +517,8 @@ function psRun_(w) {
     psMark_({ start: started }, w);
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)
     psNext_(true, PS_GUARD_MS_, w); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
-    var ovOn = !!ovActiveCfg_(c);
+    var ovOn = !!ovActiveCfg_(c), only = psName_() === PS_SEARCH_NAME_, ki = { hits: 0, miss: 0 }, rf = null;
+    try { rf = psReplayFolder_(c); } catch (e) { Logger.log('Prüfsatz: Ordner für gespeicherte KI-Antworten nicht erreichbar, die KI wird neu gefragt (' + String(e.message).slice(0, 120) + ').'); }
     if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
     var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues(), done = 0, failed = 0, open = 0;
     lock.releaseLock(); held = false; // geprüft wird ohne Sperre, damit die anderen Stränge gleichzeitig arbeiten
@@ -366,11 +530,15 @@ function psRun_(w) {
       var hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
       var out;
       psMark_({ start: started, fall: String(r[PS_C_.Fall] || ''), since: Date.now() }, w);
-      try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide }); } catch (exc) {
+      if (rf) psReplayOpen_(rf, String(r[PS_C_.Fall] || 'Zeile-' + (i + 2)));
+      try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide, diag: true, searchOnly: only }); } catch (exc) {
         if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc;
         failed += 1; open += 1;
         Logger.log('Prüfsatz ' + r[PS_C_.Fall] + ': nicht geprüft (' + String(exc.message).slice(0, 160) + ')');
         continue;
+      } finally {
+        var rs = psReplayClose_();
+        if (rs) { ki.hits += rs.hits; ki.miss += rs.miss; }
       }
       // Urteil ohne KI oder Rückfall auf den alten Suchweg: so arbeitet die App im Betrieb nicht, also nicht als Ergebnis eintragen
       if (out.points.method !== 'gemini' || (ovOn && !out.search.ov)) {
@@ -380,8 +548,9 @@ function psRun_(w) {
       }
       var hits = out.hits || [], key = function (h) { return h ? h.id : ''; };
       var quote = (out.points.items || []).filter(function (it) { return it.ref && it.ref.quote; }).map(function (it) { return it.ref.id + ': „' + it.ref.quote + '“'; })[0] || '';
-      var res = [psAppTruth_(out.verdict.state), key(hits[0]), hits.slice(1, 5).map(key).join(', '), out.verdict.label || '', quote.slice(0, 500), new Date(),
-        psParts_(out.points.items || [], String(r[PS_C_['Richtiges Ticket']] || ''), out.points.overall && out.points.overall.whole), hits.slice(5, 10).map(key).join(', ')];
+      var res = [only ? PS_SEARCH_ONLY_ : psAppTruth_(out.verdict.state), key(hits[0]), hits.slice(1, 5).map(key).join(', '), out.verdict.label || '', quote.slice(0, 500), new Date(),
+        only ? '' : psParts_(out.points.items || [], String(r[PS_C_['Richtiges Ticket']] || ''), out.points.overall && out.points.overall.whole), hits.slice(5, 10).map(key).join(', '),
+        psStages_(out.diag, String(r[PS_C_['Richtiges Ticket']] || ''))];
       // Schreiben unter der Sperre; belegt sie gerade etwas Langes (Abgleich), bleibt die Zeile offen und kommt in der nächsten Etappe
       if (!lock.tryLock(60000)) { open += 1; continue; }
       held = true;
@@ -400,12 +569,16 @@ function psRun_(w) {
     psNext_(again, 0, w);
     // Ende: wertet aus, wer die letzte offene Zeile der ganzen Tabelle geschrieben hat
     var left = open ? 1 : sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (x) { return String(x[PS_C_.Wunsch] || '').trim() && !String(x[PS_C_['App-Urteil']] || ''); }).length;
-    if (!left && done && psName_() === PS_AUTO_NAME_) { Logger.log(pruefsatzAuswerten()); Logger.log(anforderungsBenchmark()); } // automatischer Prüfsatz: am Ende selbst auswerten
+    var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_;
+    if (!left && done && only) Logger.log(sucheAuswerten()); // Suchtest: am Ende selbst auswerten
+    else if (!left && done && auto) { Logger.log(pruefsatzAuswerten()); Logger.log(anforderungsBenchmark()); } // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz' + (PS_WORKERS_ > 1 ? ' Strang ' + (w + 1) : '') + ': ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
+      'KI-Antworten aus dem Speicher ' + ki.hits + ', neu gefragt ' + ki.miss + '. ' +
       (again ? 'Nächste Etappe in einer Minute (' + psHandler_(w) + ').' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
         : left ? 'Dieser Strang ist fertig, die anderen laufen noch (Pruefsatz.gs → pruefsatzStatus).'
-        : psName_() === PS_AUTO_NAME_ ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → anforderungsBenchmark oder pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
-    psMark_({ end: Date.now(), done: done, failed: failed, open: open }, w);
+        : only ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → sucheAuswerten).'
+        : auto ? 'Fertig. Die Auswertung steht darüber (erneut: Pruefsatz.gs → anforderungsBenchmark oder pruefsatzAuswerten).' : 'Fertig. Wahrheit eintragen, dann Pruefsatz.gs → pruefsatzAuswerten.'));
+    psMark_({ end: Date.now(), done: done, failed: failed, open: open, ki: ki }, w);
     return { done: done, failed: failed, open: open, again: again };
   } catch (err) {
     psMark_({ end: Date.now(), error: String((err && err.message) || err).slice(0, 200) }, w);

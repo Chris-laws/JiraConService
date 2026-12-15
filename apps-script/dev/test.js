@@ -3335,6 +3335,7 @@ require('./test-kosten')(test);
 require('./test-kurz')(test);
 require('./test-urteil')(test);
 require('./test-pruefsatz')(test);
+require('./test-testlinie')(test);
 require('./test-vermittler')(test);
 require('./test-vermittler').chat(test);
 require('./test-vermittler').claude(test);

@@ -446,3 +446,5 @@ module.exports = function (test) {
     (b.points.items || []).forEach((it) => assert.ok(!it.ref || hide.indexOf(it.ref.source + ':' + it.ref.id) < 0, 'Urteil ausgeblendet'));
   });
 };
+module.exports.fakeSheet = fakeSheet;
+module.exports.psWorld = psWorld;

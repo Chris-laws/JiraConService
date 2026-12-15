@@ -103,6 +103,19 @@ DriveStore.prototype.sheet_ = function (name, create) {
   DriveApp.getFileById(ss.getId()).moveTo(this.folder_());
   return ss;
 };
+/**
+ * Unterordner dir im Speicher-Ordner mit eigenen Dateien (Prüfsatz: gespeicherte KI-Antworten, eine Datei je Fall; Pruefsatz.gs → Replay).
+ * Ohne Speicher-Sperre: jeden Fall prüft genau ein Strang, keine Datei wird von zwei Läufen zugleich geschrieben, und der Index des
+ * Speichers (die Dateien im Speicher-Ordner selbst) bleibt unberührt. read liefert den Text oder null, write ersetzt oder legt an.
+ */
+DriveStore.prototype.subFiles = function (dir) {
+  var root = this.folder_(), it = root.getFoldersByName(dir), folder = it.hasNext() ? it.next() : root.createFolder(dir);
+  var find = function (name) { var f = folder.getFilesByName(name); return f.hasNext() ? f.next() : null; };
+  return {
+    read: function (name) { var f = find(name); return f ? f.getBlob().getDataAsString('UTF-8') : null; },
+    write: function (name, text) { var f = find(name); if (f) f.setContent(text); else folder.createFile(name, text, 'application/json'); }
+  };
+};
 /** Die Datei mit diesem Namen oder null. Der Ordner wird dafür ein einziges Mal aufgelistet (nur eigene Dateinamen zählen). */
 DriveStore.prototype.file_ = function (name) {
   if (!this.listed) {

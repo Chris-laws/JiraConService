@@ -205,6 +205,22 @@ function ragAnalyse_(c, text, modus, opts) {
   var th = thresholdsFor(found.vector ? found.embedder : 'default');
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
+  // Stufen der Suche für die Messung (Pruefsatz.gs, Such-Stufen): alle Kandidaten der Fusion und die an den Reranker übergebenen,
+  // je als Schlüssel „quelle:id“ in ihrer Reihenfolge. Zeigt, WO ein gesuchtes Ticket verloren geht.
+  var uniq = function (list) { var seen = {}; return list.filter(function (k) { if (!k || seen[k]) return false; seen[k] = true; return true; }); };
+  var rowKey = function (r) { return r.source + ':' + r.doc_id; };
+  var diag = null;
+  if (opts.diag || opts.searchOnly) {
+    diag = ovUsed && found.ov ? { cand: uniq((found.ov.fused || []).slice()), pass: uniq((found.ov.passed || []).slice()) }
+      : { cand: uniq((found.rows || []).map(rowKey)), pass: uniq((origRows || []).map(rowKey)) };
+    diag.cand = diag.cand.filter(function (k) { return !ex[k]; }); diag.pass = diag.pass.filter(function (k) { return !ex[k]; });
+  }
+  // nur Suche (Prüfsatz, Suchtest): ohne Urteil, Stream und Entwurf
+  if (opts.searchOnly) {
+    return { query: text, modus: modus, sources: sources, hits: hits, diag: diag,
+      search: { reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), ov: ovUsed ? ovCfgName_(ov.cfg) : null },
+      points: { method: 'gemini', items: [], overall: {} }, verdict: { state: '', label: '' } };
+  }
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
   var tVerdict = Date.now();
   // Das Urteil bekommt die ursprünglichen Kandidaten (wie vor der Erweiterung) und die schon gemachte Zerlegung: sein
@@ -248,6 +264,7 @@ function ragAnalyse_(c, text, modus, opts) {
     epics: neighbourVote_(hits, 'epic'), draft: null, guide: null,
     points: points
   };
+  if (opts.diag) out.diag = diag; // nur für die Messung, nie an die Oberfläche (lange Listen)
   if (modus === 'wunsch') {
     var guide = writingGuide_(c, hits);
     var country = SETTINGS.countries.indexOf(opts.country) >= 0 ? opts.country : SETTINGS.countries[0];

@@ -40,9 +40,40 @@ function fetchAllGet_(urls, headers) {
 }
 
 /** Gemeinsamer HTTP-Aufruf. Fehler werden zu errorType (Standard: SourceUnavailable). */
+/*
+ * Replay für Messläufe (Pruefsatz.gs, Chris 15.12.2026: „kleinste Änderung direkt 20 Dollar“): Während ein Fall des Prüfsatzes
+ * geprüft wird, steht in REPLAY_ ein Speicher mit den Gemini-Antworten dieses Falls aus früheren Läufen. Dieselbe Anfrage (gleiches
+ * Modell, gleicher Prompt, gleiche Einstellungen; der zufällige Prompt-Begrenzer zählt nicht) wird daraus beantwortet und kostet
+ * nichts. Ändert sich eine Regel im Code, kommen alle Antworten aus dem Speicher; ändert sich ein Prompt, wird nur dieser neu gefragt.
+ * Gespeichert wird nur eine Antwort mit Text, nie ein Fehler. Außerhalb des Prüfsatzes ist REPLAY_ immer null.
+ */
+var REPLAY_ = null;
+var REPLAY_NONCE_ = /[A-Z][a-p]{24}/g; // promptNonce_ (Util.gs): Buchstabe + 24 Zeichen aus a–p
+function replayKey_(url, json) {
+  var u = String(url || '').split('?')[0];
+  if (!REPLAY_ || !/:generateContent$/.test(u)) return '';
+  return textHash_(u.replace(/^.*\/models\//, '') + '|' + JSON.stringify(json === undefined ? null : json).replace(REPLAY_NONCE_, 'N'));
+}
+function replayGet_(k) {
+  if (!k || !REPLAY_ || !Object.prototype.hasOwnProperty.call(REPLAY_.map, k)) return null;
+  REPLAY_.hits += 1;
+  return JSON.parse(JSON.stringify(REPLAY_.map[k]));
+}
+function replayPut_(k, data) {
+  if (!k || !REPLAY_) return;
+  var text;
+  try { text = data.candidates[0].content.parts[0].text; } catch (e) { return; }
+  if (typeof text !== 'string') return;
+  if (!Object.prototype.hasOwnProperty.call(REPLAY_.map, k)) REPLAY_.miss += 1;
+  REPLAY_.map[k] = { candidates: [{ content: { parts: [{ text: text }] } }] }; // ohne Token-Zähler: eine Antwort aus dem Speicher kostet nichts
+  REPLAY_.dirty = true;
+}
+
 function requestJson(method, url, options) {
   options = options || {};
   assertReadOnly_(method, url);
+  var rk = method === 'POST' ? replayKey_(url, options.json) : '';
+  if (rk) { var kept = replayGet_(rk); if (kept) return kept; }
   var ErrorType = options.error || SourceUnavailable;
   var host = url.split('?')[0]; // nie Query-Parameter melden (könnten Tokens enthalten)
   if (options.params) {
@@ -87,11 +118,14 @@ function requestJson(method, url, options) {
   if (code < 200 || code >= 300) {
     throw new ErrorType(method + ' ' + host + ' antwortete mit HTTP ' + code + errorDetail_(resp));
   }
+  var data;
   try {
-    return JSON.parse(resp.getContentText());
+    data = JSON.parse(resp.getContentText());
   } catch (e) {
     throw new ErrorType(method + ' ' + host + ' lieferte kein JSON' + notJsonDetail_(method, url, req, resp));
   }
+  if (rk) replayPut_(rk, data);
+  return data;
 }
 
 /**
@@ -127,6 +161,16 @@ function notJsonDetail_(method, url, req, resp) {
 function requestJsonAll(method, items, options) {
   options = options || {};
   var ErrorType = options.error || SourceUnavailable;
+  // Replay: was im Speicher steht, kommt von dort; nur der Rest geht an Vertex (siehe REPLAY_)
+  if (REPLAY_ && method === 'POST') {
+    var kept = items.map(function (it) { return replayGet_(replayKey_(it.url, it.json)); }), miss = [];
+    kept.forEach(function (x, n) { if (!x) miss.push(n); });
+    if (miss.length < items.length) {
+      var got = miss.length ? requestJsonAll(method, miss.map(function (n) { return items[n]; }), options) : [];
+      miss.forEach(function (n, j) { kept[n] = got[j]; });
+      return kept;
+    }
+  }
   var reqs = items.map(function (it) {
     var url = it.url;
     if (it.params) {
@@ -152,7 +196,7 @@ function requestJsonAll(method, items, options) {
   return items.map(function (it, n) {
     var r = resps[n], code = r ? r.getResponseCode() : 0;
     if (code >= 200 && code < 300) {
-      try { return JSON.parse(r.getContentText()); } catch (e) { /* unten einzeln */ }
+      try { var d = JSON.parse(r.getContentText()); if (REPLAY_ && method === 'POST') replayPut_(replayKey_(it.url, it.json), d); return d; } catch (e) { /* unten einzeln */ }
     }
     return one(it); // einzeln mit Wiederholung
   });

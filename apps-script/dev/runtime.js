@@ -188,7 +188,14 @@ function createRuntime(options) {
           return { getName: () => f.name, isTrashed: () => !!f.trashed, getSize: () => Buffer.byteLength(f.text || '', 'utf8'), getLastUpdated: () => f.updated || new Date(0), getBlob: blobOf,
             getId: () => 'id-' + f.name, setTrashed: (on) => { if (on) { const i = options.drive[id].indexOf(f); if (i >= 0) options.drive[id].splice(i, 1); options.trashed = (options.trashed || 0) + 1; } }, setContent: (text) => { if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw new Error('zu groß'); f.text = text; f.updated = new Date(); f.writes = (f.writes || 0) + 1; } };
         };
-        return { getFilesByName: (name) => {
+        return { getId: () => id, getFoldersByName: (name) => {
+          // Unterordner: eigener Eintrag „ordnerId/Name“ in options.drive (Dateien dort zählen nicht zum Ordner selbst)
+          const list = options.drive[id + '/' + name] ? [id + '/' + name] : [];
+          return { hasNext: () => list.length > 0, next: () => sandbox.DriveApp.getFolderById(list.shift()) };
+        }, createFolder: (name) => {
+          options.drive[id + '/' + name] = options.drive[id + '/' + name] || [];
+          return sandbox.DriveApp.getFolderById(id + '/' + name);
+        }, getFilesByName: (name) => {
           const list = options.drive[id].filter((f) => f.name === name).map(mkFile);
           return { hasNext: () => list.length > 0, next: () => list.shift() };
         }, createFile: (name, text, mime) => {
