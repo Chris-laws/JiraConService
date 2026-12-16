@@ -315,6 +315,7 @@ module.exports = function (test) {
     assert.ok(/Alle \(n=5\)[\s\S]*?Ränge unter allen Kandidaten, nicht im Reranker-Eingang: 40 \(Reranker-Eingang meist 20 Kandidaten\)/.test(rep), rep);
     assert.ok(!TICKET.test(rep), 'Bericht ohne Ticketnummern');
     assert.ok(!/Gegenüber/.test(rep), 'erster Lauf: nichts zum Vergleichen');
+    assert.strictEqual(logs.filter((l) => /^Suchtest „Suchtest“/.test(l)).length, 1, 'Bericht nur einmal im Protokoll');
     assert.ok(rt.sucheAuswerten() === rep, 'erneut auswertbar');
     // Neulauf nach einer Änderung an der Suche: dieselben Fälle, Vergleich mit der Sicherung
     found4 = true; logs.length = 0;
@@ -322,5 +323,24 @@ module.exports = function (test) {
     assert.deepStrictEqual(got().map((x) => x[C.Fall]), ['S1', 'S2', 'S3', 'S4', 'S5'], 'dieselben Fälle');
     const rep2 = logs.find((l) => /^Suchtest „Suchtest“/.test(l)) || '';
     assert.ok(/Alle \(n=5\): Hit@1 2\/5/.test(rep2) && /Gegenüber „Sicherung [^“]+“ \(n=5\): unter den ersten 5 gewonnen 1 • verloren 0/.test(rep2), rep2);
+  });
+
+  test('Protokoll: langer Bericht in Stücken unter der Grenze, nichts geht verloren; kurzer Bericht bleibt ein Eintrag', () => {
+    const rt = rankWorld().rt, logs = [];
+    rt.Logger.log = (x) => { logs.push(String(x)); };
+    rt.psLog_('kurz\n\nzweiter Block');
+    assert.deepStrictEqual(logs, ['kurz\n\nzweiter Block']);
+    logs.length = 0;
+    const line = (b, i) => 'Block ' + b + ' Zeile ' + i + ' ' + 'x'.repeat(80);
+    const blocks = [0, 1, 2].map((b) => Array.from({ length: 30 }, (_, i) => line(b, i)).join('\n'));
+    blocks.push(Array.from({ length: 150 }, (_, i) => line(3, i)).join('\n')); // ein Absatz über der Grenze
+    blocks.push('Falsche Urteile nach Art, Urteil und Grund\n  am Ende');
+    rt.psLog_(blocks.join('\n\n'));
+    assert.ok(logs.length >= 4, logs.length);
+    logs.forEach((l) => assert.ok(l.length <= rt.PS_LOG_CHARS_ + 40, l.length));
+    assert.ok(/^\(Fortsetzung 2\/\d+\)\n/.test(logs[1]));
+    const all = logs.map((l) => l.replace(/^\(Fortsetzung \d+\/\d+\)\n/, '')).join('\n');
+    [0, 1, 2, 3].forEach((b) => assert.ok(all.indexOf(line(b, b === 3 ? 149 : 29)) >= 0, 'Block ' + b));
+    assert.ok(/Falsche Urteile nach Art, Urteil und Grund\n  am Ende$/.test(logs[logs.length - 1]), 'Schluss vollständig');
   });
 };

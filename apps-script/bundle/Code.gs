@@ -8785,6 +8785,27 @@ function psReplayClose_() {
   return { hits: r.hits, miss: r.miss };
 }
 
+/**
+ * Bericht ins Protokoll, in Stücken an Leerzeilen (QAS 16.12.2026: „Protokolloutput zu groß. Output wird gekürzt.“ schnitt den
+ * Block mit den Gründen ab). Jedes Stück bleibt unter PS_LOG_CHARS_ Zeichen; ein einzelner zu langer Absatz wird an Zeilen geteilt.
+ */
+var PS_LOG_CHARS_ = 5000;
+function psLog_(text) {
+  var out = [], cur = '';
+  var push = function (piece) {
+    if (cur && cur.length + piece.length + 2 > PS_LOG_CHARS_) { out.push(cur); cur = ''; }
+    cur = cur ? cur + '\n\n' + piece : piece;
+  };
+  String(text).split('\n\n').forEach(function (block) {
+    if (block.length <= PS_LOG_CHARS_) { push(block); return; }
+    var part = '';
+    block.split('\n').forEach(function (line) { if (part && part.length + line.length + 1 > PS_LOG_CHARS_) { push(part); part = ''; } part = part ? part + '\n' + line : line; });
+    if (part) push(part);
+  });
+  if (cur) out.push(cur);
+  out.forEach(function (x, i) { Logger.log((out.length > 1 && i ? '(Fortsetzung ' + (i + 1) + '/' + out.length + ')\n' : '') + x); });
+}
+
 /** Such-Stufen eines Falls als Zahlen: k Rang unter allen Kandidaten, p Rang im Eingang des Rerankers (0 = nicht dabei), n/m Längen. */
 function psStages_(diag, ticket) {
   if (!diag || !String(ticket || '').trim()) return '';
@@ -8915,7 +8936,7 @@ function sucheAuswerten() {
     L.push('', 'Gegenüber „' + prev.getName() + '“ (n=' + both + '): unter den ersten 5 gewonnen ' + won + ' • verloren ' + lost);
   }
   var text = L.join('\n');
-  Logger.log(text);
+  psLog_(text);
   return text;
 }
 
@@ -9179,8 +9200,8 @@ function psRun_(w) {
     // Ende: wertet aus, wer die letzte offene Zeile der ganzen Tabelle geschrieben hat
     var left = open ? 1 : sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (x) { return String(x[PS_C_.Wunsch] || '').trim() && !String(x[PS_C_['App-Urteil']] || ''); }).length;
     var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_;
-    if (!left && done && only) Logger.log(sucheAuswerten()); // Suchtest: am Ende selbst auswerten
-    else if (!left && done && auto) { Logger.log(pruefsatzAuswerten()); Logger.log(anforderungsBenchmark()); } // automatischer Prüfsatz: am Ende selbst auswerten
+    if (!left && done && only) sucheAuswerten(); // Suchtest: am Ende selbst auswerten (schreibt ins Protokoll)
+    else if (!left && done && auto) { pruefsatzAuswerten(); anforderungsBenchmark(); } // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz' + (PS_WORKERS_ > 1 ? ' Strang ' + (w + 1) : '') + ': ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
       'KI-Antworten aus dem Speicher ' + ki.hits + ', neu gefragt ' + ki.miss + '. ' +
       (again ? 'Nächste Etappe in einer Minute (' + psHandler_(w) + ').' : open ? 'Angehalten: ' + PS_STALL_ + ' Etappen ohne Fortschritt. Später pruefsatzPruefen erneut starten.'
@@ -9372,7 +9393,7 @@ function pruefsatzAuswerten() {
     Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a] || (a < b ? -1 : 1); }).forEach(function (k) { L.push('  ' + cnt[k] + '× ' + k); });
   }
   var text = L.join('\n');
-  Logger.log(text);
+  psLog_(text);
   return text;
 }
 
@@ -9523,7 +9544,7 @@ function anforderungsBenchmark() {
     psTransitions_(pairs).forEach(function (x) { L.push('  ' + x); });
   }
   var text = L.join('\n');
-  Logger.log(text);
+  psLog_(text);
   return text;
 }
 

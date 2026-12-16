@@ -129,7 +129,9 @@ module.exports = function (test) {
     qr.forEach((x) => { assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(x[C.Wunsch]), 'keine Ticketnummer im Wunsch'); assert.ok(/^R\d+-\d{3}$/.test(x[C.Fall])); assert.ok(x[C['App-Urteil']]); });
     assert.ok(asked.length >= 2 && asked.every((p) => /"irrefuehrend"/.test(p) && !/\bADFCR-\d+\b/.test(p)), 'Prompt ohne Ticketnummern');
     assert.strictEqual(q.open, 0);
-    const rep = logs.find((l) => /Prüfsatz-Auswertung/.test(l)) || '';
+    const at = logs.findIndex((l) => /Prüfsatz-Auswertung/.test(l)), rest = logs.slice(at + 1);
+    const more = rest.slice(0, rest.findIndex((l) => !/^\(Fortsetzung /.test(l)) < 0 ? rest.length : rest.findIndex((l) => !/^\(Fortsetzung /.test(l)));
+    const rep = at < 0 ? '' : [logs[at]].concat(more.map((l) => l.replace(/^\(Fortsetzung \d+\/\d+\)\n/, ''))).join('\n\n'); // langer Bericht kommt in Stücken (psLog_)
     assert.ok(/Variante Duplikat/.test(rep) && /Variante irreführend/.test(rep) && /soll 0 sein/.test(rep), rep.slice(0, 900));
     assert.ok(/Ganzprüfung je Ticket/.test(rep) && /Variante irreführend: gelaufen bei \d+ von \d+ Wünschen, \d+ Tickets geprüft, \d+ wegen anderem Zusammenhang gestrichen/.test(rep), rep.slice(-1200));
     assert.ok(!/Variante verwandt: Wahrheit/.test(rep), 'verwandt: neu oder teilweise ist richtig');
