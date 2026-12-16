@@ -4716,23 +4716,13 @@ function rqNoPoint_(x) {
  * Zweite Prüfung eines Duplikat-Kandidaten (RQ_COUNTER_PROMPT_). Liefert null bei Ausfall (KI nicht erreichbar, Antwort unlesbar),
  * sonst {ctx, fn, cover, counter, uncovered: [..], contra: [..], ok, why}. ok und why entscheidet der Code (rqCounterOk_).
  */
-// Die zweite Prüfung fragt ein anderes Modell als die Ganzprüfung, damit sich die Fehler beider Prüfungen nicht decken (Entwicklungssatz
-// 16.12.2026: alle 5 falschen „gibt es schon“ hatten Ganzprüfung UND zweite Prüfung desselben Modells bestätigt). Antwortet das Modell
-// nicht (z. B. HTTP 503 oder 404), prüft das Modell der App; das steht im Protokoll.
-var RQ_COUNTER_MODEL_ = 'gemini-3.8-flash';
-function rqCounterLlm_(c) { return c.llm instanceof VertexLlm ? ovLlmFor_(c, RQ_COUNTER_MODEL_) : c.llm; }
-
 function rqCounter_(c, parts, row, full, wish) {
   var nonce = promptNonce_('H'), main = String((parts[0] && parts[0].main) || '').trim() || '-', k = row.source + ':' + row.doc_id;
   var prompt = fill_(RQ_COUNTER_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main),
     parts: redact(parts.map(function (p, i) { return (i + 1) + '. ' + p.text; }).join('\n')), id: redact(row.doc_id), title: redact(String(row.title || '')),
     ticket: redact(String(full[k]).replace(/\s+/g, ' ').trim().slice(0, RQ_ANCHOR_CHARS_)), nonce: redact(nonce) });
-  var ask = function (llm) { try { return llm.generateAll ? llm.generateAll([prompt], true, { fast: false })[0] : llm.generate(prompt, true, { fast: false }); } catch (e) { return e; } };
-  var other = rqCounterLlm_(c), got = ask(other);
-  if (got instanceof LlmUnavailable && other !== c.llm) {
-    Logger.log('Zweite Prüfung: ' + RQ_COUNTER_MODEL_ + ' nicht erreichbar (' + (/HTTP \d{3}/.exec(got.message) || [String(got.message).slice(-120)])[0] + '), prüft das Modell der App.');
-    got = ask(c.llm);
-  }
+  var got;
+  try { got = c.llm.generateAll ? c.llm.generateAll([prompt], true, { fast: false })[0] : c.llm.generate(prompt, true, { fast: false }); } catch (e) { got = e; }
   if (got instanceof Error) { if (!(got instanceof LlmUnavailable)) throw got; return null; }
   var data = null;
   try { data = JSON.parse(got); } catch (exc) { if (!(exc instanceof SyntaxError)) throw exc; return null; }
@@ -8880,6 +8870,40 @@ function pruefsatzEntwicklung() {
   return psStart_();
 }
 
+/**
+ * Im Editor ausführen: Abschlussmessung (Chris 16.12.2026: „das ist der Stand, das könnt ihr erwarten“; 200 Fälle reichen).
+ * Beim ersten Mal zieht sie aus dem realistischen Satz „Prüfsatz automatisch“ (Wünsche in eigenen Worten ohne Ticketbegriffe, echte
+ * Jira-Paare) eine feste Stichprobe: alle Jira-Paare, der Rest reihum je Art, zufällig nach Fallnummer, unabhängig von früheren Urteilen
+ * (anders als der Entwicklungssatz, der gezielt Fehler sammelt). Jeder weitere Aufruf misst dieselben Fälle neu (Sicherung, Übergänge).
+ * Am Ende stehen Auswertung und Benchmark im Protokoll; erneut: Pruefsatz.gs → pruefsatzAuswerten bzw. anforderungsBenchmark.
+ */
+var PS_FINAL_NAME_ = 'Prüfsatz Abschluss';
+var PS_FINAL_SIZE_ = 200;
+function pruefsatzRealistisch() {
+  var c = buildContainer(), fin = c.store ? c.store.sheet_(PS_FINAL_NAME_, false) : null;
+  if (fin && fin.getSheets()[0].getLastRow() > 1) { psUse_(PS_FINAL_NAME_); return anforderungsBenchmarkStart(); }
+  psUse_(PS_AUTO_NAME_);
+  var src = psSheet_(c, false);
+  if (!src || src.getLastRow() < 2) throw new ConfigError('Tabelle „' + PS_AUTO_NAME_ + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzGross.');
+  var data = src.getRange(2, 1, src.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim() && String(r[PS_C_['Richtiges Urteil']] || '').trim(); });
+  var mix = function (r) { return textHash_('abschluss:' + r[PS_C_.Fall]); };
+  data.sort(function (a, b) { return mix(a) < mix(b) ? -1 : mix(a) > mix(b) ? 1 : 0; });
+  var art = function (r) { return String(r[PS_C_.Art]); };
+  var rows = data.filter(function (r) { return art(r) === PS_ART_.pair; }).slice(0, PS_FINAL_SIZE_), groups = {};
+  data.forEach(function (r) { if (art(r) !== PS_ART_.pair) (groups[art(r)] = groups[art(r)] || []).push(r); });
+  var keys = Object.keys(groups).sort();
+  for (var i = 0; rows.length < PS_FINAL_SIZE_ && keys.some(function (k) { return groups[k].length; }); i++) {
+    var q = groups[keys[i % keys.length]];
+    if (q.length) rows.push(q.shift());
+  }
+  psWriteSet_(c, PS_FINAL_NAME_, rows);
+  var count = {};
+  rows.forEach(function (r) { count[art(r)] = (count[art(r)] || 0) + 1; });
+  Logger.log('Abschluss-Satz „' + PS_FINAL_NAME_ + '“: ' + rows.length + ' Fälle, feste Zufallsauswahl (' + Object.keys(count).sort().map(function (k) { return count[k] + ' ' + k; }).join(', ') + '). ' +
+    'Stand: Pruefsatz.gs → pruefsatzStatus; am Ende stehen Auswertung und Benchmark im Protokoll.');
+  return psStart_();
+}
+
 /** Im Editor ausführen: nur die Suche messen, ohne Urteil (auf dem gewählten Satz; im Suchtest selbst: dieselben Fälle neu). */
 function sucheMessen() {
   var c = buildContainer(), from = psName_();
@@ -9209,7 +9233,7 @@ function psRun_(w) {
     psNext_(again, 0, w);
     // Ende: wertet aus, wer die letzte offene Zeile der ganzen Tabelle geschrieben hat
     var left = open ? 1 : sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (x) { return String(x[PS_C_.Wunsch] || '').trim() && !String(x[PS_C_['App-Urteil']] || ''); }).length;
-    var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_;
+    var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_ || psName_() === PS_FINAL_NAME_;
     if (!left && done && only) sucheAuswerten(); // Suchtest: am Ende selbst auswerten (schreibt ins Protokoll)
     else if (!left && done && auto) { pruefsatzAuswerten(); anforderungsBenchmark(); } // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz' + (PS_WORKERS_ > 1 ? ' Strang ' + (w + 1) : '') + ': ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +

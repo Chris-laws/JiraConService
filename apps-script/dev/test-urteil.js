@@ -554,31 +554,6 @@ module.exports = function (test) {
     assert.strictEqual(r.overall.whole.counter, 'ausfall');
   });
 
-  test('Zweite Prüfung fragt ein anderes Modell als die Ganzprüfung (Entwicklungssatz 16.12.); antwortet es nicht, prüft das Modell der App, das Protokoll nennt den HTTP-Code', () => {
-    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
-    const Q = 'Der Safety Stock wird je Store für O+G gepflegt.', row = { source: 'jira', doc_id: 'ADFCR-9', title: 'Sicherheitsbestand O+G' };
-    const full = { 'jira:ADFCR-9': Q }, parts = [{ text: 'Safety Stock je Store für O+G pflegen', main: 'Sicherheitsbestand O+G' }];
-    const counterModels = () => w.log.prompts.map((p, i) => (/^Prüfe unabhängig, ob ein vorhandenes Ticket/.test(p) ? w.log.pm[i] : null)).filter(Boolean);
-    assert.ok(c.llm.available && c.llm.model !== rt.RQ_COUNTER_MODEL_, 'App fragt ein anderes Modell: ' + c.llm.model);
-    let r = rt.rqCounter_(c, parts, row, full, Q);
-    assert.ok(r && typeof r.ctx === 'boolean' && typeof r.why === 'string', JSON.stringify(r));
-    assert.deepStrictEqual(counterModels(), ['gemini-3.8-flash']);
-    // Modell nicht erreichbar (HTTP 404): dieselbe Frage an das Modell der App, eine Zeile im Protokoll
-    w.faults.modelDown = 'gemini-3.8-flash';
-    const n0 = rt.__logs.length;
-    r = rt.rqCounter_(c, parts, row, full, Q);
-    assert.ok(r && typeof r.ctx === 'boolean', JSON.stringify(r));
-    assert.deepStrictEqual(counterModels(), ['gemini-3.8-flash', c.llm.model]);
-    const lines = rt.__logs.slice(n0).filter((l) => /^Zweite Prüfung: gemini-3\.8-flash nicht erreichbar/.test(l));
-    assert.strictEqual(lines.length, 1, rt.__logs.slice(n0).join('\n'));
-    assert.ok(/404/.test(lines[0]) && /prüft das Modell der App/.test(lines[0]), lines[0]);
-    // KI ganz weg: Ausfall (null), kein Absturz; ohne Vertex (Prüfstand, Stubs) fragt sie das Modell der App
-    w.faults.llmDown = true;
-    assert.strictEqual(rt.rqCounter_(c, parts, row, full, Q), null);
-    const stub = { available: true, generate: () => JSON.stringify(CONF) };
-    assert.strictEqual(rt.rqCounterLlm_(Object.assign({}, c, { llm: stub })), stub);
-  });
-
   test('Ganzprüfung: die ersten zwei Tickets der Trefferliste werden immer geprüft, auch wenn kein Teil sie nennt (Text wird nachgeladen)', () => {
     const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
     const Q7 = 'Der Safety Stock wird je Store für O+G gepflegt.';

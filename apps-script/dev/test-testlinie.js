@@ -267,6 +267,47 @@ module.exports = function (test) {
     assert.ok(books[rt.PS_DEV_NAME_].book.sheets.some((s) => /^Sicherung \d{4}-\d\d-\d\d \d\d:\d\d$/.test(s.getName())), 'Sicherung');
   });
 
+  test('Abschlussmessung: feste Zufallsauswahl aus dem großen Satz (alle Jira-Paare, Rest reihum je Art, unabhängig von früheren Urteilen); Neulauf misst dieselben Fälle', () => {
+    const { rt, books, logs } = bookWorld();
+    const A = rt.PS_ART_, C = rt.PS_C_;
+    assert.throws(() => rt.pruefsatzRealistisch(), /pruefsatzGross/);
+    const rows = [row(rt, { fall: 'P1', art: A.pair, truth: 'gibt es schon', app: 'neu' }), row(rt, { fall: 'P2', art: A.pair, truth: 'gibt es schon' })];
+    for (let i = 1; i <= 6; i++) rows.push(row(rt, { fall: 'D' + i, art: A.vdup, truth: 'gibt es schon', app: i < 3 ? 'teilweise' : 'gibt es schon' }));
+    for (let i = 1; i <= 6; i++) rows.push(row(rt, { fall: 'F' + i, art: A.vfar, truth: 'neu', app: 'neu' }));
+    for (let i = 1; i <= 2; i++) rows.push(row(rt, { fall: 'X' + i, art: A.vplus, truth: 'teilweise' }));
+    rows.push(row(rt, { fall: 'O1', art: A.vrel, truth: '' })); // ohne Wahrheit: nicht messbar, nicht in der Auswahl
+    fill(rt, books, rt.PS_AUTO_NAME_, rows);
+    rt.psUse_(rt.PS_DEV_NAME_);
+    const seen = [];
+    rt.ragAnalyse_ = (c, text, modus, opts) => { seen.push(opts); return { verdict: { state: 'abgedeckt', label: 'L' }, search: { ov: 'aktiv' }, hits: [{ id: 'ADFCR-1' }], points: { method: 'gemini', items: [] } }; };
+    rt.PS_FINAL_SIZE_ = 8;
+    const r = rt.pruefsatzRealistisch();
+    assert.strictEqual(rt.psName_(), rt.PS_FINAL_NAME_);
+    assert.strictEqual(r.open, 0, JSON.stringify(r));
+    const got = books[rt.PS_FINAL_NAME_].sh.cells.slice(1), falls = got.map((x) => x[C.Fall]);
+    const of = (p) => falls.filter((f) => p.test(f)).length;
+    assert.strictEqual(got.length, 8, falls.join());
+    assert.ok(falls.includes('P1') && falls.includes('P2'), 'alle Jira-Paare');
+    assert.ok(of(/^X/) === 2 && of(/^D/) === 2 && of(/^F/) === 2, 'reihum je Art, kleine Art ganz: ' + falls.join());
+    assert.ok(!falls.includes('O1'), 'ohne Wahrheit nicht');
+    assert.strictEqual(seen.length, 8, 'alle neu geprüft');
+    got.forEach((x) => { const src = rows.find((y) => y[C.Fall] === x[C.Fall]); assert.strictEqual(x[C['Richtiges Urteil']], src[C['Richtiges Urteil']]); assert.strictEqual(x[C['App-Urteil']], 'gibt es schon'); });
+    assert.ok(logs.some((l) => /Abschluss-Satz „Prüfsatz Abschluss“: 8 Fälle, feste Zufallsauswahl \(.*2 Jira-Duplikat/.test(l)), logs.join('\n').slice(0, 900));
+    assert.ok(logs.some((l) => /Anforderungs-Benchmark/.test(l)) && logs.some((l) => /Prüfsatz-Auswertung „Prüfsatz Abschluss“/.test(l)), 'wertet am Ende selbst aus: ' + logs.filter((l) => /Benchmark|Auswertung/.test(l)).map((l) => l.slice(0, 80)).join(' | '));
+    // Auswahl hängt nicht an früheren Urteilen: andere App-Urteile im großen Satz, gleiche Auswahl in einer frischen Welt
+    const w2 = bookWorld(), rows2 = rows.map((x) => { const y = x.slice(); y[C['App-Urteil']] = 'neu'; return y; });
+    fill(w2.rt, w2.books, w2.rt.PS_AUTO_NAME_, rows2);
+    w2.rt.ragAnalyse_ = rt.ragAnalyse_; w2.rt.PS_FINAL_SIZE_ = 8;
+    w2.rt.pruefsatzRealistisch();
+    assert.deepStrictEqual(w2.books[w2.rt.PS_FINAL_NAME_].sh.cells.slice(1).map((x) => x[C.Fall]), falls);
+    // zweiter Aufruf: dieselben Fälle neu, alte Ergebnisse als Sicherung
+    seen.length = 0;
+    rt.pruefsatzRealistisch();
+    assert.strictEqual(seen.length, 8);
+    assert.deepStrictEqual(books[rt.PS_FINAL_NAME_].sh.cells.slice(1).map((x) => x[C.Fall]), falls);
+    assert.ok(books[rt.PS_FINAL_NAME_].book.sheets.some((s) => /^Sicherung \d{4}-\d\d-\d\d \d\d:\d\d$/.test(s.getName())), 'Sicherung');
+  });
+
   test('Suchtest: nur Fälle mit richtigem Ticket (ohne neu, verwandt, irreführend), ohne Urteil; zählt, wo das Ticket verloren geht; Neulauf vergleicht', () => {
     const { rt, books, logs } = bookWorld();
     const A = rt.PS_ART_, C = rt.PS_C_;

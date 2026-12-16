@@ -269,6 +269,40 @@ function pruefsatzEntwicklung() {
   return psStart_();
 }
 
+/**
+ * Im Editor ausführen: Abschlussmessung (Chris 16.12.2026: „das ist der Stand, das könnt ihr erwarten“; 200 Fälle reichen).
+ * Beim ersten Mal zieht sie aus dem realistischen Satz „Prüfsatz automatisch“ (Wünsche in eigenen Worten ohne Ticketbegriffe, echte
+ * Jira-Paare) eine feste Stichprobe: alle Jira-Paare, der Rest reihum je Art, zufällig nach Fallnummer, unabhängig von früheren Urteilen
+ * (anders als der Entwicklungssatz, der gezielt Fehler sammelt). Jeder weitere Aufruf misst dieselben Fälle neu (Sicherung, Übergänge).
+ * Am Ende stehen Auswertung und Benchmark im Protokoll; erneut: Pruefsatz.gs → pruefsatzAuswerten bzw. anforderungsBenchmark.
+ */
+var PS_FINAL_NAME_ = 'Prüfsatz Abschluss';
+var PS_FINAL_SIZE_ = 200;
+function pruefsatzRealistisch() {
+  var c = buildContainer(), fin = c.store ? c.store.sheet_(PS_FINAL_NAME_, false) : null;
+  if (fin && fin.getSheets()[0].getLastRow() > 1) { psUse_(PS_FINAL_NAME_); return anforderungsBenchmarkStart(); }
+  psUse_(PS_AUTO_NAME_);
+  var src = psSheet_(c, false);
+  if (!src || src.getLastRow() < 2) throw new ConfigError('Tabelle „' + PS_AUTO_NAME_ + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzGross.');
+  var data = src.getRange(2, 1, src.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) { return String(r[PS_C_.Wunsch] || '').trim() && String(r[PS_C_['Richtiges Urteil']] || '').trim(); });
+  var mix = function (r) { return textHash_('abschluss:' + r[PS_C_.Fall]); };
+  data.sort(function (a, b) { return mix(a) < mix(b) ? -1 : mix(a) > mix(b) ? 1 : 0; });
+  var art = function (r) { return String(r[PS_C_.Art]); };
+  var rows = data.filter(function (r) { return art(r) === PS_ART_.pair; }).slice(0, PS_FINAL_SIZE_), groups = {};
+  data.forEach(function (r) { if (art(r) !== PS_ART_.pair) (groups[art(r)] = groups[art(r)] || []).push(r); });
+  var keys = Object.keys(groups).sort();
+  for (var i = 0; rows.length < PS_FINAL_SIZE_ && keys.some(function (k) { return groups[k].length; }); i++) {
+    var q = groups[keys[i % keys.length]];
+    if (q.length) rows.push(q.shift());
+  }
+  psWriteSet_(c, PS_FINAL_NAME_, rows);
+  var count = {};
+  rows.forEach(function (r) { count[art(r)] = (count[art(r)] || 0) + 1; });
+  Logger.log('Abschluss-Satz „' + PS_FINAL_NAME_ + '“: ' + rows.length + ' Fälle, feste Zufallsauswahl (' + Object.keys(count).sort().map(function (k) { return count[k] + ' ' + k; }).join(', ') + '). ' +
+    'Stand: Pruefsatz.gs → pruefsatzStatus; am Ende stehen Auswertung und Benchmark im Protokoll.');
+  return psStart_();
+}
+
 /** Im Editor ausführen: nur die Suche messen, ohne Urteil (auf dem gewählten Satz; im Suchtest selbst: dieselben Fälle neu). */
 function sucheMessen() {
   var c = buildContainer(), from = psName_();
@@ -598,7 +632,7 @@ function psRun_(w) {
     psNext_(again, 0, w);
     // Ende: wertet aus, wer die letzte offene Zeile der ganzen Tabelle geschrieben hat
     var left = open ? 1 : sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (x) { return String(x[PS_C_.Wunsch] || '').trim() && !String(x[PS_C_['App-Urteil']] || ''); }).length;
-    var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_;
+    var auto = psName_() === PS_AUTO_NAME_ || psName_() === PS_DEV_NAME_ || psName_() === PS_FINAL_NAME_;
     if (!left && done && only) sucheAuswerten(); // Suchtest: am Ende selbst auswerten (schreibt ins Protokoll)
     else if (!left && done && auto) { pruefsatzAuswerten(); anforderungsBenchmark(); } // automatischer Prüfsatz: am Ende selbst auswerten
     Logger.log('Prüfsatz' + (PS_WORKERS_ > 1 ? ' Strang ' + (w + 1) : '') + ': ' + done + ' Zeilen geprüft' + (failed ? ', ' + failed + ' nicht erreichbar' : '') + ', ' + open + ' offen. ' +
