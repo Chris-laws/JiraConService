@@ -281,6 +281,11 @@ module.exports = function (test) {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.false_dup)), [1, 2]);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.dup_found)), [1, 2]);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.dup_seen)), [2, 2]);
+    // Chris 16.12.: richtiges Ticket vorn gezeigt zählt mit „gibt es schon“ oder „teilweise“, nie mit „neu“
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(s.shown1)), [1, 2]);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(s.shown5)), [2, 2]);
+    const s2 = rt.psStats_(rows.concat([{ art: 'Jira-Duplikat', truth: 'gibt es schon', ticket: 'ADFCR-3', app: 'neu', top1: 'ADFCR-3', top5: '' }]));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(s2.shown1)), [1, 3], 'Urteil neu zählt nicht, auch wenn das Ticket oben steht');
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.top1)), [1, 3]);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.top5)), [2, 3]);
     assert.strictEqual(s.matrix.neu['gibt es schon'], 1);
@@ -402,6 +407,7 @@ module.exports = function (test) {
     rt.pruefsatzPruefen();
     const text = rt.pruefsatzAuswerten();
     assert.ok(/Prüfsatz-Auswertung/.test(text) && /Jira-Duplikat/.test(text));
+    assert.ok(/echtes Duplikat mit richtigem Ticket vorn gezeigt \(gibt es schon oder teilweise\): auf Platz 1 \d+ von \d+ .*; unter den ersten 5 \d+ von \d+/.test(text), text.slice(0, 900));
     assert.ok(!/\b[A-Z]{2,}-\d+\b/.test(text), 'keine Ticketnummer');
     const wish = String(sh.cells[1][rt.PS_C_.Wunsch]).slice(0, 30);
     assert.ok(wish.length < 10 || text.indexOf(wish) < 0, 'kein Wunschtext');

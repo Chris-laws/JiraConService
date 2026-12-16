@@ -4716,13 +4716,23 @@ function rqNoPoint_(x) {
  * Zweite Prüfung eines Duplikat-Kandidaten (RQ_COUNTER_PROMPT_). Liefert null bei Ausfall (KI nicht erreichbar, Antwort unlesbar),
  * sonst {ctx, fn, cover, counter, uncovered: [..], contra: [..], ok, why}. ok und why entscheidet der Code (rqCounterOk_).
  */
+// Die zweite Prüfung fragt ein anderes Modell als die Ganzprüfung, damit sich die Fehler beider Prüfungen nicht decken (Entwicklungssatz
+// 16.12.2026: alle 5 falschen „gibt es schon“ hatten Ganzprüfung UND zweite Prüfung desselben Modells bestätigt). Antwortet das Modell
+// nicht (z. B. HTTP 503 oder 404), prüft das Modell der App; das steht im Protokoll.
+var RQ_COUNTER_MODEL_ = 'gemini-3.8-flash';
+function rqCounterLlm_(c) { return c.llm instanceof VertexLlm ? ovLlmFor_(c, RQ_COUNTER_MODEL_) : c.llm; }
+
 function rqCounter_(c, parts, row, full, wish) {
   var nonce = promptNonce_('H'), main = String((parts[0] && parts[0].main) || '').trim() || '-', k = row.source + ':' + row.doc_id;
   var prompt = fill_(RQ_COUNTER_PROMPT_, { wish: redact(String(wish || '').slice(0, RQ_WISH_CHARS_)), main: redact(main),
     parts: redact(parts.map(function (p, i) { return (i + 1) + '. ' + p.text; }).join('\n')), id: redact(row.doc_id), title: redact(String(row.title || '')),
     ticket: redact(String(full[k]).replace(/\s+/g, ' ').trim().slice(0, RQ_ANCHOR_CHARS_)), nonce: redact(nonce) });
-  var got;
-  try { got = c.llm.generateAll ? c.llm.generateAll([prompt], true, { fast: false })[0] : c.llm.generate(prompt, true, { fast: false }); } catch (e) { got = e; }
+  var ask = function (llm) { try { return llm.generateAll ? llm.generateAll([prompt], true, { fast: false })[0] : llm.generate(prompt, true, { fast: false }); } catch (e) { return e; } };
+  var other = rqCounterLlm_(c), got = ask(other);
+  if (got instanceof LlmUnavailable && other !== c.llm) {
+    Logger.log('Zweite Prüfung: ' + RQ_COUNTER_MODEL_ + ' nicht erreichbar (' + (/HTTP \d{3}/.exec(got.message) || [String(got.message).slice(-120)])[0] + '), prüft das Modell der App.');
+    got = ask(c.llm);
+  }
   if (got instanceof Error) { if (!(got instanceof LlmUnavailable)) throw got; return null; }
   var data = null;
   try { data = JSON.parse(got); } catch (exc) { if (!(exc instanceof SyntaxError)) throw exc; return null; }
@@ -9308,6 +9318,9 @@ function psStats_(rows) {
     false_dup: [notDup.filter(function (r) { return r.app === 'gibt es schon'; }).length, notDup.length],
     dup_found: [dupT.filter(function (r) { return r.app === 'gibt es schon'; }).length, dupT.length],
     dup_seen: [dupT.filter(function (r) { return r.app !== 'neu'; }).length, dupT.length],
+    // Chris 16.12.2026: bei echten Duplikaten zählt auch, ob die App das richtige Ticket vorn zeigt (Urteil „gibt es schon“ oder „teilweise“)
+    shown1: [dupT.filter(function (r) { return r.app !== 'neu' && gold(r)[key(r.top1)]; }).length, dupT.length],
+    shown5: [dupT.filter(function (r) { var g = gold(r); return r.app !== 'neu' && (g[key(r.top1)] || r.top5.split(/[\s,;]+/).some(function (x) { return g[key(x)]; })); }).length, dupT.length],
     top1: [withT.filter(function (r) { return gold(r)[key(r.top1)]; }).length, withT.length],
     top5: [withT.filter(function (r) { var g = gold(r); return g[key(r.top1)] || r.top5.split(/[\s,;]+/).some(function (x) { return g[key(x)]; }); }).length, withT.length]
   };
@@ -9338,6 +9351,7 @@ function pruefsatzAuswerten() {
     L.push('  „gibt es schon“ stimmt: ' + psShare_(s.precision[0], s.precision[1]));
     L.push('  fälschlich „gibt es schon“ (Wahrheit teilweise oder neu): ' + psShare_(s.false_dup[0], s.false_dup[1]));
     L.push('  echtes Duplikat als „gibt es schon“ erkannt: ' + psShare_(s.dup_found[0], s.dup_found[1]) + '; wenigstens „teilweise“: ' + psShare_(s.dup_seen[0], s.dup_seen[1]));
+    if (s.shown1[1]) L.push('  echtes Duplikat mit richtigem Ticket vorn gezeigt (gibt es schon oder teilweise): auf Platz 1 ' + psShare_(s.shown1[0], s.shown1[1]) + '; unter den ersten 5 ' + psShare_(s.shown5[0], s.shown5[1]));
     L.push('  richtiges Ticket auf Platz 1: ' + psShare_(s.top1[0], s.top1[1]) + '; unter den ersten 5: ' + psShare_(s.top5[0], s.top5[1]));
     L.push('  Wahrheit → App (gibt es schon / teilweise / neu): ' + PS_TRUTH_.map(function (t) { return t + ' ' + PS_TRUTH_.map(function (a) { return s.matrix[t][a]; }).join('/'); }).join('; '));
   };

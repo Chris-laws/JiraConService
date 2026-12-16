@@ -285,6 +285,7 @@ function ovWorld(opts) {
       if (faults.modelDown && modelOf(url) === faults.modelDown) return { code: 404, text: '{"error":{"status":"NOT_FOUND"}}' };
       const prompt = JSON.parse(req.payload).contents[0].parts[0].text;
       log.prompts.push(prompt);
+      (log.pm = log.pm || []).push(modelOf(url)); // Modell je Prompt, gleicher Index wie log.prompts
       (log.models = log.models || {})[modelOf(url)] = (log.models[modelOf(url)] || 0) + 1;
       if (faults.llmBad && !/\{"ok": true\}/.test(prompt)) return reply('das ist kein JSON');
       return reply(gemini(prompt, modelOf(url), { v1Noise: faults.v1Noise }));

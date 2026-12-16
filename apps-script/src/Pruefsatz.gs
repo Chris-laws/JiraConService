@@ -707,6 +707,9 @@ function psStats_(rows) {
     false_dup: [notDup.filter(function (r) { return r.app === 'gibt es schon'; }).length, notDup.length],
     dup_found: [dupT.filter(function (r) { return r.app === 'gibt es schon'; }).length, dupT.length],
     dup_seen: [dupT.filter(function (r) { return r.app !== 'neu'; }).length, dupT.length],
+    // Chris 16.12.2026: bei echten Duplikaten zählt auch, ob die App das richtige Ticket vorn zeigt (Urteil „gibt es schon“ oder „teilweise“)
+    shown1: [dupT.filter(function (r) { return r.app !== 'neu' && gold(r)[key(r.top1)]; }).length, dupT.length],
+    shown5: [dupT.filter(function (r) { var g = gold(r); return r.app !== 'neu' && (g[key(r.top1)] || r.top5.split(/[\s,;]+/).some(function (x) { return g[key(x)]; })); }).length, dupT.length],
     top1: [withT.filter(function (r) { return gold(r)[key(r.top1)]; }).length, withT.length],
     top5: [withT.filter(function (r) { var g = gold(r); return g[key(r.top1)] || r.top5.split(/[\s,;]+/).some(function (x) { return g[key(x)]; }); }).length, withT.length]
   };
@@ -737,6 +740,7 @@ function pruefsatzAuswerten() {
     L.push('  „gibt es schon“ stimmt: ' + psShare_(s.precision[0], s.precision[1]));
     L.push('  fälschlich „gibt es schon“ (Wahrheit teilweise oder neu): ' + psShare_(s.false_dup[0], s.false_dup[1]));
     L.push('  echtes Duplikat als „gibt es schon“ erkannt: ' + psShare_(s.dup_found[0], s.dup_found[1]) + '; wenigstens „teilweise“: ' + psShare_(s.dup_seen[0], s.dup_seen[1]));
+    if (s.shown1[1]) L.push('  echtes Duplikat mit richtigem Ticket vorn gezeigt (gibt es schon oder teilweise): auf Platz 1 ' + psShare_(s.shown1[0], s.shown1[1]) + '; unter den ersten 5 ' + psShare_(s.shown5[0], s.shown5[1]));
     L.push('  richtiges Ticket auf Platz 1: ' + psShare_(s.top1[0], s.top1[1]) + '; unter den ersten 5: ' + psShare_(s.top5[0], s.top5[1]));
     L.push('  Wahrheit → App (gibt es schon / teilweise / neu): ' + PS_TRUTH_.map(function (t) { return t + ' ' + PS_TRUTH_.map(function (a) { return s.matrix[t][a]; }).join('/'); }).join('; '));
   };
