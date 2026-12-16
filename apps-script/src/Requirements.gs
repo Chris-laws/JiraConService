@@ -766,6 +766,91 @@ function rqOverall_(items) {
   return { state: state, label: labels[state], coverage: cov, covering: covering };
 }
 
+/*
+ * Abdeckungsmatrix (Chris 16.12.2026: „was existiert, was fehlt, wie geht es weiter“). Aus dem fertigen Urteil gebaut, ohne neue
+ * KI-Aufrufe: je Teilanforderung vorhanden / teilweise / offen / widerspruch mit allen Quellen, die sie belegen (Beleg, Stand,
+ * Platz in der Trefferliste), dazu das Fehlende und ein nächster Schritt. ctx: good (Tickets, die die Ganzprüfung mit gleichem
+ * Zusammenhang bestanden), gaps (was der Wunsch über das beste Ticket hinaus verlangt), missing (Anforderungen außerhalb der
+ * Teile), hits (Trefferliste). Liefert {verdict, label, rows: [{part, cover, sources}], open, recommendation: {kind, ticket, text}}.
+ * Der Text der Empfehlung nennt das Ticket als Platzhalter {id}; die Oberfläche setzt den Verweis ein.
+ */
+var RQ_MATRIX_SOURCES_ = 3;  // Quellen je Teil
+var RQ_MATRIX_OPEN_ = 8;     // offene Punkte
+var RQ_COVER_ = { identisch: 'vorhanden', teilweise: 'teilweise', widerspruechlich: 'widerspruch' };
+function rqMatrix_(items, overall, ctx) {
+  ctx = ctx || {};
+  var hits = ctx.hits || [], good = ctx.good || [], known = {};
+  var hitAt = function (source, id) { for (var n = 0; n < hits.length; n++) if (hits[n] && hits[n].id === id && hits[n].source === source) return n; return -1; };
+  // Stand nur, wenn er bekannt ist: eine Zeile ohne Status (nachgeladenes Ticket) nimmt den Status aus der Trefferliste, sonst keinen
+  var implOf = function (source, id, impl) {
+    if (impl && (impl.status || impl.state !== 'geplant' || source !== 'jira')) return { state: impl.state, label: impl.label };
+    var n = hitAt(source, id), st = n >= 0 ? hits[n].status : null, x = st ? implStatus_({ source: source, status: st }) : null;
+    return x ? { state: x.state, label: x.label } : null;
+  };
+  var src = function (ref, impl, more) {
+    var s = { id: ref.id, source: ref.source, title: ref.title, url: ref.url || '', quote: ref.quote || '', hit: hitAt(ref.source, ref.id), impl: implOf(ref.source, ref.id, impl) };
+    Object.keys(more).forEach(function (k) { s[k] = more[k]; });
+    if (!more.related && !known[s.source + ':' + s.id]) known[s.source + ':' + s.id] = s;
+    return s;
+  };
+  var rows = items.map(function (it, i) {
+    var cover = RQ_COVER_[it.verdict] || 'offen', sources = [], seen = {};
+    if (cover !== 'offen' && it.ref) { sources.push(src(it.ref, it.impl, { cover: cover })); seen[it.ref.source + ':' + it.ref.id] = true; }
+    // weitere Tickets, die denselben Teil am ganzen Ticket belegen (Abdeckung über mehrere Tickets)
+    if (cover === 'vorhanden' || cover === 'teilweise') good.forEach(function (g) {
+      var q = g.parts && g.parts[i], k = g.row.source + ':' + g.row.doc_id;
+      if (!q || !RQ_COVER_[q.v] || seen[k] || sources.length >= RQ_MATRIX_SOURCES_) return;
+      seen[k] = true;
+      sources.push(src(pointRef_(g.row, q.quote), implStatus_(g.row), { cover: RQ_COVER_[q.v] }));
+    });
+    // offen, aber verwandt: die nächste Quelle bleibt sichtbar (nie ein Ticket aus anderem Zusammenhang, das hat keinen ref mehr)
+    if (cover === 'offen' && it.ref && it.verdict === 'verwandt') sources.push(src(it.ref, it.impl, { related: true }));
+    return { part: it.text, cover: cover, sources: sources };
+  });
+  var open = [], parts = items.map(function (it) { return tokenSet(it.text); });
+  var near = function (a, b) { var n = countIntersection(a, b), m = Math.min(Object.keys(a).length, Object.keys(b).length); return m && n / m >= 0.6; };
+  var addOpen = function (t, asPart) {
+    t = cleanPoint_(String(t || '')).slice(0, 200);
+    if (!t || open.length >= RQ_MATRIX_OPEN_) return;
+    var ts = tokenSet(t);
+    if (open.some(function (o) { return near(ts, tokenSet(o)); }) || (!asPart && parts.some(function (p) { return near(ts, p); }))) return;
+    open.push(t);
+  };
+  rows.forEach(function (r) { if (r.cover === 'offen') addOpen(r.part, true); });
+  if (overall.state !== 'abgedeckt') { (ctx.missing || []).forEach(function (t) { addOpen(t); }); (ctx.gaps || []).forEach(function (t) { addOpen(t); }); }
+  var state = overall.state, verdict = { abgedeckt: 'vorhanden', teilweise: 'teilweise', widerspruch: 'widerspruch' }[state] || 'neu';
+  var pick = function (id) {
+    var k = Object.keys(known).filter(function (x) { return known[x].id === id; })[0], s = k && known[k];
+    return s ? { id: s.id, source: s.source, title: s.title, url: s.url, impl: s.impl } : null;
+  };
+  var contra = rows.filter(function (r) { return r.cover === 'widerspruch' && r.sources.length; })[0];
+  var lead = state === 'widerspruch' ? (contra ? pick(contra.sources[0].id) : null)
+    : state === 'abgedeckt' || state === 'teilweise' ? pick((overall.confirmed && overall.confirmed.id) || (overall.covering[0] && overall.covering[0].id)) : null;
+  var st = lead && lead.impl ? lead.impl.state : '', closed = st === 'abgelehnt' || st === 'duplikat', running = st === 'in_umsetzung' || st === 'geplant';
+  var rec = function (kind, text) { return { kind: kind, ticket: lead, text: text }; }, how;
+  if (state === 'abgedeckt' && lead) {
+    how = st === 'duplikat' ? rec('klaeren', '{id} wurde als Duplikat geschlossen. Vor einem neuen Ticket das zusammengeführte Ticket prüfen.')
+      : closed ? rec('klaeren', 'Stand schon in {id}, wurde aber abgelehnt. Vor einem neuen Ticket den Grund klären.')
+      : st === 'in_umsetzung' ? rec('nutzen', 'Wird schon in {id} umgesetzt. Dort anschließen statt ein neues Ticket anzulegen.')
+      : st === 'geplant' ? rec('nutzen', 'Steht schon in {id}, noch nicht umgesetzt. Dort anschließen statt ein neues Ticket anzulegen.')
+      : rec('nutzen', (st === 'umgesetzt' ? 'Gibt es schon in {id}.' : lead.source === 'confluence' ? 'Schon beschrieben in {id}.' : 'Steht schon in {id}.') + ' Kein neues Ticket nötig.');
+  } else if (state === 'teilweise' && lead) {
+    how = closed ? rec('klaeren', 'Ein Teil stand schon in {id}, das Ticket wurde aber ' + (st === 'duplikat' ? 'als Duplikat geschlossen' : 'abgelehnt') + '. Vor einem neuen Ticket den Grund klären.')
+      : !open.length ? rec('klaeren', overall.spread ? 'Alles steht schon in vorhandenen Tickets, aber verteilt. Vor einem neuen Ticket mit {id} und den übrigen Quellen abgleichen.'
+        : 'Fast alles steht schon in {id}. Vor einem neuen Ticket die Unterschiede abgleichen.')
+      : running ? rec('erweitern', 'Ein Teil steht schon in {id}, das Ticket ist noch offen. Das Fehlende dort ergänzen.')
+      : rec('neu', 'Ein Teil gibt es schon in {id}. Ein neues Ticket nur für das Fehlende anlegen und auf {id} verweisen.');
+  } else if (state === 'widerspruch') {
+    how = rec('klaeren', lead ? 'Widerspricht {id}. Vor einem neuen Ticket mit den Verantwortlichen klären.' : 'Widerspricht einem vorhandenen Ticket. Vor einem neuen Ticket klären.');
+  } else if (state === 'neu') {
+    lead = null; how = rec('neu', 'Nichts davon gibt es schon. Ein neues Ticket anlegen.');
+  } else { // unklar, oder belegt ohne bekannte Quelle
+    lead = null; how = rec('klaeren', state === 'unklar' ? 'Für ein Urteil reicht die Grundlage nicht. Den Wunsch genauer beschreiben und neu prüfen.'
+      : 'Teile davon gibt es schon. Vor einem neuen Ticket die Quellen abgleichen.');
+  }
+  return { verdict: verdict, label: overall.label || '', rows: rows, open: open, recommendation: how };
+}
+
 /**
  * Der ganze Abgleich je Teilanforderung. rows: gereihte Treffer der Suche über den ganzen Wunsch, hits: Treffer je
  * Ticket/Seite (für den Sprung zur Quelle). opts: parts (Zerlegung schon gemacht), exclude, rq (2 = Urteil v2).
@@ -956,7 +1041,10 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
   }
   // Ohne KI gibt es je Teil höchstens „verwandt“ (R13): nicht „Keine Teilanforderung ist schon abgedeckt“ behaupten
   if (method !== 'gemini' && overall.state === 'neu' && items.some(function (it) { return it.ref; })) overall.label = 'Urteil ohne KI: nur Treffer gezeigt, nicht geprüft';
-  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, note: note, timing: tm, missing: missing || null,
+  // Abdeckungsmatrix: Lücken sind, was die zweite Prüfung am abgelehnten Duplikat vermisst, sonst die Zusätze des besten Tickets
+  var mGood = good || [], mGaps = wDenied && wAgain ? wAgain.uncovered : !dupT && mGood[0] ? mGood[0].extra : [];
+  var matrix = rqMatrix_(items, overall, { good: mGood, gaps: mGaps, missing: Array.isArray(missing) ? missing : [], hits: hits });
+  return { method: method, items: items, counts: counts, coverage: overall.coverage, overall: overall, matrix: matrix, note: note, timing: tm, missing: missing || null,
     cands: cands.map(function (list) { return list.map(function (r) { return r.source + ':' + r.doc_id; }); }) }; // Kandidaten je Teil (Messung)
 }
 
