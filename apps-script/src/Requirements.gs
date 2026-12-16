@@ -873,11 +873,11 @@ function rqMatrix_(items, overall, ctx) {
   // verteilt auf mehrere Tickets (Zusammenspiel bestätigt): der Stand aller belegenden Tickets zählt, das erste auffällige wird genannt
   var firsts = rows.map(function (r) { return r.sources[0]; }).filter(Boolean), stOf = function (x) { return x.impl ? x.impl.state : ''; };
   var mClosed = firsts.filter(function (x) { return stOf(x) === 'abgelehnt' || stOf(x) === 'duplikat'; })[0], mRun = firsts.filter(function (x) { return stOf(x) === 'in_umsetzung' || stOf(x) === 'geplant'; })[0];
-  if (state === 'abgedeckt' && overall.multi && lead) {
+  if (state === 'teilweise' && overall.multi && !open.length && lead) {
     lead = pick((mClosed || mRun || {}).id) || lead;
     how = mClosed ? rec('klaeren', 'Alles steht schon in vorhandenen Tickets, aber {id} wurde abgelehnt oder geschlossen. Vor einem neuen Ticket den Grund klären.')
-      : mRun ? rec('nutzen', 'Alles steht schon in vorhandenen Tickets, verteilt auf mehrere; {id} ist noch nicht umgesetzt. Dort anschließen statt ein neues Ticket anzulegen.')
-      : rec('nutzen', 'Alles gibt es schon, verteilt auf {id} und weitere Tickets. Kein neues Ticket nötig.');
+      : mRun ? rec('klaeren', 'Alles steht schon in vorhandenen Tickets, verteilt auf mehrere; {id} ist noch nicht umgesetzt. Die Verteilung gegenlesen und dort anschließen statt ein neues Ticket anzulegen.')
+      : rec('klaeren', 'Alles steht schon in {id} und weiteren Tickets, die laut Prüfung zusammenpassen. Vor einem neuen Ticket die Verteilung gegenlesen.');
   } else if (state === 'abgedeckt' && lead) {
     how = st === 'duplikat' ? rec('klaeren', '{id} wurde als Duplikat geschlossen. Vor einem neuen Ticket das zusammengeführte Ticket prüfen.')
       : closed ? rec('klaeren', 'Stand schon in {id}, wurde aber abgelehnt. Vor einem neuen Ticket den Grund klären.')
@@ -1073,11 +1073,13 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
           var pRows = overall.covering.map(function (x) { return good.filter(function (g) { return g.row.doc_id === x.id && g.row.source === x.source; })[0]; });
           if (overall.covering.length <= RQ_PLAY_MAX_ && pRows.every(Boolean) && String(text).length < RQ_WISH_CHARS_ && Array.isArray(missing) && !missing.length) {
             // Zeile mit Titel und Stand aus dem Urteil der Teile, sonst die der Ganzprüfung (nachgeladene Tickets kennen nur die Nummer)
-            wPlay = rqInterplay_(c, parts, items, pRows.map(function (g) { var mr = matches.filter(function (m) { return m && m.row && m.row.doc_id === g.row.doc_id && m.row.source === g.row.source; })[0]; return mr ? mr.row : g.row; }), matches.full, text);
+            // Rat 16.12.2026 (Option D): das Zusammenspiel ergibt nie „gibt es schon“, nur einen Hinweis; das Urteil bleibt teilweise (= Stand y, gemessen)
+            try { wPlay = rqInterplay_(c, parts, items, pRows.map(function (g) { var mr = matches.filter(function (m) { return m && m.row && m.row.doc_id === g.row.doc_id && m.row.source === g.row.source; })[0]; return mr ? mr.row : g.row; }), matches.full, text); }
+            catch (ePlay) { wPlay = { why: 'ausfall', ok: false, uncovered: [], glue: [], conflicts: [] }; }
             overall.whole.play = wPlay.why;
             if (wPlay.ok) {
-              overall.state = 'abgedeckt'; overall.multi = overall.spread;
-              overall.label = 'Alles gibt es schon, verteilt auf ' + overall.spread.join(', ') + ': zusammen decken sie den ganzen Wunsch';
+              overall.multi = overall.spread;
+              overall.label = 'Alle Teilanforderungen gibt es schon, verteilt auf ' + overall.spread.join(', ') + '; sie passen laut Prüfung zusammen, die Verteilung bitte gegenlesen';
             }
           }
         }

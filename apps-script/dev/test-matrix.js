@@ -266,7 +266,7 @@ module.exports = function (test) {
     assert.ok(sh.cells.slice(1).filter((r) => r[C['App-Urteil']]).every((r) => r[C['App-Abdeckung']] === '' && r[C.Gesamtantwort] === ''));
     assert.strictEqual(judged, 0);
   });
-  test('Mehrere Tickets decken zusammen den ganzen Wunsch: nur mit bestätigtem Zusammenspiel „gibt es schon“; Lücke im Zusammenspiel steht unter offen', () => {
+  test('Mehrere Tickets decken zusammen den ganzen Wunsch: bestätigtes Zusammenspiel ist nur ein Hinweis, das Urteil bleibt teilweise (Rat 16.12.); Lücke im Zusammenspiel steht unter offen', () => {
     const w = rankWorld(), rt2 = w.rt, c = rt2.buildContainer();
     const Q1 = 'Der Safety Stock wird je Store für O+G gepflegt.', Q2 = 'Der Bezirksleiter gibt den Safety Stock frei.';
     const r1 = { source: 'jira', doc_id: 'ADFCR-21', title: 'Sicherheitsbestand O+G', heading: '', text: 'x', status: 'Done' };
@@ -293,14 +293,21 @@ module.exports = function (test) {
     const p = playPrompts[0];
     assert.ok(/1\. Sicherheitsbestand je Filiale .*→ ADFCR-21: „Der Safety Stock wird je Store/.test(p) && /2\. Freigabe durch den Bezirksleiter → ADFCR-22: „Der Bezirksleiter gibt/.test(p), p);
     assert.ok(/\[ADFCR-22\] „Freigabe Sicherheitsbestand“:\nDer Bezirksleiter gibt den Safety Stock frei\./.test(p), "ganzes Ticket im Prompt: " + p);
-    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(r.overall.state, 'teilweise', 'nie „gibt es schon“ über mehrere Tickets: ' + JSON.stringify(r.overall));
     assert.deepStrictEqual(r.overall.multi, ['ADFCR-21', 'ADFCR-22']);
-    assert.ok(/verteilt auf ADFCR-21, ADFCR-22/.test(r.overall.label) && /zusammen/.test(r.overall.label), r.overall.label);
+    assert.ok(/verteilt auf ADFCR-21, ADFCR-22/.test(r.overall.label) && /zusammen/.test(r.overall.label) && /gegenlesen/.test(r.overall.label), r.overall.label);
     assert.strictEqual(r.overall.whole.play, 'bestaetigt');
-    assert.strictEqual(r.matrix.verdict, 'vorhanden');
+    assert.strictEqual(r.matrix.verdict, 'teilweise');
     assert.deepStrictEqual(r.matrix.rows.map((x) => x.sources[0].id), ['ADFCR-21', 'ADFCR-22']);
-    assert.strictEqual(r.matrix.recommendation.kind, 'nutzen');
-    assert.ok(/verteilt/.test(r.matrix.recommendation.text) && /anschließen/.test(r.matrix.recommendation.text), 'ein Ticket noch in Entwicklung: dort anschließen; ' + r.matrix.recommendation.text);
+    assert.deepStrictEqual(r.matrix.rows.map((x) => x.cover), ['vorhanden', 'vorhanden']);
+    assert.strictEqual(r.matrix.recommendation.kind, 'klaeren');
+    assert.ok(/verteilt/.test(r.matrix.recommendation.text) && /anschließen/.test(r.matrix.recommendation.text) && /gegenlesen/.test(r.matrix.recommendation.text), 'ein Ticket noch in Entwicklung: gegenlesen, dort anschließen; ' + r.matrix.recommendation.text);
+    // Fehler im Aufruf (nicht nur KI-Ausfall) bricht das Urteil nicht ab
+    const gen = c.llm.generate;
+    c.llm.generate = (prompt) => { if (/^Prüfe, ob mehrere vorhandene Tickets zusammen/.test(prompt)) throw new Error('kaputt'); return gen(prompt); };
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise'); assert.strictEqual(r.overall.whole.play, 'ausfall');
+    c.llm.generate = gen;
     // Zusammenspiel fehlt (Übergabe steht in keinem Ticket): teilweise, Lücke unter offen
     play = Object.assign({}, play, { together_cover: false, glue: ['Freigabe muss vor der Pflege erfolgen'] });
     r = run();
