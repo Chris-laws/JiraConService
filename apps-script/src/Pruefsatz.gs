@@ -283,7 +283,7 @@ function sucheAuswerten() {
       var top = split(r[PS_C_['App-Ticket 1']]).slice(0, 1).concat(split(r[PS_C_['App-Tickets 2–5']]), split(r[PS_C_['App-Tickets 6–10']])).map(norm), hit = 0;
       for (var i = 0; i < top.length && i < 10; i++) if (gold[top[i]]) { hit = i + 1; break; }
       var n = {}; st.split(/\s+/).forEach(function (x) { var m = /^([a-z])=(\d+)$/.exec(x); if (m) n[m[1]] = Number(m[2]); });
-      out[String(r[PS_C_.Fall])] = { art: String(r[PS_C_.Art]), half: String(r[PS_C_.Notiz] || ''), hit: hit, k: n.k || 0, p: n.p || 0 };
+      out[String(r[PS_C_.Fall])] = { art: String(r[PS_C_.Art]), half: String(r[PS_C_.Notiz] || ''), hit: hit, k: n.k || 0, p: n.p || 0, m: n.m || 0 };
     });
     return out;
   };
@@ -298,6 +298,10 @@ function sucheAuswerten() {
     L.push('  Unter allen Kandidaten ' + pc(ks.length, n) + (ks.length ? ' (mittlerer Rang ' + ks[Math.floor(ks.length / 2)] + ')' : '') + ' • im Eingang des Rerankers ' + pc(c(function (r) { return r.p; }), n));
     L.push('  Verloren: schon bei den Kandidaten ' + c(function (r) { return !r.hit && !r.k; }) + ' • vor dem Reranker ' + c(function (r) { return !r.hit && r.k && !r.p; }) +
       ' • beim Reranker/der Liste (nicht unter den ersten 10) ' + c(function (r) { return !r.hit && r.p; }) + ' • unter den ersten 10, aber nicht unter 5: ' + c(function (r) { return r.hit > 5; }));
+    // wie weit hinten die vor dem Reranker verlorenen lagen (zeigt, ob ein größerer Reranker-Eingang sie erreichen würde)
+    var cut = rs.filter(function (r) { return r.k && !r.p; }).map(function (r) { return r.k; }).sort(function (a, b) { return a - b; });
+    var ms = rs.filter(function (r) { return r.m; }).map(function (r) { return r.m; }).sort(function (a, b) { return a - b; });
+    if (cut.length) L.push('  Ränge unter allen Kandidaten, nicht im Reranker-Eingang: ' + cut.join(', ') + (ms.length ? ' (Reranker-Eingang meist ' + ms[Math.floor(ms.length / 2)] + ' Kandidaten)' : ''));
   };
   block('Alle', all);
   [PS_ART_.pair, PS_ART_.vdup, PS_ART_.vplus, PS_ART_.eigen, PS_ART_.zusatz].forEach(function (a) { block(a, all.filter(function (r) { return r.art === a; })); });

@@ -18,7 +18,8 @@ var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
 // Auch die Tageskontingente von Apps Script selbst (UrlFetch-Aufrufe, Bandbreite): warten statt als Messwert zählen
 var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit|Service invoked too many times|too many times for one day|Bandbreite|Bandwidth quota exceeded/;
 var OV_SHOW_ = 30;
-var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
+var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext), Bezug der Ranking-Läufe
+var OV_APP_TOP_ = 100;       // Suche der App und des Prüfsatzes (Rag.gs), wenn die aktive Einstellung keine Zahl festlegt; Suchtest 16.12.2026: 6 von 56 richtigen Tickets lagen hinter Platz 60            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
 
 /** Zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss, verdeckt), nach Schlüssel sortiert. */

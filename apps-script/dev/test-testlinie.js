@@ -194,6 +194,10 @@ module.exports = function (test) {
     assert.strictEqual(only.verdict.state, '');
     assert.deepStrictEqual(only.hits.map((h) => h.id), full.hits.map((h) => h.id), 'dieselbe Suche');
     assert.ok(only.diag.pass.length > 0 && only.diag.cand.length >= only.diag.pass.length, JSON.stringify([only.diag.cand.length, only.diag.pass.length]));
+    // Reranker-Eingang der App: OV_APP_TOP_ (100) statt der 60 der Ranking-Läufe (Suchtest 16.12.2026)
+    assert.ok(only.diag.cand.length > 100, 'genug Kandidaten für den Test: ' + only.diag.cand.length);
+    assert.strictEqual(only.diag.pass.length, rt.OV_APP_TOP_);
+    assert.strictEqual(only.search.ov, rt.ovCfgName_(rt.ovActiveCfg_(rt.buildContainer()).cfg), 'Name der aktiven Einstellung wie aktiviert (Rauchtest)');
     const k0 = only.hits[0].source + ':' + only.hits[0].id;
     assert.ok(only.diag.cand.indexOf(k0) >= 0 && only.diag.pass.indexOf(k0) >= 0, 'erster Treffer kam durch Kandidaten und Reranker-Eingang');
     assert.strictEqual(new Set(only.diag.cand).size, only.diag.cand.length, 'ohne Doppelte');
@@ -308,6 +312,7 @@ module.exports = function (test) {
     assert.ok(/Unter allen Kandidaten 4\/5 \(80 %\) \(mittlerer Rang 7\) • im Eingang des Rerankers 3\/5 \(60 %\)/.test(rep), rep);
     assert.ok(/Verloren: schon bei den Kandidaten 1 • vor dem Reranker 1 • beim Reranker\/der Liste \(nicht unter den ersten 10\) 1 • unter den ersten 10, aber nicht unter 5: 1/.test(rep), rep);
     assert.ok(/Jira-Duplikat \(n=1\): Hit@1 1\/1/.test(rep) && /Test \(n=2\): Hit@1 0\/2/.test(rep), rep);
+    assert.ok(/Alle \(n=5\)[\s\S]*?Ränge unter allen Kandidaten, nicht im Reranker-Eingang: 40 \(Reranker-Eingang meist 20 Kandidaten\)/.test(rep), rep);
     assert.ok(!TICKET.test(rep), 'Bericht ohne Ticketnummern');
     assert.ok(!/Gegenüber/.test(rep), 'erster Lauf: nichts zum Vergleichen');
     assert.ok(rt.sucheAuswerten() === rep, 'erneut auswertbar');

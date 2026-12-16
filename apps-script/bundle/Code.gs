@@ -3787,6 +3787,10 @@ function ragAnalyse_(c, text, modus, opts) {
   // darin: der heutige Weg.
   var found, rr, parts = null, tRank, ovUsed = false, ovNote = '';
   var ov = opts.ov !== undefined ? opts.ov : ovActiveCfg_(c);
+  // aktive Einstellung ohne eigene Zahl: der Reranker ordnet OV_APP_TOP_ Kandidaten (OvChannels.gs); Messarme (opts.ov) bleiben, wie sie sind.
+  // search.ov nennt weiter die aktive Einstellung, wie sie aktiviert wurde (Rauchtest der Aktivierung, Ov.gs → ovActivate_).
+  var ovCfg0 = ov && ov.cfg;
+  if (opts.ov === undefined && ov && ov.cfg && ov.cfg.fin === 'g' && !ov.cfg.n) ov = { cfg: Object.assign({}, ov.cfg, { n: OV_APP_TOP_ }), at: ov.at };
   if (ov && ov.cfg) {
     try {
       var o = ovRetrieve_(c, text, ov.cfg, { sources: sources, exclude: opts.exclude || [] });
@@ -3833,7 +3837,7 @@ function ragAnalyse_(c, text, modus, opts) {
   // nur Suche (Prüfsatz, Suchtest): ohne Urteil, Stream und Entwurf
   if (opts.searchOnly) {
     return { query: text, modus: modus, sources: sources, hits: hits, diag: diag,
-      search: { reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), ov: ovUsed ? ovCfgName_(ov.cfg) : null },
+      search: { reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), ov: ovUsed ? ovCfgName_(ovCfg0) : null },
       points: { method: 'gemini', items: [], overall: {} }, verdict: { state: '', label: '' } };
   }
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
@@ -3870,7 +3874,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var out = {
     query: text, modus: modus, sources: sources,
     search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), passages: found.rows.length, ms: 0,
-      ov: ovUsed ? ovCfgName_(ov.cfg) : null,
+      ov: ovUsed ? ovCfgName_(ovCfg0) : null,
       scale: found.vector ? { similar: percent(th.similar), duplicate: percent(th.duplicate) } : null },
     verdict: { level: level, duplicates: n('duplicate'), similar: n('similar'), related: n('related'),
       top: cover ? { id: cover.id, title: cover.title, url: cover.url, source: cover.source } : null,
@@ -8880,7 +8884,7 @@ function sucheAuswerten() {
       var top = split(r[PS_C_['App-Ticket 1']]).slice(0, 1).concat(split(r[PS_C_['App-Tickets 2–5']]), split(r[PS_C_['App-Tickets 6–10']])).map(norm), hit = 0;
       for (var i = 0; i < top.length && i < 10; i++) if (gold[top[i]]) { hit = i + 1; break; }
       var n = {}; st.split(/\s+/).forEach(function (x) { var m = /^([a-z])=(\d+)$/.exec(x); if (m) n[m[1]] = Number(m[2]); });
-      out[String(r[PS_C_.Fall])] = { art: String(r[PS_C_.Art]), half: String(r[PS_C_.Notiz] || ''), hit: hit, k: n.k || 0, p: n.p || 0 };
+      out[String(r[PS_C_.Fall])] = { art: String(r[PS_C_.Art]), half: String(r[PS_C_.Notiz] || ''), hit: hit, k: n.k || 0, p: n.p || 0, m: n.m || 0 };
     });
     return out;
   };
@@ -8895,6 +8899,10 @@ function sucheAuswerten() {
     L.push('  Unter allen Kandidaten ' + pc(ks.length, n) + (ks.length ? ' (mittlerer Rang ' + ks[Math.floor(ks.length / 2)] + ')' : '') + ' • im Eingang des Rerankers ' + pc(c(function (r) { return r.p; }), n));
     L.push('  Verloren: schon bei den Kandidaten ' + c(function (r) { return !r.hit && !r.k; }) + ' • vor dem Reranker ' + c(function (r) { return !r.hit && r.k && !r.p; }) +
       ' • beim Reranker/der Liste (nicht unter den ersten 10) ' + c(function (r) { return !r.hit && r.p; }) + ' • unter den ersten 10, aber nicht unter 5: ' + c(function (r) { return r.hit > 5; }));
+    // wie weit hinten die vor dem Reranker verlorenen lagen (zeigt, ob ein größerer Reranker-Eingang sie erreichen würde)
+    var cut = rs.filter(function (r) { return r.k && !r.p; }).map(function (r) { return r.k; }).sort(function (a, b) { return a - b; });
+    var ms = rs.filter(function (r) { return r.m; }).map(function (r) { return r.m; }).sort(function (a, b) { return a - b; });
+    if (cut.length) L.push('  Ränge unter allen Kandidaten, nicht im Reranker-Eingang: ' + cut.join(', ') + (ms.length ? ' (Reranker-Eingang meist ' + ms[Math.floor(ms.length / 2)] + ' Kandidaten)' : ''));
   };
   block('Alle', all);
   [PS_ART_.pair, PS_ART_.vdup, PS_ART_.vplus, PS_ART_.eigen, PS_ART_.zusatz].forEach(function (a) { block(a, all.filter(function (r) { return r.art === a; })); });
@@ -10568,7 +10576,8 @@ var OV_RANK_PARALLEL_ = 4;    // so viele Aufrufe gleichzeitig
 // Auch die Tageskontingente von Apps Script selbst (UrlFetch-Aufrufe, Bandbreite): warten statt als Messwert zählen
 var OV_QUOTA_RX_ = /HTTP (429|503)|Quot[ae]|quota|RESOURCE_EXHAUSTED|Tageslimit|Service invoked too many times|too many times for one day|Bandbreite|Bandwidth quota exceeded/;
 var OV_SHOW_ = 30;
-var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext)            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
+var OV_GEMINI_TOP_ = 60;     // fin 'g': so viele Tickets/Seiten nach der Fusion ordnet der Gemini-Reranker (Originaltext), Bezug der Ranking-Läufe
+var OV_APP_TOP_ = 100;       // Suche der App und des Prüfsatzes (Rag.gs), wenn die aktive Einstellung keine Zahl festlegt; Suchtest 16.12.2026: 6 von 56 richtigen Tickets lagen hinter Platz 60            // so viele Tickets/Seiten bekommen Abschnitte für die Anzeige
 var OV_ACTIVE_FILE_ = 'reqalign-ov-active.json';
 
 /** Zulässige Tickets/Seiten (Zugriff, Quellen, Ausschluss, verdeckt), nach Schlüssel sortiert. */

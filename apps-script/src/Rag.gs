@@ -172,6 +172,10 @@ function ragAnalyse_(c, text, modus, opts) {
   // darin: der heutige Weg.
   var found, rr, parts = null, tRank, ovUsed = false, ovNote = '';
   var ov = opts.ov !== undefined ? opts.ov : ovActiveCfg_(c);
+  // aktive Einstellung ohne eigene Zahl: der Reranker ordnet OV_APP_TOP_ Kandidaten (OvChannels.gs); Messarme (opts.ov) bleiben, wie sie sind.
+  // search.ov nennt weiter die aktive Einstellung, wie sie aktiviert wurde (Rauchtest der Aktivierung, Ov.gs → ovActivate_).
+  var ovCfg0 = ov && ov.cfg;
+  if (opts.ov === undefined && ov && ov.cfg && ov.cfg.fin === 'g' && !ov.cfg.n) ov = { cfg: Object.assign({}, ov.cfg, { n: OV_APP_TOP_ }), at: ov.at };
   if (ov && ov.cfg) {
     try {
       var o = ovRetrieve_(c, text, ov.cfg, { sources: sources, exclude: opts.exclude || [] });
@@ -218,7 +222,7 @@ function ragAnalyse_(c, text, modus, opts) {
   // nur Suche (Prüfsatz, Suchtest): ohne Urteil, Stream und Entwurf
   if (opts.searchOnly) {
     return { query: text, modus: modus, sources: sources, hits: hits, diag: diag,
-      search: { reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), ov: ovUsed ? ovCfgName_(ov.cfg) : null },
+      search: { reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), ov: ovUsed ? ovCfgName_(ovCfg0) : null },
       points: { method: 'gemini', items: [], overall: {} }, verdict: { state: '', label: '' } };
   }
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
@@ -255,7 +259,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var out = {
     query: text, modus: modus, sources: sources,
     search: { lexical: found.lexical, vector: found.vector, reranker: rr.used, note: [rr.note, ovNote].filter(String).join(' '), passages: found.rows.length, ms: 0,
-      ov: ovUsed ? ovCfgName_(ov.cfg) : null,
+      ov: ovUsed ? ovCfgName_(ovCfg0) : null,
       scale: found.vector ? { similar: percent(th.similar), duplicate: percent(th.duplicate) } : null },
     verdict: { level: level, duplicates: n('duplicate'), similar: n('similar'), related: n('related'),
       top: cover ? { id: cover.id, title: cover.title, url: cover.url, source: cover.source } : null,
