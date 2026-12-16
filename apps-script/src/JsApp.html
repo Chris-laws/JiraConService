@@ -19,6 +19,8 @@
       ws_nfr: 'Nicht-funktionale Anforderungen', ws_betroffen: '5. Betroffene Prozesse, KPI, Maske, Parameter', ws_links: '6. Links', ws_priority: 'Priorität', ws_country: 'Land', ws_stream: 'Stream', ws_epic: 'Epic',
       ws_open: 'offen', ws_asked: 'gefragt', ws_copy: 'Ticket für Jira kopieren', ws_test: 'Weiter zu Test', ws_start: 'Der Entwurf steht rechts. {q}', ws_done: 'Das Ticket ist vollständig.',
       ws_writing: 'Gemini arbeitet am Ticket', ws_crit: 'Akzeptanzkriterien werden geschrieben', ws_recheck: 'Neu abgleichen', ws_related: 'Verwandte Tickets', ws_placeholder: 'Antworten oder ändern …',
+      cv_title: 'Abdeckung', cv_part: 'Teilanforderung', cv_state: 'Abdeckung', cv_src: 'Quelle', cv_none: 'kein Beleg', cv_rec: 'Empfehlung',
+      step_of: 'Schritt {i} von {n}: {s}',
       wissen: 'Wissen finden', anforderung: 'Anforderungen formulieren', test: 'Test', admin: 'Verwaltung', hero_req: 'Welche Anforderung?',
       chip_duplicate: 'Gibt es schon', chip_similar: 'Teilweise vorhanden', chip_new: 'Neu', chip_conflict: 'Widerspruch', chip_unclear: 'Unklar',
       w_duplicate: 'gibt es schon', w_similar: 'teilweise vorhanden', w_new: 'neu', hs_wissen: 'Wissen: {v}', hs_req_open: 'Anforderung: nicht bestätigt',
@@ -51,7 +53,7 @@
       pts_title: 'Was ist wirklich neu?',
       pt_exists: 'Gibt es schon', pt_partial: 'Teilweise da', pt_new: 'Neu', pt_in: 'in', pt_to_draft: 'kommt in den Entwurf', pt_proof: 'Beleg zeigen', pt_proof_auto: 'Passendsten Satz im Ticket zeigen', why_src: 'Quelle gehört nicht zu dieser Teilanforderung', why_noproof: 'kein Beleg im Ticket', why_noai: 'ohne Urteil der KI', why_short: 'zu kurz für ein Urteil', why_ref: 'gilt nur zusammen mit dem Gegenstand, und der steht nicht im selben Ticket', lvl_note: 'ähnlich, aber nicht als identischer Teilpunkt belegt',
       pt_identisch: 'Gibt es schon', pt_teilweise: 'Teilweise da', pt_verwandt: 'Nur verwandt', pt_widerspruechlich: 'Widerspricht', pt_kein_treffer: 'Neu', pt_unklar: 'Unklar', pt_rejected: 'Schon gewünscht, abgelehnt', pt_merged: 'Schon gewünscht, zusammengeführt',
-      pt_near: 'nahe an', pt_against: 'zu', impl_umgesetzt: 'umgesetzt', impl_in_umsetzung: 'in Umsetzung', impl_geplant: 'geplant, noch offen', impl_abgelehnt: 'abgelehnt',
+      pt_near: 'nahe an', pt_against: 'zu', impl_umgesetzt: 'umgesetzt', impl_in_umsetzung: 'in Entwicklung', impl_geplant: 'Backlog', impl_abgelehnt: 'abgelehnt',
       impl_duplikat: 'als Duplikat geschlossen', impl_dokumentiert: 'dokumentiert',
       v_conflict: 'Mindestens ein Teil widerspricht einem vorhandenen Ticket oder einer Seite. Kläre das, bevor du weiterschreibst.',
       v_unclear: 'Für die meisten Teile reicht die Grundlage nicht für ein sicheres Urteil. Beschreibe sie genauer.',
@@ -116,6 +118,8 @@
       ws_nfr: 'Non-functional requirements', ws_betroffen: '5. Affected processes, KPI, screen, parameters', ws_links: '6. Links', ws_priority: 'Priority', ws_country: 'Country', ws_stream: 'Stream', ws_epic: 'Epic',
       ws_open: 'open', ws_asked: 'asked', ws_copy: 'Copy ticket for Jira', ws_test: 'Continue to test', ws_start: 'The draft is on the right. {q}', ws_done: 'The ticket is complete.',
       ws_writing: 'Gemini is working on the ticket', ws_crit: 'Writing acceptance criteria', ws_recheck: 'Check again', ws_related: 'Related tickets', ws_placeholder: 'Answer or change …',
+      cv_title: 'Coverage', cv_part: 'Sub-requirement', cv_state: 'Coverage', cv_src: 'Source', cv_none: 'no evidence', cv_rec: 'Recommendation',
+      step_of: 'Step {i} of {n}: {s}',
       confirm: 'Confirm wording and criteria', confirmed: 'Confirmed by the business.', to_test: 'Derive test cases', placeholder_req: 'Describe the requirement …', placeholder_refine: 'Add or change …',
       t_none: 'No criteria yet', t_unconfirmed: 'Criteria not confirmed yet', t_go_req: 'Write requirement', t_go_confirm: 'View and confirm criteria', t_running: 'Deriving test cases',
       v_trace: 'Trace', v_map: 'Knowledge map', v_guide: 'Guideline', view: 'View', col_req: 'Requirement', col_crit: 'Acceptance criteria', col_tests: 'Test cases', leads: 'leads to {ids}', checks: 'checks {id}', no_test: 'no test', proposal: 'Proposal',
@@ -137,7 +141,7 @@
       pts_title: 'What is really new?',
       pt_exists: 'Exists', pt_partial: 'Partly there', pt_new: 'New', pt_in: 'in', pt_to_draft: 'goes into the draft', pt_proof: 'Show evidence', pt_proof_auto: 'Show best matching sentence in the ticket', why_src: 'the source does not belong to this sub-requirement', why_noproof: 'no evidence in the ticket', why_noai: 'no verdict from the AI', why_short: 'too short for a verdict', why_ref: 'only counts together with its subject, which is not in the same ticket', lvl_note: 'similar, but not confirmed as an identical sub-point',
       pt_identisch: 'Exists', pt_teilweise: 'Partly there', pt_verwandt: 'Only related', pt_widerspruechlich: 'Contradicts', pt_kein_treffer: 'New', pt_unklar: 'Unclear', pt_rejected: 'Requested before, rejected', pt_merged: 'Requested before, merged',
-      pt_near: 'close to', pt_against: 'with', impl_umgesetzt: 'implemented', impl_in_umsetzung: 'in progress', impl_geplant: 'planned, still open', impl_abgelehnt: 'rejected',
+      pt_near: 'close to', pt_against: 'with', impl_umgesetzt: 'implemented', impl_in_umsetzung: 'in development', impl_geplant: 'backlog', impl_abgelehnt: 'rejected',
       impl_duplikat: 'closed as duplicate', impl_dokumentiert: 'documented',
       v_conflict: 'At least one part contradicts an existing ticket or page. Resolve that before you continue.',
       v_unclear: 'For most parts the basis is not enough for a reliable verdict. Describe them in more detail.',
@@ -419,7 +423,7 @@
     var seeFirst = (key === 'req_anyway' || v.state === 'widerspruch') && url;
     var see = url ? '<a class="btn' + (seeFirst ? ' btn-primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + icon('out') + '<span>' + t(top.source === 'confluence' ? 'see_conf' : board ? 'see_board' : 'see_jira') + '</span></a>' : '';
     var req = r.draft ? '<button type="button" class="btn' + (seeFirst ? '' : ' btn-primary') + '" data-go="/anforderung">' + icon('draft') + '<span>' + t('draft_open') + '</span></button>' : wishBtn(turn, key, !seeFirst);
-    return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + out + '<div class="acts">' + (seeFirst ? see + req : req + see) + '</div></div>';
+    return '<div class="verdict">' + chipHtml(r) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(r) + '</h2>' + out + wCoverHtml(turn) + '<div class="acts">' + (seeFirst ? see + req : req + see) + '</div></div>';
   }
 
   /** Nicht eindeutig einem Stream zuzuordnen: Vorschlag, je Stream ein eigenes Ticket; jedes lässt sich einzeln prüfen oder formulieren. */
@@ -603,13 +607,45 @@
     return '<div class="note is-error" role="alert">' + icon('alert') + '<div><p><b>' + t('failed') + '</b></p><p>' + esc(turn.error || '') + '</p></div></div>' +
       '<div><button type="button" class="btn" data-again="' + turn.id + '">' + icon('refresh') + '<span>' + t('retry') + '</span></button></div>';
   }
+  /** Abdeckung je Teilanforderung aus der Matrix des Servers (Requirements.gs → rqMatrix_): Quelle mit Stand, darunter die Empfehlung. */
+  var COVER = { vorhanden: ['duplicate', 'pt_exists'], teilweise: ['similar', 'pt_partial'], widerspruch: ['similar', 'pt_widerspruechlich'] };
+  function idSpan(v) { return '<span class="nw">' + esc(v) + '</span>'; }
+  function cvSource(turn, src) {
+    var lab = esc(src.id), url = safeUrl(src.url), tip = ' title="' + esc(src.title || '') + '"';
+    var link = src.hit >= 0 ? '<button type="button" class="pt-ref" data-turn="' + turn.id + '" data-hit="' + src.hit + '"' + tip + '>' + lab + '</button>'
+      : url ? '<a class="pt-ref" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer"' + tip + '>' + lab + '</a>' : '<span class="pt-ref"' + tip + '>' + lab + '</span>';
+    return '<span class="cv-src">' + link + (src.impl && src.impl.state ? '<span class="cv-impl">' + esc(t('impl_' + src.impl.state)) + '</span>' : '') + '</span>';
+  }
+  function wCoverHtml(turn) {
+    var r = turn.result, m = r && r.points && r.points.matrix;
+    if (!m || !(m.rows || []).length) return '';
+    var rows = m.rows.map(function (row, i) {
+      var srcs = row.sources || [], rel = row.cover === 'offen' && srcs.some(function (x) { return x.related; });
+      var c = COVER[row.cover] || ['new', rel ? 'pt_verwandt' : 'pt_new'];
+      var src = srcs.length ? srcs.slice(0, 3).map(function (x) { return cvSource(turn, x); }).join('') : '<span class="cv-none">' + t('cv_none') + '</span>';
+      return '<tr><td class="cv-n num">' + (i + 1) + '</td><td class="cv-t">' + esc(row.part) + '</td><td><span class="lvl-chip lvl-' + c[0] + '"><span class="dot" aria-hidden="true"></span>' + t(c[1]) + '</span></td><td class="cv-s">' + src + '</td></tr>';
+    }).join('');
+    var rec = m.recommendation && m.recommendation.text ? '<p class="cv-rec"><b>' + t('cv_rec') + ':</b> ' + esc(m.recommendation.text).replace(/\{id\}/g, m.recommendation.ticket ? idSpan(m.recommendation.ticket.id) : '') + '</p>' : '';
+    return '<section class="sec wcover" aria-labelledby="cv-h-' + turn.id + '"><h3 id="cv-h-' + turn.id + '" class="sr-only">' + t('cv_title') + '</h3><div class="cv-wrap"><table class="cv"><thead><tr><th class="cv-n"><span class="sr-only">#</span></th><th>' + t('cv_part') + '</th><th>' + t('cv_state') + '</th><th>' + t('cv_src') + '</th></tr></thead><tbody>' + rows + '</tbody></table></div>' + rec + '</section>';
+  }
+  /** Eine Zeile statt sechs Stationen: während der Suche der laufende Schritt, danach das Wichtigste in Zahlen; Klick öffnet die Details. */
+  function techLine(turn) {
+    var n = STATIONS.length;
+    if (turn.state === 'run') {
+      var i = Math.min(turn.step || 0, n - 1);
+      return '<div class="tline is-run" role="status"><span class="tline-bar" aria-hidden="true"><i style="--v:' + Math.round(100 * (i + 1) / n) + '"></i></span><span>' + esc(t('step_of', { i: i + 1, n: n, s: t('st_' + STATIONS[i][0]) })) + '</span></div>';
+    }
+    var r = turn.result, sr = (r && r.search) || {};
+    var bits = [turn.form.quellen.map(srcName).join(t('and_list')), plural('st_parts', Math.max(1, ((r.points || {}).items || []).length)), plural('st_spots', sr.passages || 0), plural('st_hits', (r.hits || []).length), took(sr.ms)];
+    return '<button type="button" class="tline" data-station="' + (n - 1) + '" data-turn="' + turn.id + '">' + icon('route') + '<span>' + bits.map(esc).join('<span aria-hidden="true"> · </span>') + '</span>' + icon('chevron') + '</button>';
+  }
   function answerHtml(turn) {
     if (S.path === '/anforderung') return reqAnswer(turn);
-    if (turn.state === 'run') return thinkHtml(t('running')) + stationsHtml(turn);
+    if (turn.state === 'run') return thinkHtml(t('running')) + techLine(turn);
     if (!turn.result) return failHtml(turn);
     var r = turn.result;
     var notes = [turn.error].concat(turn.notices || []).filter(Boolean).map(function (x) { return '<div class="note" role="status">' + icon('alert') + '<p>' + esc(x) + '</p></div>'; }).join('');
-    return proseHtml(turn) + notes + stationsHtml(turn);
+    return proseHtml(turn) + notes + techLine(turn);
   }
   // ---------- Wissenskarte ----------
 

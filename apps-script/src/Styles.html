@@ -1000,4 +1000,41 @@ mark.m-gelb { background: var(--sim-soft); color: var(--sim); }
 .ws-inline { gap: 12px; }
 .ws-inline .insp-foot { margin: 0; padding: 12px 0 0; background: none; box-shadow: none; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { .ws-field.is-new { animation: none; } }
+
+/* ---------- Wissen finden: Abdeckung je Teilanforderung und eine Zeile statt der Stationen ---------- */
+.cv-wrap { border-radius: var(--r-l); background: var(--panel); box-shadow: var(--shadow-1); overflow-x: auto; }
+.cv { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.45; }
+.cv th { padding: 10px 12px; text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-3); box-shadow: inset 0 -1px 0 var(--line); white-space: nowrap; }
+.cv td { padding: 12px; vertical-align: top; box-shadow: inset 0 -1px 0 var(--line); }
+.cv tbody tr:last-child td { box-shadow: none; }
+.cv .cv-n { width: 28px; padding-right: 0; color: var(--ink-3); }
+.cv .cv-t { color: var(--ink); min-width: 180px; }
+.cv .lvl-chip { white-space: nowrap; }
+.cv-s { white-space: nowrap; }
+.cv-s .pt-ref { font-family: var(--mono); font-size: 13px; }
+.cv-src { display: block; }
+.cv-src + .cv-src { margin-top: 8px; }
+.cv-impl { display: block; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.cv-none { color: var(--ink-3); }
+.verdict .wcover { margin-top: 8px; }
+.cv-rec { font-size: 15px; line-height: 1.55; max-width: 68ch; }
+.cv-rec b { font-weight: 600; }
+.cv-rec .nw { white-space: nowrap; }
+.tline { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; max-width: 100%; min-height: 32px; padding: 4px 10px 4px 8px; border-radius: var(--r-s); font-size: 13px; color: var(--ink-3); text-align: left; transition: background-color 150ms ease, color 150ms ease; }
+.tline .ic { width: 15px; height: 15px; }
+.tline > .ic:last-child { transform: rotate(-90deg); }
+@media (hover: hover) and (pointer: fine) { button.tline:hover { background: var(--sunken); color: var(--ink-2); } }
+.tline.is-run { flex-direction: column; align-items: stretch; gap: 6px; width: min(360px, 100%); padding: 0; }
+.tline-bar { display: block; height: 4px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+.tline-bar i { display: block; height: 100%; width: calc(var(--v) * 1%); background: var(--accent-ink); border-radius: inherit; transition: width var(--dur-smooth) var(--spring-smooth); }
+@media (max-width: 640px) {
+  .cv thead { display: none; }
+  .cv tr { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 6px 8px; padding: 12px; box-shadow: inset 0 -1px 0 var(--line); }
+  .cv tbody tr:last-child { box-shadow: none; }
+  .cv td, .cv tbody tr:last-child td { padding: 0; box-shadow: none; }
+  .cv .cv-t { min-width: 0; }
+  .cv td:nth-child(3), .cv td:nth-child(4) { grid-column: 2; }
+  .cv-s { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; white-space: normal; }
+  .cv-impl { display: inline; margin: 0 0 0 6px; }
+}
 </style>
