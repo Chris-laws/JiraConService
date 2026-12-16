@@ -164,7 +164,7 @@ function audit() {
     await page.press('#text', 'Enter');
     await page.waitForSelector('[id^=h-verdict]', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Ergebnis wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
-    if (!(await page.locator('#main .tline [data-station]').count())) note('js', ['.tline'], tag, 'keine Technikzeile gezeichnet');
+    if (!(await page.locator('#main button.tline[data-station]').count())) note('js', ['.tline'], tag, 'keine Technikzeile gezeichnet');
     if (!(await page.locator('#main .wcover .cv tr, #main .wcover .cv [role=row]').count())) note('js', ['.wcover'], tag, 'keine Abdeckungstabelle gezeichnet');
     await check(page, 'Prüfen ' + tag);
     // Quelle in der Abdeckungstabelle öffnet ihren Detailbereich
