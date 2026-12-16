@@ -688,6 +688,8 @@ function psParts_(items, ticket, whole) {
     if (ck) n[ck[0]] = 1;
     // Lückenprüfung nach der zweiten Prüfung: lp Punkte geprüft, lt per Ticketstelle geschlossen, lw vom Wunsch nicht verlangt
     if (whole.gap) { n.lp = whole.gap.n || 0; n.lt = whole.gap.t || 0; n.lw = whole.gap.w || 0; }
+    // Zusammenspiel mehrerer Tickets (Requirements.gs → rqInterplay_): pg geprüft, pb bestätigt
+    if (whole.play) { n.pg = 1; n.pb = whole.play === 'bestaetigt' ? 1 : 0; }
   }
   return Object.keys(n).map(function (k) { return k + '=' + n[k]; }).join(' ');
 }
@@ -765,7 +767,7 @@ var PS_JUDGE_BY_TRUTH_ = { 'gibt es schon': PS_JUDGE_TRUTH_[PS_ART_.vdup], teilw
   neu: 'Nichts davon existiert. Fehlt: der ganze Wunsch. Richtiger nächster Schritt: ein neues Ticket.' };
 
 /** Gemini bewertet die ganze Antwort eines Falls. info: {art, truth, ticket, wish}. Liefert „e=1 m=0 n=1 g=0“ oder '' (keine Bewertung). */
-function psJudge_(c, info, m) {
+function psJudge_(c, info, m, keep) {
   if (!m || !m.rows) return '';
   var id = String(info.ticket || '').split(/[\s,;]+/).filter(Boolean)[0] || '-', text = '';
   if (id !== '-') {
@@ -780,6 +782,7 @@ function psJudge_(c, info, m) {
   try { d = JSON.parse(got); } catch (e2) { if (!(e2 instanceof SyntaxError)) throw e2; return ''; }
   if (!d || typeof d.existing !== 'boolean' || typeof d.missing !== 'boolean' || typeof d.next_step !== 'boolean') return '';
   var b = function (x) { return x ? 1 : 0; };
+  if (keep) keep.reason = String(d.reason || '').slice(0, 300); // nur für den lokalen Prüfstand (erfundene Welt), nie in die Tabelle
   return 'e=' + b(d.existing) + ' m=' + b(d.missing) + ' n=' + b(d.next_step) + ' g=' + b(d.existing && d.missing && d.next_step);
 }
 
@@ -843,6 +846,7 @@ function psShare_(k, n) {
 /** Grund eines Urteils als feste Kategorie aus der Kopfzeile der App (nie deren Inhalt: sie kann Fachtext enthalten). */
 function psWhy_(label) {
   var s = String(label || '');
+  if (/zusammen decken sie/.test(s)) return 'mehrere Tickets decken zusammen den Wunsch (Zusammenspiel bestätigt)';
   if (/verteilt auf/.test(s)) return 'Teile verteilt auf mehrere Tickets';
   if (/deckt sich nicht/.test(s)) {
     var fixed = ['anderer Zusammenhang', 'anderes fachliches Ziel', 'kein wörtlicher Beleg im Ticket'].filter(function (x) { return s.indexOf(x) >= 0; })[0];
@@ -966,6 +970,7 @@ function pruefsatzAuswerten() {
       L.push('    Verworfene Belege nach Art: umgestellt (Wörter im Ticket, andere Folge) ' + sum('qu') + ', frei formuliert oder übersetzt ' + sum('qf') + ', zu kurz ' + sum('qk') + ', zu viele Stücke ' + sum('qs') + ', Zahl oder Verneinung abweichend ' + sum('qa'));
       var cs = Object.keys(PS_COUNTER_).filter(function (k) { return sum(PS_COUNTER_[k][0]); });
       if (cs.length) L.push('    Zweite Prüfung (blind, mit Gegenbeispiel): ' + cs.map(function (k) { return PS_COUNTER_[k][1] + ' ' + sum(PS_COUNTER_[k][0]); }).join(', '));
+      if (sum('pg')) L.push('    Zusammenspiel mehrerer Tickets: geprüft ' + sum('pg') + ', bestätigt ' + sum('pb'));
       if (sum('lp')) L.push('    Lückenprüfung (Befunde der zweiten Prüfung): ' + sum('lp') + ' Punkte geprüft, per wörtlicher Ticketstelle geschlossen ' + sum('lt') + ', vom Wunsch nicht verlangt ' + sum('lw') + ', offen geblieben ' + (sum('lp') - sum('lt') - sum('lw')));
     });
   }
