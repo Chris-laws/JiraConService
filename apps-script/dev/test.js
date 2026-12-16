@@ -1415,7 +1415,7 @@ test('Wissensfrage: Aussagen mit Fundstelle und wörtlichem Zitat aus dem Zusamm
   const p = prompts[0];
   assert.ok(p.json === true && p.opts.fast && /\[geschwärzt\]/.test(p.prompt), p.prompt.slice(0, 600));
   assert.ok(/<<<(\[geschwärzt\] )?A[0-9a-z]+\n/.test(p.prompt), 'Fundstellen eingezäunt');
-  assert.ok(/Ticket ADF-\d+ „[^“]*“ \| Stand: (geplant|in Umsetzung|umgesetzt)/.test(p.prompt), 'Stand je Ticket im Prompt');
+  assert.ok(/Ticket ADF-\d+ „[^“]*“ \| Stand: (Backlog|in Entwicklung|umgesetzt)/.test(p.prompt), "Stand je Ticket im Prompt (Chris’ Worte 16.12.2026)");
   assert.strictEqual(w.log.length, 0, 'keine Anfrage an Jira oder Confluence');
   // Stützung sagt nein: Aussage fällt weg, bleibt nichts, gibt es keine Antwort
   prompts.length = 0;

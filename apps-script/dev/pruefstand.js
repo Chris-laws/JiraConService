@@ -405,7 +405,12 @@ function runCase(env, cs) {
     return { id: cs.id, art: cs.art, truth: cs.truth, error: String(e && e.message || e).slice(0, 300) };
   }
   const p = out.points || {}, ov = p.overall || {}, via = ov.via || {};
+  // ganze Antwort (Abdeckungsmatrix) bewerten wie Pruefsatz.gs → psJudge_ auf QAS
+  const ART = { 'v-dup': rt.PS_ART_.vdup, 'v-plus': rt.PS_ART_.vplus, 'v-verwandt': rt.PS_ART_.vrel, 'v-irre': rt.PS_ART_.vfar };
+  const m = p.matrix || null, keep = {};
+  const judge = m && p.method === 'gemini' ? rt.psJudge_(c, { art: ART[cs.art] || cs.art, truth: cs.truth, ticket: (cs.gold || []).join(','), wish: cs.wish }, m, keep) : '';
   return {
+    cell: rt.psMatrixCell_(m), judge, reason: keep.reason || '', answer: m ? rt.psAnswerText_(m) : '', play: (ov.whole && ov.whole.play) || '',
     id: cs.id, art: cs.art, truth: cs.truth, gold: cs.gold || [], app: rt.psAppTruth_(out.verdict.state), label: out.verdict.label || '',
     method: p.method, ov: !!(out.search && out.search.ov), top: (out.hits || []).slice(0, 5).map((h) => h.id),
     dup: ov.dup ? ov.dup.id : '', dupNo: ov.dup_no ? String(ov.dup_no.text || '').slice(0, 200) : '',
@@ -437,6 +442,8 @@ function report(world, results, rt) {
   const fd = ok.filter((r) => r.app === 'gibt es schon' && r.truth !== 'gibt es schon');
   L.push('Falsche „gibt es schon“ nach Weg: Nachprüfung ' + fd.filter((r) => r.lift).length + ', verbundene Stellen ' + fd.filter((r) => r.stitch).length +
     ', mehrere Tickets ' + fd.filter((r) => r.multi).length + ', Duplikat-Prüfung ' + fd.filter((r) => r.dup).length);
+  const ARTN = { 'v-dup': rt.PS_ART_.vdup, 'v-plus': rt.PS_ART_.vplus, 'v-verwandt': rt.PS_ART_.vrel, 'v-irre': rt.PS_ART_.vfar };
+  rt.psAnswerLines_(ok.map((r) => ({ art: ARTN[r.art] || r.art, ticket: r.gold.join(','), m: rt.psMatrixRead_(r.cell), j: rt.psPartsRead_(r.judge) }))).forEach((x) => L.push(x));
   const bad = results.filter((r) => r.error || r.method !== 'gemini');
   if (bad.length) L.push('Nicht auswertbar: ' + bad.length + ' (' + bad.slice(0, 5).map((r) => r.id + ': ' + (r.error || r.note || 'Urteil ohne KI')).join('; ') + ')');
   L.push('', 'Falsche Urteile:');

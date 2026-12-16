@@ -7,10 +7,10 @@ const ref = (id, quote, src) => ({ id, source: src || 'jira', title: 'Titel ' + 
 const item = (text, verdict, r, impl, why) => ({ text, verdict, ref: r || null, impl: impl || null, why: why || '' });
 const IMPL = {
   done: { state: 'umgesetzt', label: 'umgesetzt (Done)', status: 'Done' },
-  open: { state: 'geplant', label: 'geplant, noch offen (Open)', status: 'Open' },
+  open: { state: 'geplant', label: 'Backlog (Open)', status: 'Open' },
   run: { state: 'in_umsetzung', label: 'in Umsetzung (In Progress)', status: 'In Progress' },
   rej: { state: 'abgelehnt', label: 'abgelehnt (Rejected)', status: 'Rejected' },
-  stub: { state: 'geplant', label: 'geplant, noch offen', status: null },
+  stub: { state: 'geplant', label: 'Backlog', status: null },
 };
 const HITS = [{ id: 'ADFCR-1', source: 'jira', status: 'Done' }, { id: 'ADFCR-2', source: 'jira', status: 'In Progress' }, { id: 'ADFCR-7', source: 'jira' }];
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -265,5 +265,65 @@ module.exports = function (test) {
     rt3.pruefsatzPruefen();
     assert.ok(sh.cells.slice(1).filter((r) => r[C['App-Urteil']]).every((r) => r[C['App-Abdeckung']] === '' && r[C.Gesamtantwort] === ''));
     assert.strictEqual(judged, 0);
+  });
+  test('Mehrere Tickets decken zusammen den ganzen Wunsch: nur mit bestätigtem Zusammenspiel „gibt es schon“; Lücke im Zusammenspiel steht unter offen', () => {
+    const w = rankWorld(), rt2 = w.rt, c = rt2.buildContainer();
+    const Q1 = 'Der Safety Stock wird je Store für O+G gepflegt.', Q2 = 'Der Bezirksleiter gibt den Safety Stock frei.';
+    const r1 = { source: 'jira', doc_id: 'ADFCR-21', title: 'Sicherheitsbestand O+G', heading: '', text: 'x', status: 'Done' };
+    const r2 = { source: 'jira', doc_id: 'ADFCR-22', title: 'Freigabe Sicherheitsbestand', heading: '', text: 'x', status: 'In Progress' };
+    let parts2 = 'identisch';
+    rt2.rqMatchLlm_ = () => {
+      const out = [{ verdict: 'identisch', row: r1, quote: Q1, same: ['object', 'action'] }, { verdict: parts2, row: r2, quote: Q2, same: ['object', 'action'] }];
+      out.missing = []; out.full = { 'jira:ADFCR-21': Q1, 'jira:ADFCR-22': Q2 }; return out;
+    };
+    let play = { same_context: true, together_cover: true, glue: [], uncovered: [], conflicts: [], why: 'ok' }, playPrompts = [];
+    c.llm = { available: true, generate: (prompt) => {
+      if (/^Prüfe, ob mehrere vorhandene Tickets zusammen/.test(prompt)) { playPrompts.push(prompt); return typeof play === 'string' ? play : JSON.stringify(play); }
+      if (/^Prüfe unabhängig/.test(prompt)) return '{}';
+      if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
+      const id = /Ticket (ADFCR-\d+) „/.exec(prompt)[1];
+      const p = id === 'ADFCR-21' ? [{ part: 1, verdict: 'identisch', quote: Q1 }] : [{ part: 2, verdict: parts2, quote: Q2 }];
+      return JSON.stringify({ ticket_context: 'a', wish_context: 'a', same_context: true, parts: p, extra: [], duplicate: false });
+    } };
+    const parts = [{ text: 'Sicherheitsbestand je Filiale für Obst und Gemüse pflegen', fields: {}, main: 'Sicherheitsbestand O+G' }, { text: 'Freigabe durch den Bezirksleiter', fields: {}, main: 'Sicherheitsbestand O+G' }];
+    const hits = [{ id: 'ADFCR-21', source: 'jira', status: 'Done' }, { id: 'ADFCR-22', source: 'jira', status: 'In Progress' }];
+    const run = () => plain(rt2.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, Freigabe durch den Bezirksleiter.', [], hits, rt2.RAG_SOURCES_, { parts, rq: 2 }));
+    let r = run();
+    assert.strictEqual(playPrompts.length, 1, 'genau eine Prüfung des Zusammenspiels');
+    const p = playPrompts[0];
+    assert.ok(/1\. Sicherheitsbestand je Filiale .*→ ADFCR-21: „Der Safety Stock wird je Store/.test(p) && /2\. Freigabe durch den Bezirksleiter → ADFCR-22: „Der Bezirksleiter gibt/.test(p), p);
+    assert.ok(/\[ADFCR-22\] „Freigabe Sicherheitsbestand“:\nDer Bezirksleiter gibt den Safety Stock frei\./.test(p), "ganzes Ticket im Prompt: " + p);
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.deepStrictEqual(r.overall.multi, ['ADFCR-21', 'ADFCR-22']);
+    assert.ok(/verteilt auf ADFCR-21, ADFCR-22/.test(r.overall.label) && /zusammen/.test(r.overall.label), r.overall.label);
+    assert.strictEqual(r.overall.whole.play, 'bestaetigt');
+    assert.strictEqual(r.matrix.verdict, 'vorhanden');
+    assert.deepStrictEqual(r.matrix.rows.map((x) => x.sources[0].id), ['ADFCR-21', 'ADFCR-22']);
+    assert.strictEqual(r.matrix.recommendation.kind, 'nutzen');
+    assert.ok(/verteilt/.test(r.matrix.recommendation.text) && /anschließen/.test(r.matrix.recommendation.text), 'ein Ticket noch in Entwicklung: dort anschließen; ' + r.matrix.recommendation.text);
+    // Zusammenspiel fehlt (Übergabe steht in keinem Ticket): teilweise, Lücke unter offen
+    play = Object.assign({}, play, { together_cover: false, glue: ['Freigabe muss vor der Pflege erfolgen'] });
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise');
+    assert.strictEqual(r.overall.whole.play, 'zusammenspiel');
+    assert.ok(/verteilt auf 2 Tickets/.test(r.overall.label), r.overall.label);
+    assert.deepStrictEqual(r.matrix.open, ['Freigabe muss vor der Pflege erfolgen']);
+    // anderer Zusammenhang, Widerspruch, Ausfall: nie „gibt es schon“
+    for (const bad of [Object.assign({}, play, { glue: [], together_cover: true, same_context: false }), Object.assign({}, play, { glue: [], together_cover: true, conflicts: ['x widerspricht y'] }), 'kein JSON']) {
+      play = bad; r = run();
+      assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(bad));
+      assert.ok(['anderer_zusammenhang', 'widerspruch', 'ausfall'].includes(r.overall.whole.play), r.overall.whole.play);
+    }
+    // ein Teil nur teilweise belegt: keine Prüfung des Zusammenspiels
+    playPrompts = []; parts2 = 'teilweise';
+    r = run();
+    assert.strictEqual(playPrompts.length, 0);
+    assert.strictEqual(r.overall.state, 'teilweise');
+  });
+
+  test('Stand in Chris’ Worten: umgesetzt, in Entwicklung, Backlog', () => {
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'In Progress' }).label, 'in Entwicklung (In Progress)');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Open' }).label, 'Backlog (Open)');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Done', res: 'Fixed' }).label, 'umgesetzt (Done)');
   });
 };
