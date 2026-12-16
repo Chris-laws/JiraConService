@@ -164,13 +164,12 @@ function audit() {
     await page.press('#text', 'Enter');
     await page.waitForSelector('[id^=h-verdict]', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Ergebnis wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
-    if (!(await page.locator('#main .pts.is-flow [data-station]').count())) note('js', ['.pts'], tag, 'keine Stationen gezeichnet');
+    if (!(await page.locator('#main .tline [data-station]').count())) note('js', ['.tline'], tag, 'keine Technikzeile gezeichnet');
+    if (!(await page.locator('#main .wcover .cv tr, #main .wcover .cv [role=row]').count())) note('js', ['.wcover'], tag, 'keine Abdeckungstabelle gezeichnet');
     await check(page, 'Prüfen ' + tag);
-    // Station „Sortieren“ zeigt die Treffer; ein Treffer öffnet seinen Detailbereich
-    await page.click('#main [data-station="4"]');
-    await page.waitForSelector('#insp:not([hidden]) button.hit-main', { timeout: 8000 }).catch(() => note('js', ['[data-station]'], tag, 'Station zeigt keine Treffer'));
-    await check(page, 'Station ' + tag);
-    await page.click('#insp button.hit-main');
+    // Quelle in der Abdeckungstabelle öffnet ihren Detailbereich
+    const src = page.locator('#main .wcover button.pt-ref').first();
+    if (await src.count()) await src.click(); else note('js', ['.wcover'], tag, 'Tabelle ohne Quelle zum Öffnen');
     await page.waitForSelector('#insp:not([hidden]) #insp-title', { timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Detailbereich wurde nicht geöffnet'));
     await page.waitForTimeout(700);
     await check(page, 'Treffer ' + tag);
