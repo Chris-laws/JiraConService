@@ -965,4 +965,39 @@ mark.m-gelb { background: var(--sim-soft); color: var(--sim); }
 .hit-text .pt-ref { font-family: var(--mono); }
 .tps .pt-proof { grid-column: 2 / -1; }
 .tps .pt-quote mark { background: var(--mark); color: var(--mark-ink); }
+
+/* ---------- Ticket-Werkstatt: Gespräch links, Ticket als Maske rechts ---------- */
+.ws-chat { display: flex; flex-direction: column; gap: 16px; }
+.ws-ai { max-width: 68ch; }
+.ws-mask { display: flex; flex-direction: column; gap: 12px; }
+.ws-field { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; border-radius: var(--r-l); background: var(--panel); box-shadow: var(--shadow-1); transition: box-shadow 200ms var(--spring-snappy), background-color 600ms ease; }
+.ws-field:focus-within { box-shadow: 0 0 0 2px var(--accent-ink); }
+.ws-field.is-asked { box-shadow: 0 0 0 1px var(--accent-ink), 0 8px 20px -10px rgba(20, 81, 184, .35); }
+.ws-field.is-new { animation: ws-flash 1400ms ease-out; }
+@keyframes ws-flash { from { background: var(--sim-soft); } to { background: var(--panel); } }
+.ws-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.ws-label label { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.ws-tag { height: 20px; padding: 0 8px; display: inline-flex; align-items: center; border-radius: 999px; background: var(--sunken); color: var(--ink-3); font-size: 12px; font-weight: 600; }
+.ws-tag.is-asked { background: var(--accent-soft); color: var(--accent-ink); }
+.ws-field textarea, .ws-field input { width: 100%; padding: 0; border: 0; background: none; resize: none; outline: none; font-size: 15px; line-height: 1.55; color: var(--ink); field-sizing: content; min-height: 1.55em; }
+.ws-field textarea::placeholder { color: var(--ink-3); }
+.ws-title textarea { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.ws-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; padding: 4px 4px 8px; }
+.ws-meta-f { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ws-meta-f label, .ws-meta-l { font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.ws-meta-v { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-sel { position: relative; display: inline-flex; align-items: center; }
+.ws-sel select { appearance: none; width: 100%; height: 32px; padding: 0 28px 0 10px; border: 0; border-radius: var(--r-s); background: var(--sunken); color: var(--ink); font-size: 15px; font-weight: 600; cursor: pointer; }
+.ws-sel .ic { position: absolute; right: 8px; width: 14px; height: 14px; pointer-events: none; color: var(--ink-3); }
+.ws-issues { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.ws-issues li { display: flex; gap: 8px; font-size: 13px; line-height: 1.45; }
+.ws-issues li .ic { width: 14px; height: 14px; margin-top: 2px; }
+.ws-issues .is-red { color: var(--dup); }
+.ws-issues .is-yellow { color: var(--sim); }
+.ws-refs { display: flex; flex-direction: column; gap: 6px; padding: 4px 4px 0; }
+.ws-refs ul { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--ink-2); }
+.ws-foot .btn { flex: 1; }
+.ws-inline { gap: 12px; }
+.ws-inline .insp-foot { margin: 0; padding: 12px 0 0; background: none; box-shadow: none; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) { .ws-field.is-new { animation: none; } }
 </style>

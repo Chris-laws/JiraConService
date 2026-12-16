@@ -15,6 +15,10 @@
       m_title: 'In {s} durchspielen (Nachbau)', m_play: 'Test abspielen', m_again: 'Noch einmal abspielen', m_busy: 'Läuft …', m_all: 'Alle Tests durchklicken', m_ok: 'Erwartung im Nachbau erfüllt: {s}',
       m_label: '{s} Maske (Nachbau)', m_clicked: 'durchgeklickt', m_entries: 'Einträge: {n}', m_missing: 'nicht zugeordnet', m_free: 'Freigeben', m_freed: 'Freigegeben', m_cancel: 'Stornieren', m_cancelled: 'Storniert',
       m_draft: 'Entwurf', m_pending: 'steht aus', m_now: 'gerade eben', m_ago: 'vor 3 Minuten', m_filter: 'Filter', m_search: 'Suchen', m_cal: 'Kalender', m_settings: 'Einstellungen', m_feedback: 'Feedback', m_shown: 'Artikel steht in der {s}.',
+      ws_ticket: 'Ticket', ws_title: 'Titel', ws_ziel: '1. Ziel der Anforderung', ws_mehrwert: '2. Mehrwert', ws_ausgang: '3. Ausgangssituation', ws_soll: '4. Soll-Zustand',
+      ws_nfr: 'Nicht-funktionale Anforderungen', ws_betroffen: '5. Betroffene Prozesse, KPI, Maske, Parameter', ws_links: '6. Links', ws_priority: 'Priorität', ws_country: 'Land', ws_stream: 'Stream', ws_epic: 'Epic',
+      ws_open: 'offen', ws_asked: 'gefragt', ws_copy: 'Ticket für Jira kopieren', ws_test: 'Weiter zu Test', ws_start: 'Der Entwurf steht rechts. {q}', ws_done: 'Das Ticket ist vollständig.',
+      ws_writing: 'Gemini arbeitet am Ticket', ws_crit: 'Akzeptanzkriterien werden geschrieben', ws_recheck: 'Neu abgleichen', ws_related: 'Verwandte Tickets', ws_placeholder: 'Antworten oder ändern …',
       wissen: 'Wissen finden', anforderung: 'Anforderungen formulieren', test: 'Test', admin: 'Verwaltung', hero_req: 'Welche Anforderung?',
       chip_duplicate: 'Gibt es schon', chip_similar: 'Teilweise vorhanden', chip_new: 'Neu', chip_conflict: 'Widerspruch', chip_unclear: 'Unklar',
       w_duplicate: 'gibt es schon', w_similar: 'teilweise vorhanden', w_new: 'neu', hs_wissen: 'Wissen: {v}', hs_req_open: 'Anforderung: nicht bestätigt',
@@ -108,6 +112,10 @@
       q_red: ['1 passage is not testable', '{n} passages are not testable'], q_yellow: ['1 is vague', '{n} are vague'], q_yellow_only: ['1 passage is vague', '{n} passages are vague'],
       q_ok: 'The requirement is testable.', q_none: 'Acceptance criteria are missing.', q_title: 'Check', q_tag_red: 'Not testable', q_tag_yellow: 'Vague', q_suggest: 'Suggestion: {s}',
       ba_title: 'Ticket proposal', t_stream: 'Stream: {s}', t_epic: 'Epic: {s}', t_prio: 'Priority: {s}', before: 'Before', after: 'After', crit_title: 'Acceptance criteria', tab_crit: 'Acceptance criteria ({n})', given: 'Given', when: 'When', then: 'Then', crit_none: 'No acceptance criteria yet',
+      ws_ticket: 'Ticket', ws_title: 'Title', ws_ziel: '1. Goal', ws_mehrwert: '2. Benefit', ws_ausgang: '3. Current situation', ws_soll: '4. Target state',
+      ws_nfr: 'Non-functional requirements', ws_betroffen: '5. Affected processes, KPI, screen, parameters', ws_links: '6. Links', ws_priority: 'Priority', ws_country: 'Country', ws_stream: 'Stream', ws_epic: 'Epic',
+      ws_open: 'open', ws_asked: 'asked', ws_copy: 'Copy ticket for Jira', ws_test: 'Continue to test', ws_start: 'The draft is on the right. {q}', ws_done: 'The ticket is complete.',
+      ws_writing: 'Gemini is working on the ticket', ws_crit: 'Writing acceptance criteria', ws_recheck: 'Check again', ws_related: 'Related tickets', ws_placeholder: 'Answer or change …',
       confirm: 'Confirm wording and criteria', confirmed: 'Confirmed by the business.', to_test: 'Derive test cases', placeholder_req: 'Describe the requirement …', placeholder_refine: 'Add or change …',
       t_none: 'No criteria yet', t_unconfirmed: 'Criteria not confirmed yet', t_go_req: 'Write requirement', t_go_confirm: 'View and confirm criteria', t_running: 'Deriving test cases',
       v_trace: 'Trace', v_map: 'Knowledge map', v_guide: 'Guideline', view: 'View', col_req: 'Requirement', col_crit: 'Acceptance criteria', col_tests: 'Test cases', leads: 'leads to {ids}', checks: 'checks {id}', no_test: 'no test', proposal: 'Proposal',
@@ -320,7 +328,7 @@
     var tog = function (v) {
       return '<label><input type="checkbox" name="quelle" value="' + v + '"' + (f.quellen.indexOf(v) >= 0 ? ' checked' : '') + '><span>' + srcName(v) + '</span></label>';
     };
-    var ph = S.clarify ? 'placeholder_clarify' : req ? (empty ? 'placeholder_req' : 'placeholder_refine') : empty ? 'placeholder' : 'placeholder_next';
+    var ph = S.clarify ? 'placeholder_clarify' : req ? (empty ? 'placeholder_req' : wsOf(cur()) ? 'ws_placeholder' : 'placeholder_refine') : empty ? 'placeholder' : 'placeholder_next';
     // Auf der Seite Anforderung ist die Suche schon gelaufen: dort gibt es keine Quellenwahl mehr.
     var src = req && !empty ? '' : '<div class="seg multi" role="group" aria-label="' + t('sources') + '">' + tog('jira') + tog('confluence') + '</div>';
     return '<form class="composer" id="composer" novalidate><label class="sr-only" for="text">' + t('text_label') + '</label>' +
@@ -695,6 +703,7 @@
     if (turn.wishing) return handoverHtml(turn, false) + (c ? clarifyHtml(turn) : '') + busy;
     if (c && c.state !== 'done') return handoverHtml(turn, false) + clarifyHtml(turn);
     if (!turn.result.draft) return handoverHtml(turn, true);
+    if (wsOf(turn)) return wsChatHtml(turn);
     return (c ? clarifyHtml(turn) : '') + qualityHtml(turn);
   }
   function reqHtml() {
@@ -720,6 +729,113 @@
       (d.open_questions && d.open_questions.length ? '<section class="sec">' + secHead('alert', t('questions')) + '<ul class="todo">' + d.open_questions.map(function (q) { return '<li>' + esc(q) + '</li>'; }).join('') + '</ul></section>' : '') +
       streamHtml(turn) + '</div>';
   }
+  // ---------- Ticket-Werkstatt (Werkstatt.gs): Gespräch links, Ticket als Maske rechts ----------
+
+  var WS_FIELDS = ['ziel', 'mehrwert', 'ausgang', 'soll', 'nfr', 'betroffen', 'links'];
+  /** Die Werkstatt zu einer Anforderung, sobald der Entwurf das Ticket als Felder hat. */
+  function wsOf(turn) { var d = draftOf(turn); return d && d.ticket && d.ws ? d : null; }
+  /** Erster Stand: Gespräch mit der ersten Frage, Jira-Text ohne Kriterien (die kommen erst bei Test). */
+  function wsInit(d) {
+    if (!d || !d.ticket || d.ws) return;
+    d.ws = { msgs: [{ role: 'ai', text: d.ask ? t('ws_start', { q: d.ask.question }) : t('ws_done') }], ask: d.ask || null, issues: d.ticket_issues || {}, changed: [], busy: false, topic: false };
+    d.markup = d.ticket_markup || d.markup; d.story = d.ticket.ziel || d.story; d.criteria = [];
+  }
+  function wsChatHtml(turn) {
+    var d = turn.result.draft, w = d.ws;
+    var msgs = w.msgs.map(function (m) {
+      return m.role === 'user' ? '<div class="q"><p class="q-bubble">' + esc(m.text) + '</p></div>' : '<div class="ws-ai"><p class="prose">' + esc(m.text) + '</p></div>';
+    }).join('');
+    var tail = w.busy ? thinkHtml(t(w.busy === 'crit' ? 'ws_crit' : 'ws_writing')) : w.topic ? '<div class="acts"><button type="button" class="btn" data-ws-recheck="' + turn.id + '">' + icon('search') + '<span>' + t('ws_recheck') + '</span></button></div>' : '';
+    return '<div class="verdict">' + chipHtml(turn.result) + '<h2 id="h-verdict-' + turn.id + '" tabindex="-1">' + headline(turn.result) + '</h2></div>' +
+      '<div class="ws-chat" id="ws-chat-' + turn.id + '" aria-live="polite">' + msgs + tail + '</div>' + (wide() ? '' : wsMaskHtml(turn));
+  }
+  function wsArea(turn, k, rows) {
+    var d = turn.result.draft, w = d.ws, v = d.ticket[k] || '', iss = (w.issues || {})[k] || [], asked = w.ask && w.ask.field === k;
+    var tag = asked ? '<span class="ws-tag is-asked">' + t('ws_asked') + '</span>' : !v && k !== 'links' ? '<span class="ws-tag">' + t('ws_open') + '</span>' : '';
+    return '<div class="ws-field' + (asked ? ' is-asked' : '') + (w.changed.indexOf(k) >= 0 ? ' is-new' : '') + '" id="wsf-' + k + '"><div class="ws-label"><label for="ws-' + k + '">' + t('ws_' + k) + '</label>' + tag + '</div>' +
+      '<textarea id="ws-' + k + '" data-ws-field="' + k + '" rows="' + (rows || 2) + '" maxlength="3000">' + esc(v) + '</textarea>' +
+      (iss.length ? '<ul class="ws-issues">' + iss.map(function (f) {
+        return '<li class="' + (f.level === 'rot' ? 'is-red' : 'is-yellow') + '">' + icon(f.level === 'rot' ? 'alert' : 'half') + '<span>„' + esc(f.quote) + '“: ' + esc(f.problem) + (f.suggestion ? ' ' + esc(t('q_suggest', { s: f.suggestion })) : '') + '</span></li>';
+      }).join('') + '</ul>' : '') + '</div>';
+  }
+  function wsSelect(k, value, list) {
+    list = list.indexOf(value) >= 0 || !value ? list : [value].concat(list);
+    return '<div class="ws-meta-f"><label for="ws-' + k + '">' + t('ws_' + k) + '</label><span class="ws-sel"><select id="ws-' + k + '" data-ws-field="' + k + '">' +
+      list.map(function (x) { return '<option' + (x === value ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>' + icon('chevron') + '</span></div>';
+  }
+  function wsMaskHtml(turn) {
+    var d = turn.result.draft, tk = d.ticket, ctx = S.ctx || {};
+    var prios = ctx.priorities || ['Blocker', 'High', 'Medium', 'Low'], countries = ctx.countries || [tk.country];
+    var ro = function (k) { return tk[k] ? '<div class="ws-meta-f"><span class="ws-meta-l">' + t('ws_' + k) + '</span><span class="ws-meta-v">' + esc(tk[k]) + '</span></div>' : ''; };
+    var refs = (tk.refs || []).length ? '<div class="ws-refs"><span class="ws-meta-l">' + t('ws_related') + '</span><ul>' + tk.refs.map(function (r) {
+      var u = safeUrl(r.url);
+      return '<li>' + (u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer" class="mono">' + esc(r.id) + '</a>' : '<span class="mono">' + esc(r.id) + '</span>') + (r.title ? ' ' + esc(r.title) : '') + '</li>';
+    }).join('') + '</ul></div>' : '';
+    var body = '<div class="ws-mask"><div class="ws-field ws-title"><div class="ws-label"><label for="ws-title">' + t('ws_title') + '</label></div><textarea id="ws-title" data-ws-field="title" rows="1" maxlength="120">' + esc(tk.title) + '</textarea></div>' +
+      '<div class="ws-meta">' + ro('stream') + ro('epic') + wsSelect('priority', tk.priority, prios) + wsSelect('country', tk.country, countries) + '</div>' +
+      WS_FIELDS.map(function (k) { return wsArea(turn, k, k === 'soll' ? 4 : k === 'links' ? 1 : 2); }).join('') + refs + '</div>';
+    var foot = '<div class="insp-foot ws-foot"><button type="button" class="btn" data-copy="' + turn.id + '">' + icon('copy') + '<span>' + t('ws_copy') + '</span></button>' +
+      '<button type="button" class="btn btn-primary" data-ws-test="' + turn.id + '"' + (d.ws.busy ? ' disabled' : '') + '>' + icon('flask') + '<span>' + t('ws_test') + '</span></button></div>';
+    if (!wide()) return '<section class="sec ws-inline">' + body + foot + '</section>';
+    return '<div class="insp-body in"><div class="insp-head glass is-row"><h2 id="ctx-title">' + t('ws_ticket') + '</h2></div>' + body + '</div>' + foot;
+  }
+  /** Ein Feld im Browser geändert: gilt sofort als Stand; Prüfung und nächste Frage kommen ohne KI vom Server. */
+  function wsEdit(turn, k, v) {
+    var d = wsOf(turn);
+    if (!d || d.ticket[k] === v) return;
+    d.ticket[k] = v; d.ws.changed = [];
+    d.ok = false; turn.ok = false; turn.tests = null;
+    wsCall(turn, '', true);
+  }
+  function wsSend(turn, text) {
+    var d = wsOf(turn);
+    if (!d || d.ws.busy) return;
+    d.ws.msgs.push({ role: 'user', text: text });
+    var ta = $('text'); if (ta) ta.value = '';
+    S.form.text = '';
+    wsCall(turn, text, false);
+  }
+  function wsCall(turn, text, quiet) {
+    var d = turn.result.draft, w = d.ws;
+    var hist = w.msgs.slice(-11, -1).map(function (m) { return { role: m.role, text: m.text }; });
+    if (!quiet) { w.busy = 'chat'; S.busy = true; paintTurn(turn); scrollEnd(); say(t('ws_writing')); }
+    return api('POST', '/anforderung/chat', { ticket: JSON.stringify(d.ticket), nachricht: text, verlauf: JSON.stringify(hist), frage: w.ask ? w.ask.field : '' }).then(function (res) {
+      var j = res.json || {};
+      if (j.error || !j.ticket) throw new Error(j.error || t('failed'));
+      j.ticket.refs = d.ticket.refs;
+      d.ticket = j.ticket; d.markup = j.markup; d.story = j.story; w.issues = j.issues || {}; w.ask = j.ask || null; w.changed = j.changed || [];
+      if (!quiet) {
+        if (j.changed && j.changed.length) { turn.ok = false; turn.tests = null; }
+        w.topic = !!j.new_topic;
+        w.msgs.push({ role: 'ai', text: [j.reply, j.ask ? j.ask.question : t('ws_done')].filter(Boolean).join(' ') });
+      }
+    }).catch(function (e) { if (!quiet) w.msgs.push({ role: 'ai', text: t('failed') + ': ' + msg(e) }); else toast(msg(e)); }).then(function () {
+      if (!quiet) { w.busy = false; S.busy = false; }
+      remember(turn);
+      var fx = document.activeElement && document.activeElement.id;
+      paintTurn(turn); drawInsp(); drawHist();
+      if (!quiet) { scrollEnd(); var lastAi = w.msgs[w.msgs.length - 1]; say(lastAi ? lastAi.text : ''); var tb = $('text'); if (tb) tb.focus({ preventScroll: true }); }
+      else if (fx && $(fx)) $(fx).focus({ preventScroll: true });
+      w.changed.forEach(function (k) { var el = $('wsf-' + k); if (el && el.scrollIntoView && !quiet) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+    });
+  }
+  /** Weiter zu Test: Kriterien aus dem Ticket schreiben lassen, dann steht die Anforderung als bestätigt auf der Seite Test. */
+  function wsToTest(turn) {
+    var d = wsOf(turn);
+    if (!d || d.ws.busy) return;
+    d.ws.busy = 'crit'; S.busy = true; paintTurn(turn); drawInsp(); say(t('ws_crit'));
+    api('POST', '/anforderung/kriterien', { ticket: JSON.stringify(d.ticket) }).then(function (res) {
+      var j = res.json || {};
+      if (j.error || !j.criteria) throw new Error(j.error || t('failed'));
+      d.criteria = j.criteria; d.markup = j.markup; d.story = j.story; d.title = d.ticket.title;
+      turn.ok = true; turn.tests = null; d.ws.busy = false;
+      remember(turn);
+    }).catch(function (e) { toast(msg(e)); }).then(function () {
+      d.ws.busy = false; S.busy = false;
+      if (turn.ok) nav('/test'); else { paintTurn(turn); drawInsp(); }
+    });
+  }
+
   // ---------- Seite Test ----------
 
   function kindName(k) { return t('kind_' + k); }
@@ -1137,7 +1253,7 @@
     var open = inspHtml();
     if (open || !wide()) return open;
     var turn = cur();
-    if (S.path === '/anforderung') return draftOf(turn) ? reqPanelHtml(turn) : '';
+    if (S.path === '/anforderung') return wsOf(turn) ? wsMaskHtml(turn) : draftOf(turn) ? reqPanelHtml(turn) : '';
     return S.turns.length || (S.preview && S.preview.items.length) ? panelHtml() : '';
   }
   // ---------- Zeichnen ----------
@@ -1291,7 +1407,8 @@
       clearInterval(timer);
       turn.state = turn.result ? 'done' : 'error';
       // Direkt als Anforderung gestartet: fehlen Angaben, fragt die App zuerst nach.
-      var qs = turn.result && turn.result.draft ? turn.result.draft.open_questions || [] : [];
+      var qs = turn.result && turn.result.draft && !turn.result.draft.ticket ? turn.result.draft.open_questions || [] : [];
+      if (turn.result && turn.result.draft) wsInit(turn.result.draft);
       if (qs.length) { turn.pending = turn.result; turn.clarify = { questions: qs.slice(0, 3), state: 'ask', answer: '' }; S.clarify = turn.id; }
       if (turn.result) remember(turn);
       setBusy(false);
@@ -1311,7 +1428,7 @@
     if (cl && text.length >= 2) { answerClarify(cl, text); return; }
     var now = cur(), req = S.path === '/anforderung';
     // Auf der Seite Anforderung ergänzt die Eingabe die laufende Anforderung, statt eine neue zu beginnen.
-    if (req && now && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } refine(now, text); return; }
+    if (req && now && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } if (wsOf(now)) wsSend(now, text); else refine(now, text); return; }
     if (text.length < 12) { hint(t('too_short'), true); var ta = $('text'); if (ta) ta.focus(); return; }
     if (!S.form.quellen.length) { hint(t('no_source'), true); return; }
     var turn = { id: ++S.seq, form: { text: text, modus: req ? 'wunsch' : 'pruefen', country: S.form.country, quellen: S.form.quellen.slice() }, state: 'run', step: 0, all: false };
@@ -1335,18 +1452,19 @@
     // Eine neue Fassung gilt erst nach erneutem Bestätigen; abgeleitete Tests der alten Fassung verfallen.
     tw.result = result; tw.form.modus = 'wunsch'; tw.ok = false; tw.tests = null;
     remember(tw);
-    drawHist(); paintTurn(tw); S.reqTab = 'krit'; drawInsp();
+    drawHist(); paintTurn(tw); S.reqTab = 'krit'; drawInsp(); setPlaceholder();
     var h = $('h-verdict-' + tw.id); if (h) h.focus({ preventScroll: true });
   }
   function setPlaceholder() {
     var ta = $('text'), req = S.path === '/anforderung';
-    if (ta) ta.placeholder = t(S.clarify ? 'placeholder_clarify' : req ? (cur() ? 'placeholder_refine' : 'placeholder_req') : cur() ? 'placeholder_next' : 'placeholder');
+    if (ta) ta.placeholder = t(S.clarify ? 'placeholder_clarify' : req ? (cur() ? (wsOf(cur()) ? 'ws_placeholder' : 'placeholder_refine') : 'placeholder_req') : cur() ? 'placeholder_next' : 'placeholder');
   }
   function makeWish(tw) {
     tw.wishing = true; S.busy = true; paintTurn(tw); drawInsp(); say(t('wish_running'));
     wishCall(tw, tw.details || '').then(function (res) {
       tw.wishing = false;
-      var qs = res.draft && res.draft.open_questions || [];
+      var qs = res.draft && !res.draft.ticket && res.draft.open_questions || [];
+      if (res.draft) wsInit(res.draft);
       if (qs.length && !tw.details) {
         tw.pending = res; tw.clarify = { questions: qs.slice(0, 3), state: 'ask', answer: '' }; S.clarify = tw.id;
         paintTurn(tw); setPlaceholder(); say(pl('clarify_intro', tw.clarify.questions.length));
@@ -1565,6 +1683,7 @@
     if (f) M.enter(f.children, { y: 4, stagger: 30 });
   }
   app.addEventListener('change', function (e) {
+    if (e.target.hasAttribute && e.target.hasAttribute('data-ws-field')) { var wc = cur(); if (wc) wsEdit(wc, e.target.getAttribute('data-ws-field'), String(e.target.value || '').trim()); return; }
     if (e.target.name === 'quelle') { readForm(); hint(t('hint_check')); }
   });
   app.addEventListener('mouseover', function (e) { light(e, true); });
@@ -1615,6 +1734,14 @@
       return;
     }
     if (el.hasAttribute('data-go') && el.tagName === 'BUTTON') { nav(el.getAttribute('data-go')); return; }
+    if (el.hasAttribute('data-ws-test')) { var wt = turnById(el.getAttribute('data-ws-test')); if (wt) wsToTest(wt); return; }
+    if (el.hasAttribute('data-ws-recheck')) {
+      var wr = turnById(el.getAttribute('data-ws-recheck')), wd = wr && wsOf(wr);
+      if (!wd) return;
+      wd.ws.topic = false;
+      nav('/abgleich'); S.form.text = [wd.ticket.ziel, wd.ticket.soll].filter(Boolean).join(' '); var tr = $('text'); if (tr) tr.value = S.form.text; submit();
+      return;
+    }
     if (el.hasAttribute('data-confirm')) {
       var tc0 = turnById(el.getAttribute('data-confirm'));
       if (!tc0 || !draftOf(tc0)) return;

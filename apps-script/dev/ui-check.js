@@ -207,23 +207,22 @@ function audit() {
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt die Quelle aus dem Beleg nicht'));
     // Schritt 2: der Knopf führt auf die Seite „Anforderungen formulieren“
     await page.locator('#main [data-as-wish]').first().click();
-    // Fehlen Angaben, fragt die App zuerst nach: Antwort über das Eingabefeld
-    await page.waitForSelector('[data-confirm], .clarify-q', { timeout: 8000 }).catch(() => note('js', ['.clarify'], tag, 'weder Rückfragen noch Entwurf'));
-    if (await page.$('.clarify-q')) {
-      await check(page, 'Rückfragen ' + tag);
-      await page.fill('#text', 'Damit die Filiale offene Restmengen nachbestellen kann. Heute wird erst bei vollständiger Lieferung gebucht. ' + EVIL);
-      await page.press('#text', 'Enter');
-    }
-    await page.waitForSelector('[data-confirm]', { timeout: 8000 }).catch(() => note('js', ['[data-confirm]'], tag, 'Anforderung wurde nicht gezeichnet'));
-    await page.waitForTimeout(1200);
+    // Ticket-Werkstatt: Gespräch links, Ticket als Maske; der Trichter fragt, die Antwort landet im Feld
+    await page.waitForSelector('.ws-chat', { timeout: 8000 }).catch(() => note('js', ['.ws-chat'], tag, 'Werkstatt wurde nicht gezeichnet'));
+    await page.waitForTimeout(900);
     if (!/#\/anforderung/.test(page.url())) note('js', ['#/anforderung'], tag, 'Anforderung steht nicht auf ihrer Seite');
-    await check(page, 'Anforderung ' + tag);
-    const crit = await page.locator('.is-crit').count();
-    if (!crit) note('js', ['.is-crit'], tag, 'Akzeptanzkriterien fehlen');
-    // Bestätigen bleibt auf der Seite, dann führt „Testfälle ableiten“ zur Spur
-    await page.click('#main [data-confirm]');
-    await page.waitForSelector('#main [data-go="/test"]', { timeout: 8000 }).catch(() => note('js', ['[data-go]'], tag, 'Nach dem Bestätigen fehlt „Testfälle ableiten“'));
-    await page.click('#main [data-go="/test"]');
+    await check(page, 'Werkstatt ' + tag);
+    if (await page.locator('.is-crit').count()) note('js', ['.is-crit'], tag, 'Akzeptanzkriterien gehören erst auf die Seite Test');
+    const asked = await page.locator('.ws-field.is-asked').count();
+    if (!asked) note('js', ['.ws-field.is-asked'], tag, 'kein Feld ist als gefragt markiert');
+    await page.fill('#text', 'Heute wird erst bei vollständiger Lieferung gebucht. ' + EVIL);
+    await page.press('#text', 'Enter');
+    await page.waitForFunction(() => document.querySelectorAll('.ws-ai').length >= 2 && !document.querySelector('.ws-chat .think'), null, { timeout: 8000 })
+      .catch(() => note('js', ['.ws-ai'], tag, 'Werkstatt antwortet nicht'));
+    await page.waitForTimeout(600);
+    await check(page, 'Werkstatt Antwort ' + tag);
+    // Weiter zu Test: Kriterien entstehen erst jetzt, die Spur steht auf der Seite Test
+    await page.locator('[data-ws-test]').first().click();
     await page.waitForSelector('[data-play-test]', { timeout: 8000 }).catch(() => note('js', ['[data-view]'], tag, 'Test-Seite wurde nicht gezeichnet'));
     await page.waitForTimeout(900);
     const spur = await page.evaluate(() => ({ k: document.querySelectorAll('.tr-n').length, t: document.querySelectorAll('[data-test]').length, hash: location.hash }));

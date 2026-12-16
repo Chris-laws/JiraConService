@@ -118,6 +118,10 @@ function newDraft_(fields) {
 function TicketWriter(llm) { this.llm = llm; this.priorities = SETTINGS.priorities; this.def = SETTINGS.default_priority; }
 /** examples (optional): Text ähnlicher, vorhandener Tickets als Vorbild für Stil und Aufbau. */
 TicketWriter.prototype.draft = function (text, country, examples) {
+  this.last = this.draft_(text, country, examples); // die Werkstatt (Werkstatt.gs) baut daraus das Ticket als Felder
+  return this.last;
+};
+TicketWriter.prototype.draft_ = function (text, country, examples) {
   text = String(text).split(/\s+/).filter(String).join(' ');
   if (this.llm.available && text.split(' ').length >= MIN_WORDS) {
     try {
