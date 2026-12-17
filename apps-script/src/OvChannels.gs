@@ -77,6 +77,16 @@ function ovChannels_(c, text, so, need, pre) {
   pre = pre || {};
   var soft = function (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; };
   var t0 = Date.now(), base = ovSearch_(c, text, so), ms = { base: Date.now() - t0 };
+  // Konsolidierung (17.12.2026): bei einem übersetzten deutschen Wunsch sucht der deutsche Originaltext zusätzlich; je Weg gilt der beste Rang
+  // beider Listen. Die englische Fassung bleibt Grundlage für Spur, Karte und Teile.
+  if (so.alt && so.alt !== text) {
+    try {
+      var alt = ovSearch_(c, so.alt, so);
+      ['lex', 'vec', 'card'].forEach(function (route) { base.lists[route] = ovMergeBest_([base.lists[route] || [], alt.lists[route] || []]); });
+      Object.keys(alt.no).forEach(function (k) { if (base.no[k] === undefined) base.no[k] = alt.no[k]; });
+    } catch (excA) { if (!(excA instanceof LlmUnavailable || excA instanceof SourceUnavailable)) throw excA; }
+    ms.alt = Date.now() - t0 - ms.base;
+  }
   // App: Wunsch-Karte und Zerlegung in einem gemeinsamen Aufruf statt nacheinander (spart Wartezeit)
   if (need.W && need.P && pre.card === undefined && pre.parts === undefined && c.llm.available) {
     var tg = Date.now();

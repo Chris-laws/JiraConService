@@ -7,7 +7,7 @@ const { createRuntime } = require('./runtime');
 let failed = 0;
 const pendingAsync = [];
 // Erkennt die beiden KI-Aufrufe der Anforderungsprüfung (Zerlegen, Abgleich), damit andere Fakes sie durchlassen.
-const RQ_PROMPT = /fachlichen? Teilanforderungen|Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält|Prüfe unabhängig, ob ein vorhandenes Ticket|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt/;
+const RQ_PROMPT = /fachlichen? Teilanforderungen|Prüfe, ob ein vorhandenes Ticket einen Wunsch schon enthält|Prüfe unabhängig, ob ein vorhandenes Ticket|Prüfe für jede Teilanforderung|Unten steht ein Wunsch an ein IT-Projekt|Übersetze den Wunsch ins Englische/;
 
 // Nur die Aufrufe, die Karten oder Prüffälle schreiben (die Messung ruft Gemini für das Urteil der App auf).
 const genPrompts = (w) => w.prompts.filter((p) => /Schreibe zu jedem eine Karte|Unten steht ein vorhandenes Ticket/.test(typeof p === 'string' ? p : p.prompt)).length;
@@ -665,6 +665,7 @@ test('Anforderungen: Gemini zerlegt in Teilanforderungen mit Merkmalen und urtei
     if (/:generateContent$/.test(url) && RQ_PROMPT.test(req.payload)) {
       const body = JSON.parse(req.payload), prompt = body.contents[0].parts[0].text;
       assert.strictEqual(body.generationConfig.thinkingConfig.thinkingBudget, 0, 'ohne Nachdenken (Wartezeit)');
+      if (/^Übersetze den Wunsch ins Englische/.test(prompt)) { assert.ok(!/max@firma\.at/.test(prompt), 'E-Mail-Adressen gehen nicht an die KI (Übersetzung)'); return reply({ english: '' }); }
       if (/Unten steht ein Wunsch an ein IT-Projekt/.test(prompt)) {
         assert.ok(!/max@firma\.at/.test(prompt), 'E-Mail-Adressen gehen nicht an die KI (Wunsch-Karte)');
         return reply({ request: 'Dispatcher needs holidays per country in the order proposal', object: 'Bestellvorschlag', keywords: ['Feiertag / holiday'] });

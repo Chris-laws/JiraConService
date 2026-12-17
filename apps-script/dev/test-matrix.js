@@ -133,6 +133,57 @@ module.exports = function (test) {
     assert.throws(() => w.rt.urteilGruende_(c, '  '), /DIAG_WUNSCH/);
   });
 
+  test('Sprache: Spracherkennung ohne KI; deutscher Wunsch wird übersetzt und zusätzlich mit dem Original gesucht, englischer läuft rein englisch', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer();
+    for (const de of ['Rabatt-Abverkäufe nur am Stichtag statt ganze Woche rausgerechnet', 'Bitte den Lieferschein in Polen anpassen und nicht mehr drucken', 'Die Maske soll nur für Filialen gelten']) assert.ok(rt.ragLooksGerman_(de), de);
+    for (const en of ['Discounted sales only on the cut off day instead of the whole week', 'Please adjust the delivery note in Poland', 'ADFCR-1557', '']) assert.ok(!rt.ragLooksGerman_(en), en);
+    assert.ok(!rt.ragLooksGerman_('Bitte ' + 'der und nicht '.repeat(400)), 'sehr langer Text (ganzes Ticket) wird nicht übersetzt');
+    const orig = c.llm.generate, seen = [];
+    let mode = 'ok';
+    c.llm.generate = function (prompt) {
+      if (/^Übersetze den Wunsch ins Englische/.test(prompt)) {
+        seen.push(prompt);
+        if (mode === 'down') throw new rt.LlmUnavailable('aus');
+        return JSON.stringify({ english: 'Please adjust the delivery note in Poland and stop printing it' });
+      }
+      return orig.apply(this, arguments);
+    };
+    const wish = 'Bitte den Lieferschein in Polen anpassen und nicht mehr drucken', queries = [], origSearch = c.retriever.search;
+    c.retriever.search = function (q) { queries.push(q); return origSearch.apply(this, arguments); };
+    let out = rt.ragAnalyse_(c, wish, 'pruefen', {});
+    assert.strictEqual(queries[0], 'Please adjust the delivery note in Poland and stop printing it', 'die Suche läuft auf Englisch: ' + JSON.stringify(queries));
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(out.search.translated, 'Please adjust the delivery note in Poland and stop printing it');
+    assert.strictEqual(out.query, wish, 'die Anzeige behält die Eingabe des Nutzers');
+    seen.length = 0; queries.length = 0;
+    out = rt.ragAnalyse_(c, 'Please adjust the delivery note in Poland and stop printing it', 'pruefen', {});
+    assert.strictEqual(seen.length, 0, 'Englisch: keine Übersetzung, kein zweiter Weg');
+    assert.strictEqual(out.search.translated, '');
+    assert.strictEqual(queries[0], 'Please adjust the delivery note in Poland and stop printing it');
+    out = rt.ragAnalyse_(c, wish, 'pruefen', { translate: false });
+    assert.strictEqual(seen.length, 0, 'translate:false schaltet sie ab (Messung)');
+    mode = 'down'; queries.length = 0;
+    out = rt.ragAnalyse_(c, wish, 'pruefen', {});
+    assert.strictEqual(queries[0], wish, 'Ausfall: die Suche nimmt den deutschen Text');
+    assert.strictEqual(out.search.translated, '');
+    assert.ok(/Übersetzung nicht möglich/.test(out.search.note), out.search.note);
+    assert.ok(out.hits.length >= 0 && out.query === wish, 'Ausfall der Übersetzung: die Suche läuft mit dem deutschen Text weiter');
+  });
+
+  test('Sprache: Konsolidierung führt die Ranglisten von englischer Übersetzung und deutschem Original zusammen (bester Rang je Ticket)', () => {
+    const w = rankWorld(), rt = w.rt, c = rt.buildContainer(), so = { sources: ['jira', 'confluence'], exclude: [] };
+    const en = rt.ovChannels_(c, 'delivery note Poland adjust', so, { W: false, P: false, B: false });
+    const de = rt.ovChannels_(c, 'Lieferschein Polen anpassen', so, { W: false, P: false, B: false });
+    const both = rt.ovChannels_(c, 'delivery note Poland adjust', Object.assign({ alt: 'Lieferschein Polen anpassen' }, so), { W: false, P: false, B: false });
+    for (const route of ['lex', 'vec', 'card']) {
+      const union = new Set(en.lists[route].concat(de.lists[route]));
+      assert.ok(both.lists[route].length >= en.lists[route].length, route);
+      assert.ok(both.lists[route].every((k) => union.has(k)), route + ': nur Treffer einer der beiden Suchen');
+      assert.ok(en.lists[route].every((k) => both.lists[route].indexOf(k) >= 0 || both.lists[route].length >= 200), route + ': nichts aus der englischen Liste geht verloren');
+    }
+    assert.ok(both.ms.alt >= 0, 'zweiter Suchweg gelaufen');
+  });
+
   test('Zerlege-Prompt: Gegensatz („nur X statt Y“) bleibt im Teil, der Wunschtext steht unverändert im Prompt', () => {
     const p = rt.rqSplitPrompt_('rabatt-abverkäufe nur am stichtag statt ganze woche rausgerechnet');
     assert.ok(/Gegensatz/.test(p) && /„statt“ oder „sondern“/.test(p));
