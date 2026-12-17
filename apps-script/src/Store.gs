@@ -141,12 +141,13 @@ DriveStore.prototype.read_ = function (name) {
   if (!(name in this.data)) {
     var t0 = Date.now(), f = this.file_(name), value = null;
     if (f) {
+      var raw;
       try {
-        var raw = f.getBlob().getDataAsString('UTF-8');
+        raw = f.getBlob().getDataAsString('UTF-8');
         PERF_.driveFiles += 1; PERF_.driveBytes += raw.length;
         value = JSON.parse(raw);
       } catch (e) {
-        throw new SourceUnavailable('Speicherdatei ' + name + ' ist nicht lesbar. Im Editor abgleichVoll ausführen.');
+        throw new SourceUnavailable('Speicherdatei ' + name + ' ist nicht lesbar (' + (raw === undefined ? 'Drive liefert sie nicht: ' + safeFetchMessage_(e) : raw.length ? 'Inhalt beschädigt, ' + raw.length + ' Zeichen' : 'Datei ist leer') + '). Im Editor abgleichVoll ausführen.');
       }
     }
     PERF_.driveMs += Date.now() - t0;
