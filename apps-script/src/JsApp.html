@@ -10,7 +10,7 @@
       and_list: ' und ', pt_none_found: 'Kein Ticket und keine Seite gefunden.', in_days: 'in {n} Tagen',
       stations: 'Sechs Stationen', st_merk: 'Merken', st_of: 'Station {i} von {n}', k_read: 'nur lesend', k_merk_vec: 'Jeder Abschnitt bekommt einen Fingerabdruck', k_merk_lex: 'Ohne Fingerabdruck, nur Stichwörter',
       k_ways: ['1 Suchweg', '{n} Suchwege gleichzeitig'], way_lex: 'Stichwörter', way_vec: 'Bedeutung', active: 'Aktiv', part: 'Teilanforderung', subpoint: 'Teilpunkt', fingerprint: 'Fingerabdruck', way: 'Suchweg',
-      sec_sources: 'Quellen', sec_parts: 'Teilanforderungen', sec_points: 'Teilpunkte', sec_ways: 'Suchwege', sec_hits: 'Treffer', top_sample: 'Beispieldaten', yesterday: 'Gestern', week: 'Letzte Woche',
+      sec_sources: 'Quellen', sec_parts: 'Teilanforderungen', sec_points: 'Teilpunkte', sec_ways: 'Suchwege', sec_hits: 'Treffer', top_sample: 'Beispieldaten', settings: 'Einstellungen', set_lang: 'Sprache', set_theme: 'Darstellung', set_light: 'Hell', set_dark: 'Dunkel', set_data: 'Datenstand', set_data_open: 'Datenstand öffnen', yesterday: 'Gestern', week: 'Letzte Woche',
       crit_gwt: ['1 Kriterium im Muster Gegeben, Wenn, Dann', '{n} Kriterien im Muster Gegeben, Wenn, Dann'], crit_n: ['1 Kriterium', '{n} Kriterien'],
       m_title: 'In {s} durchspielen (Nachbau)', m_play: 'Test abspielen', m_again: 'Noch einmal abspielen', m_busy: 'Läuft …', m_all: 'Alle Tests durchklicken', m_ok: 'Erwartung im Nachbau erfüllt: {s}',
       m_label: '{s} Maske (Nachbau)', m_clicked: 'durchgeklickt', m_entries: 'Einträge: {n}', m_missing: 'nicht zugeordnet', m_free: 'Freigeben', m_freed: 'Freigegeben', m_cancel: 'Stornieren', m_cancelled: 'Storniert',
@@ -98,7 +98,7 @@
       and_list: ' and ', pt_none_found: 'No ticket and no page found.', in_days: 'in {n} days',
       stations: 'Six stations', st_merk: 'Remember', st_of: 'Station {i} of {n}', k_read: 'read only', k_merk_vec: 'Every section gets a fingerprint', k_merk_lex: 'No fingerprint, keywords only',
       k_ways: ['1 search path', '{n} search paths at once'], way_lex: 'Keywords', way_vec: 'Meaning', active: 'Active', part: 'Sub-requirement', subpoint: 'Sub-point', fingerprint: 'Fingerprint', way: 'Search path',
-      sec_sources: 'Sources', sec_parts: 'Sub-requirements', sec_points: 'Sub-points', sec_ways: 'Search paths', sec_hits: 'Hits', top_sample: 'Sample data', yesterday: 'Yesterday', week: 'Last week',
+      sec_sources: 'Sources', sec_parts: 'Sub-requirements', sec_points: 'Sub-points', sec_ways: 'Search paths', sec_hits: 'Hits', top_sample: 'Sample data', settings: 'Settings', set_lang: 'Language', set_theme: 'Appearance', set_light: 'Light', set_dark: 'Dark', set_data: 'Data status', set_data_open: 'Open data status', yesterday: 'Yesterday', week: 'Last week',
       crit_gwt: ['1 criterion as Given, When, Then', '{n} criteria as Given, When, Then'], crit_n: ['1 criterion', '{n} criteria'],
       m_title: 'Play through in {s} (replica)', m_play: 'Play test', m_again: 'Play again', m_busy: 'Running …', m_all: 'Click through all tests', m_ok: 'Expectation met in the replica: {s}',
       m_label: '{s} screen (replica)', m_clicked: 'clicked through', m_entries: 'Entries: {n}', m_missing: 'not assigned', m_free: 'Release', m_freed: 'Released', m_cancel: 'Cancel', m_cancelled: 'Cancelled',
@@ -198,7 +198,7 @@
     form: { text: '', modus: 'pruefen', country: store.get('land', ''), quellen: ['jira', 'confluence'] } };
   var SHOWN = 4;
   // Drei Schritte für dieselbe Anforderung, dazu die Datenseite für die Verwaltung.
-  var PAGES = { '/abgleich': ['wissen', 'search'], '/anforderung': ['anforderung', 'draft'], '/test': ['test', 'flask'], '/daten': ['data', 'data'] };
+  var PAGES = { '/abgleich': ['wissen', 'search'], '/anforderung': ['anforderung', 'draft'], '/test': ['test', 'flask'], '/daten': ['data', 'data'], '/einstellungen': ['settings', 'gear'] };
   function pathOf(hash) { var p = String(hash || '').replace(/^#/, ''); return PAGES[p] && (p !== '/daten' || window.CAN_DATA) ? p : '/abgleich'; }
   /** Die Anforderung, an der gerade gearbeitet wird: alle drei Seiten zeigen sie. */
   /** Laufender Beitrag. In „Wissen finden“ der neueste; auf Anforderung und Test der zuletzt gewählte (ein Gespräch kann mehrere Ergebnisse haben). */
@@ -318,7 +318,9 @@
     return '<button type="button" class="icon-btn" data-side-toggle aria-controls="side" aria-expanded="' + open + '" aria-label="' + t(open ? 'side_close' : 'side_open') + '">' + icon('panel') + '</button>' +
       '<div class="brand"><img src="' + esc(MARK_SRC) + '" alt="" width="36" height="36"><span>' + esc(window.APP_NAME || '') + '</span></div>' +
       '<span class="crumb">' + t(PAGES[S.path][0]) + '</span><span class="grow"></span>' +
-      (S.ctx && S.ctx.sample ? '<span class="fine top-note">' + t('top_sample') + '</span>' : '') +
+      '<div class="seg seg-lang" id="lang" role="group" aria-label="Sprache · Language">' + ['de', 'en'].map(function (l) {
+        return '<button type="button" class="seg-btn" data-lang="' + l + '" lang="' + l + '" aria-pressed="' + (S.lang === l) + '" title="' + (l === 'de' ? 'Deutsch' : 'English') + '">' + l.toUpperCase() + '</button>';
+      }).join('') + '</div>' +
       '<button type="button" class="icon-btn" data-theme-toggle id="theme" aria-label="' + t(dark ? 'theme_light' : 'theme_dark') + '">' + icon(dark ? 'sun' : 'moon') + '</button>';
   }
   function sideHtml() {
@@ -326,8 +328,9 @@
       var n = t(PAGES[p][0]);
       return '<a href="#' + p + '" aria-label="' + n + '" title="' + n + '"' + (S.path === p ? ' aria-current="page"' : '') + '>' + icon(PAGES[p][1]) + '<span class="lbl">' + n + '</span></a>';
     };
-    // Der Fuß steht wie im Mockup klein unter dem Verlauf; dort liegt für Berechtigte der Weg zu den Daten.
-    var foot = window.CAN_DATA ? '<p class="side-foot"><a href="#/daten"' + (S.path === '/daten' ? ' aria-current="page"' : '') + ' title="' + t('data') + '">' + icon('data') + '<span class="lbl">' + t('data') + '</span></a></p>' : '';
+    // Unten links die Einstellungen des Nutzers (Chris 17.12.2026); der Datenstand liegt für Berechtigte dort.
+    var on = S.path === '/einstellungen' || S.path === '/daten';
+    var foot = '<p class="side-foot"><a href="#/einstellungen"' + (on ? ' aria-current="page"' : '') + ' title="' + t('settings') + '">' + icon('gear') + '<span class="lbl">' + t('settings') + '</span></a></p>';
     return '<button type="button" class="new-btn" data-new aria-label="' + t('fresh') + '" title="' + t('fresh') + '">' + icon('plus') + '<span class="lbl">' + t('fresh') + '</span></button>' +
       '<nav class="nav" id="nav" aria-label="' + t('nav') + '">' + ['/abgleich', '/anforderung', '/test'].map(item).join('') + '</nav>' +
       '<section class="hist" aria-labelledby="h-hist"><h2 id="h-hist">' + t('history') + '</h2><div id="hist">' + histHtml() + '</div></section>' + foot;
@@ -1116,6 +1119,19 @@
     return '<section class="sec">' + secHead('layers', t('coverage')) + '<div class="vg"><table class="vg-table is-mx"><thead><tr><th scope="col">' + t('criterion') + '</th><th scope="col">' + kindName('Normalfall') + '</th><th scope="col">' + kindName('Grenzfall') + '</th><th scope="col">' + kindName('Fehlerfall') + '</th><th scope="col">' + t('state') + '</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>' +
       '<section class="sec">' + secHead('flask', t('col_tests')) + '<div class="vg"><table class="vg-table is-mx is-tl"><thead><tr><th scope="col">' + t('test') + '</th><th scope="col">' + t('kind') + '</th><th scope="col">' + t('criterion') + '</th><th scope="col">' + t('expected') + '</th></tr></thead><tbody>' + list + '</tbody></table></div></section>';
   }
+  /** Einstellungen des Nutzers: Sprache und Darstellung, für Berechtigte der Weg zum Datenstand. Alles bleibt in diesem Browser. */
+  function settingsHtml() {
+    var dark = document.documentElement.dataset.theme === 'dark';
+    var seg = function (attr, items) {
+      return '<div class="seg" role="group">' + items.map(function (x) { return '<button type="button" class="seg-btn" ' + attr + '="' + x[0] + '" aria-pressed="' + x[2] + '"' + (x[3] ? ' lang="' + x[3] + '"' : '') + '>' + x[1] + '</button>'; }).join('') + '</div>';
+    };
+    var row = function (label, ctl) { return '<div class="set-row"><span class="set-l">' + label + '</span><div class="set-v">' + ctl + '</div></div>'; };
+    var rows = row(t('set_lang'), seg('data-lang', [['de', 'Deutsch', S.lang === 'de', 'de'], ['en', 'English', S.lang === 'en', 'en']])) +
+      row(t('set_theme'), seg('data-theme-set', [['light', icon('sun') + '<span>' + t('set_light') + '</span>', !dark], ['dark', icon('moon') + '<span>' + t('set_dark') + '</span>', dark]])) +
+      (window.CAN_DATA ? row(t('set_data'), '<a class="btn btn-s" href="#/daten">' + icon('data') + '<span>' + t('set_data_open') + '</span></a>') : '');
+    return '<div class="stage" id="stage"><div class="scroll" id="scroll"><div class="col set-col"><h1 class="set-h" tabindex="-1" id="h-settings">' + t('settings') + '</h1>' +
+      '<div class="set-list">' + rows + '</div></div></div></div>';
+  }
   function testHtml() {
     var turn = cur(), d = draftOf(turn), ts = turn && turn.tests;
     var hero = function (h, b) {
@@ -1429,7 +1445,7 @@
   }
   /** Inhalt der rechten Seite: geöffneter Treffer oder Entwurf, sonst im breiten Fenster die Quellenansicht. */
   function rightHtml() {
-    if (S.fatal || S.path === '/daten' || S.path === '/test') return '';
+    if (S.fatal || S.path === '/daten' || S.path === '/test' || S.path === '/einstellungen') return '';
     var open = inspHtml();
     if (open || !wide()) return open;
     var turn = cur();
@@ -1445,7 +1461,7 @@
       return '<div class="stage"><div class="scroll"><div class="col"><div class="phead"><h1>' + esc(window.APP_NAME || '') + '</h1></div><div class="note is-error" role="alert">' + icon('alert') + '<div><p><b>' + t('failed') + '</b></p><p>' + esc(S.fatal) + '</p></div></div>' +
         '<p style="margin-top:14px"><button type="button" class="btn" data-reload>' + icon('refresh') + '<span>' + t('retry') + '</span></button></p></div></div></div>';
     }
-    return S.path === '/daten' ? dataHtml() : S.path === '/anforderung' ? reqHtml() : S.path === '/test' ? testHtml() : matchHtml();
+    return S.path === '/daten' ? dataHtml() : S.path === '/einstellungen' ? settingsHtml() : S.path === '/anforderung' ? reqHtml() : S.path === '/test' ? testHtml() : matchHtml();
   }
 
   function pills(instant) {
@@ -1897,6 +1913,13 @@
     if (!el) return;
     if (el.classList.contains('skip')) { e.preventDefault(); var mm = $('main'); if (mm) mm.focus(); return; }
     if (el.hasAttribute('data-lang')) { readForm(); S.lang = el.getAttribute('data-lang') === 'en' ? 'en' : 'de'; store.set('lang', S.lang); drawAll(); var l = document.querySelector('[data-lang="' + S.lang + '"]'); if (l) l.focus(); return; }
+    if (el.hasAttribute('data-theme-set')) {
+      var want = el.getAttribute('data-theme-set') === 'dark' ? 'dark' : 'light';
+      if (document.documentElement.dataset.theme !== want) M.morph(function () { document.documentElement.dataset.theme = want; }, { type: 'theme' });
+      store.set('theme', want); drawAll();
+      var back = document.querySelector('[data-theme-set="' + want + '"]'); if (back) back.focus();
+      return;
+    }
     if (el.hasAttribute('data-theme-toggle')) {
       var next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       M.morph(function () { document.documentElement.dataset.theme = next; }, { type: 'theme' });
