@@ -180,7 +180,7 @@ function audit() {
       const args = JSON.parse(route.request().postData() || '[]');
       if (args[1] !== '/abgleich/folge') return route.continue();
       const tk = JSON.parse(args[2].tickets[0])[0] || { id: 'X-1', source: 'jira' };
-      const json = { neu: false, antwort: 'Das steht in ' + tk.id + '. ' + EVIL, belege: [{ id: tk.id, source: tk.source, url: 'javascript:alert(1)', title: EVIL, quote: 'Zitat ' + EVIL }] };
+      const json = { neu: false, antwort: 'Das steht in ' + tk.id + '. ' + EVIL, belege: [{ id: tk.id, source: tk.source, url: 'javascript:alert(1)', title: EVIL, quote: '<p>Zitat<br>zweite&nbsp;Zeile &amp; mehr</p>h3. Titel ' + EVIL }] };
       route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result: JSON.stringify({ json, status: 200 }) }) });
     });
     const turns0 = await page.locator('.turn').count();
@@ -189,6 +189,15 @@ function audit() {
     await page.waitForSelector('.fu .fu-proof blockquote', { timeout: 8000 }).catch(() => note('js', ['.fu'], tag, 'Folgefrage ohne Antwort mit Beleg'));
     if ((await page.locator('.turn').count()) !== turns0) note('js', ['.fu'], tag, 'Folgefrage hat eine neue Suche gestartet');
     if (await page.locator('.fu a[href^="javascript"]').count()) note('js', ['.fu-proof'], tag, 'unsicherer Link im Beleg');
+    const bq = await page.locator('.fu-proof blockquote').first().innerText().catch(() => '');
+    if (/<br|<p>|&nbsp;|&amp;|h3\./.test(bq) || !/zweite Zeile & mehr/.test(bq)) note('js', ['.fu-proof'], tag, 'Zitat zeigt HTML- oder Wiki-Reste: ' + bq.slice(0, 80));
+    // „@suche …“ startet nach einem Ergebnis eine neue Suche, die unter das Gespräch kommt
+    await page.fill('#text', '@Suche Bestellvorschlag Feiertage Wareneingang Teillieferungen');
+    await page.click('#composer button[type=submit]');
+    await page.waitForFunction((n) => document.querySelectorAll('.turn').length === n + 1 && !document.querySelector('.think'), turns0, { timeout: 8000 })
+      .catch(() => note('js', ['@suche'], tag, '„@suche“ startet keine neue Suche'));
+    const lastQ = await page.locator('.turn > .q .q-bubble').last().innerText().catch(() => '');
+    if (/@suche/i.test(lastQ)) note('js', ['@suche'], tag, 'Markierung steht noch in der Anfrage');
     await check(page, 'Folgefrage ' + tag);
     await page.unroute('**/api');
     // Aufteilung nach Stream: zwei neue Teile in verschiedenen Streams, Vorschlag im Chat, ein Teil-Ticket einzeln prüfen
@@ -277,14 +286,14 @@ function audit() {
       await page.goto(base, { waitUntil: 'networkidle' });
       await page.waitForSelector('#composer');
       const seen = new Set();
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 24; i++) { // der Verlauf in der Seitenleiste hat inzwischen mehr Einträge
         await page.keyboard.press('Tab');
         seen.add(await page.evaluate(() => { const a = document.activeElement; const s = getComputedStyle(a); const lab = a.closest('label');
           const ring = s.outlineStyle !== 'none' || (lab && [...lab.querySelectorAll('span'), lab].some((x) => getComputedStyle(x).outlineStyle !== 'none'));
           return (a.name || a.id || a.className || a.tagName) + (ring ? '' : ' OHNE-RING'); }));
       }
       for (const need of ['text', 'quelle']) if (![...seen].some((x) => x.startsWith(need))) note('a11y', ['tab'], tag, 'mit Tab nicht erreichbar: ' + need);
-      [...seen].filter((x) => / OHNE-RING$/.test(x)).forEach((x) => note('a11y', ['focus'], tag, 'kein Fokusring: ' + x));
+      [...seen].filter((x) => / OHNE-RING$/.test(x) && !/^BODY /.test(x)).forEach((x) => note('a11y', ['focus'], tag, 'kein Fokusring: ' + x));
     }
     await ctx.close();
   }
