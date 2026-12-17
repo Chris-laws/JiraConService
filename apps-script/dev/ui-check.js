@@ -199,8 +199,10 @@ function audit() {
     await check(page, 'Aufteilung ' + tag);
     if (w === 1440 && theme === 'light' && lang !== 'en' && process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/aufteilung-1440.png', fullPage: false });
     if (w === 375 && theme === 'dark' && lang !== 'en' && process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/aufteilung-375-dunkel.png', fullPage: false });
+    const turnsBefore = await page.locator('.turn').count();
     await page.locator('#main [data-split]').first().click();
-    await page.waitForFunction(() => { const h = document.querySelector('[id^=h-verdict]'); return h && !document.querySelector('.split-plan') && !document.querySelector('.think'); }, null, { timeout: 8000 })
+    // Das Teil-Ticket wird als eigener Beitrag unter das Gespräch gehängt; der Vorschlag darüber bleibt stehen
+    await page.waitForFunction((n) => { const ts = document.querySelectorAll('.turn'); const last = ts[ts.length - 1]; return ts.length === n + 1 && last.querySelector('[id^=h-verdict]') && !last.querySelector('.split-plan') && !document.querySelector('.think'); }, turnsBefore, { timeout: 8000 })
       .catch(() => note('js', ['[data-split]'], tag, 'Teil-Ticket startet keine eigene Prüfung'));
     // Wunsch: erst prüfen, dann per Knopf in derselben Antwort zum Wunsch machen (Stream, Entwurf, Vorbilder)
     await page.fill('#text', 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben ' + EVIL +
@@ -221,7 +223,7 @@ function audit() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt die Quelle aus dem Beleg nicht'));
     // Schritt 2: der Knopf führt auf die Seite „Anforderungen formulieren“
-    await page.locator('#main [data-as-wish]').first().click();
+    await page.locator('#main [data-as-wish]').last().click();
     // Ticket-Werkstatt: Gespräch links, Ticket als Maske; der Trichter fragt, die Antwort landet im Feld
     await page.waitForSelector('.ws-chat', { timeout: 8000 }).catch(() => note('js', ['.ws-chat'], tag, 'Werkstatt wurde nicht gezeichnet'));
     await page.waitForTimeout(900);

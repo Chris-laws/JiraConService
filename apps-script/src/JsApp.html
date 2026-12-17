@@ -201,7 +201,11 @@
   var PAGES = { '/abgleich': ['wissen', 'search'], '/anforderung': ['anforderung', 'draft'], '/test': ['test', 'flask'], '/daten': ['data', 'data'] };
   function pathOf(hash) { var p = String(hash || '').replace(/^#/, ''); return PAGES[p] && (p !== '/daten' || window.CAN_DATA) ? p : '/abgleich'; }
   /** Die Anforderung, an der gerade gearbeitet wird: alle drei Seiten zeigen sie. */
-  function cur() { return S.turns[S.turns.length - 1] || null; }
+  /** Laufender Beitrag. In „Wissen finden“ der neueste; auf Anforderung und Test der zuletzt gewählte (ein Gespräch kann mehrere Ergebnisse haben). */
+  function cur() {
+    var f = S.path !== '/abgleich' && S.focus ? turnById(S.focus) : null;
+    return f || S.turns[S.turns.length - 1] || null;
+  }
   function lvl(v) { return v === 'duplicate' || v === 'similar' ? v : 'new'; }
   /** Der Entwurf zählt erst, wenn keine Rückfrage mehr offen ist. */
   function draftOf(turn) { return turn && turn.result && turn.result.draft && !turn.wishing && (!turn.clarify || turn.clarify.state === 'done') ? turn.result.draft : null; }
@@ -270,10 +274,11 @@
     var f = turn.form, r = turn.result, key = caseKey(f.text);
     var list = history().filter(function (x) { return x.text !== key; });
     list.unshift({ text: key, full: f.text, modus: f.modus, country: f.country, quellen: f.quellen, level: r && r.verdict ? lvl(r.verdict.level) : 'new', at: Date.now(), result: r || null,
-      ok: !!turn.ok, details: turn.details || '', tests: turn.tests && turn.tests.state === 'done' ? turn.tests : null });
+      ok: !!turn.ok, details: turn.details || '', tests: turn.tests && turn.tests.state === 'done' ? turn.tests : null,
+      follow: (turn.follow || []).filter(function (x) { return x.state === 'done'; }).slice(-10).map(function (x) { return { q: x.q, state: 'done', antwort: x.antwort, belege: (x.belege || []).slice(0, 4) }; }) });
     list = list.slice(0, 30);
     // Ergebnisse nur bei den neuesten 12 aufheben; reicht der Platz nicht, ohne Ergebnisse speichern
-    list.forEach(function (x, i) { if (i >= 12) { x.result = null; x.tests = null; } });
+    list.forEach(function (x, i) { if (i >= 12) { x.result = null; x.tests = null; x.follow = null; } });
     try { localStorage.setItem('verlauf', JSON.stringify(list)); }
     catch (e) { list.forEach(function (x) { x.result = null; x.tests = null; }); store.set('verlauf', JSON.stringify(list)); }
   }
@@ -449,7 +454,7 @@
     var turn = { id: ++S.seq, form: { text: tk.text, modus: tw.form.modus, country: tw.form.country || S.form.country, quellen: tw.form.quellen.slice() }, state: 'run', step: 0, all: false };
     S.busy = true;
     S.focus = turn.id; S.insp = null; S.preview = null; S.clarify = 0; S.reqTab = 'krit'; previewSeq++;
-    M.morph(function () { S.turns = [turn]; drawMain(); }, { type: 'dock' });
+    M.morph(function () { addTurn(turn); }, { type: 'dock' });
     drawInsp(); drawHist();
     runTurn(turn);
   }
@@ -1181,6 +1186,7 @@
     }).catch(function (e) { f.state = 'error'; f.error = msg(e); }).then(function () {
       setBusy(false);
       if (f.state === 'new') { list.splice(list.indexOf(f), 1); paintFollow(turn); startSearch(text); return; }
+      if (f.state === 'done') remember(turn);
       paintFollow(turn); scrollEnd(); say(f.state === 'done' ? f.antwort : t('failed'));
       var tb = $('text'); if (tb) tb.focus({ preventScroll: true });
     });
@@ -1565,6 +1571,13 @@
     if (!req && now && now.state === 'done' && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } followAsk(now, text); return; }
     startSearch(text);
   }
+  /** Ein Gespräch wächst nur an: neue Suchen kommen unter die bisherigen. „Neue Anfrage“ leert es. Auf Anforderung beginnt eine neue Anfrage neu. */
+  function addTurn(turn) {
+    if (S.path === '/abgleich') S.turns.push(turn); else S.turns = [turn];
+    if (S.turns.length > 20) S.turns = S.turns.slice(-20);
+    drawMain();
+    var el = $('turn-' + turn.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
   function startSearch(text) {
     var req = S.path === '/anforderung';
     if (text.length < 12) { hint(t('too_short'), true); var ta = $('text'); if (ta) { ta.value = text; ta.focus(); } S.form.text = text; return; }
@@ -1573,7 +1586,7 @@
     S.form.text = '';
     S.busy = true;
     S.focus = turn.id; S.insp = null; S.preview = null; S.clarify = 0; S.reqTab = 'krit'; previewSeq++;
-    M.morph(function () { S.turns = [turn]; drawMain(); }, { type: 'dock' }).then(function () { var ta = $('text'); if (ta) ta.focus(); });
+    M.morph(function () { addTurn(turn); }, { type: 'dock' }).then(function () { var ta = $('text'); if (ta) ta.focus(); });
     drawInsp(); drawHist();
     runTurn(turn);
   }
@@ -1860,7 +1873,7 @@
       if (r.result && r.result.verdict) {
         var f = S.form;
         S.turns = [{ id: ++S.seq, form: { text: f.text, modus: r.modus === 'wunsch' ? 'wunsch' : 'pruefen', country: f.country, quellen: f.quellen.slice() }, state: 'done', result: r.result, error: '', all: false,
-          ok: !!r.ok, details: r.details || '', tests: r.tests || null }];
+          ok: !!r.ok, details: r.details || '', tests: r.tests || null, follow: Array.isArray(r.follow) ? r.follow : [] }];
         S.form.text = '';
         M.morph(function () { nav(el.getAttribute('data-go')); }, { type: 'dock' }).then(function () { var h = $('h-verdict-' + S.seq); if (h) h.focus({ preventScroll: true }); });
         return;
@@ -1919,6 +1932,7 @@
     if (el.hasAttribute('data-as-wish')) {
       var tw = turnById(el.getAttribute('data-as-wish'));
       if (!tw || S.busy || !tw.result) return;
+      S.focus = tw.id;
       toReq(tw);
       return;
     }
