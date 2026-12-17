@@ -4289,7 +4289,10 @@ var RQ_SPLIT_PROMPT_ = 'Bestimme zuerst den Hauptgegenstand des Wunsches in "mai
   'heutigen Zustands ist keine Teilanforderung. ' +
   'Eine Begründung („damit …“) gehört zur Teilanforderung davor, ebenso ein Nebensatz („indem …“, „wobei …“). Ein Gegensatz ' +
   '(„nur X statt Y“, „nicht X, sondern Y“, „statt …“) bleibt vollständig im Satz der Teilanforderung, die er betrifft; kürze nie so, ' +
-  'dass der Teil nach „statt“ oder „sondern“ fehlt, denn er unterscheidet diesen Wunsch von dem allgemeinen. Ausnahmen (z. B. ein ' +
+  'dass der Teil nach „statt“ oder „sondern“ fehlt, denn er unterscheidet diesen Wunsch von dem allgemeinen. Ein Satz, der EINE Änderung ' +
+  'beschreibt, bleibt EIN Teil, auch wenn er ein Ziel („auf …“, „to …“), einen Ersatz („statt …“, „instead of …“), eine Quelle oder einen Geltungsbereich ' +
+  '(„für …“, „for …“) nennt: Das sind Angaben zu derselben Änderung, keine eigenen Teilanforderungen. Neue Teile entstehen nur für verschiedene ' +
+  'Funktionen oder Änderungen am Gegenstand. Ausnahmen (z. B. ein ' +
   'Nummernkreis), Bedingungen und was unverändert bleiben soll sind keine eigenen Teilanforderungen, sondern gehören in constraints der ' +
   'Teilanforderung, die sie betreffen. Formuliere jede als kurzen Satz in den ' +
   'Worten des Wunsches und bestimme ihre Merkmale: object = Geschäftsobjekt (z. B. Bestellvorschlag), process = fachlicher Prozess ' +
