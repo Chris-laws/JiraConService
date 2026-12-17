@@ -319,6 +319,9 @@
       '<div class="brand"><img src="' + esc(MARK_SRC) + '" alt="" width="36" height="36"><span>' + esc(window.APP_NAME || '') + '</span></div>' +
       '<span class="crumb">' + t(PAGES[S.path][0]) + '</span><span class="grow"></span>' +
       (S.ctx && S.ctx.sample ? '<span class="fine top-note">' + t('top_sample') + '</span>' : '') +
+      '<div class="seg seg-lang" id="lang" role="group" aria-label="Sprache · Language">' + ['de', 'en'].map(function (l) {
+        return '<button type="button" class="seg-btn" data-lang="' + l + '" lang="' + l + '" aria-pressed="' + (S.lang === l) + '" title="' + (l === 'de' ? 'Deutsch' : 'English') + '">' + l.toUpperCase() + '</button>';
+      }).join('') + '</div>' +
       '<button type="button" class="icon-btn" data-theme-toggle id="theme" aria-label="' + t(dark ? 'theme_light' : 'theme_dark') + '">' + icon(dark ? 'sun' : 'moon') + '</button>';
   }
   function sideHtml() {

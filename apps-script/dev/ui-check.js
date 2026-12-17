@@ -159,6 +159,7 @@ function audit() {
     await page.goto(base, { waitUntil: 'networkidle' });
     await page.waitForSelector('#composer', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Startseite wurde nicht gezeichnet'));
     await check(page, 'Start ' + tag);
+    if ((await page.locator('#top [data-lang], header [data-lang], [data-lang]').count()) !== 2) note('js', ['[data-lang]'], tag, 'Umschalter Deutsch/Englisch fehlt in der Kopfzeile');
     // Freier Chat: die erste Nachricht ohne @suche geht an Gemini, keine Suche; schlägt Gemini eine Suche vor, gibt es den Knopf dafür
     await page.route('**/api', (route) => {
       const args = JSON.parse(route.request().postData() || '[]');
