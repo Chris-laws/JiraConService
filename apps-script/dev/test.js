@@ -1481,7 +1481,7 @@ test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beant
   const { evalWorld } = require('./eval');
   const w = evalWorld();
   const inner = w.rt.buildContainer, prompts = [];
-  let folge = true, searches = 0, answer = null;
+  let folge = true, searches = 0, answer = null, chatOut = { art: 'ticket', antwort: '', suche: '' };
   w.rt.buildContainer = () => {
     const c = inner();
     const search = c.retriever.search.bind(c.retriever);
@@ -1489,6 +1489,7 @@ test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beant
     c.llm = { available: true, generate: (prompt) => {
       prompts.push(prompt);
       if (/Bezieht sie sich auf dieses Ergebnis/.test(prompt)) return JSON.stringify({ folge });
+      if (/Du bist der Assistent von LidlAlign/.test(prompt)) return typeof chatOut === 'string' ? chatOut : JSON.stringify(chatOut);
       if (/Prüfe für jede Aussage/.test(prompt)) return JSON.stringify({ items: [{ claim: 1, support: 'ja' }] });
       return answer(prompt);
     } };
@@ -1516,11 +1517,31 @@ test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beant
   folge = false; prompts.length = 0;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ frage: 'Ich brauche etwas ganz anderes für Leergut' }))), { neu: true });
   assert.ok(!prompts.some((x) => /Beantworte die Frage/.test(x)));
-  // direkt: ohne Einordnung immer eine Frage zum Ergebnis (Nachricht ohne „@suche“)
-  folge = false; prompts.length = 0;
+  // Gesprächsweg (direkt): Gemini entscheidet frei, ohne die Einordnung neu/Folge
+  prompts.length = 0; chatOut = { art: 'ticket', antwort: '', suche: '' };
   const dir = ask({ direkt: true });
   assert.strictEqual(dir.neu, false, JSON.stringify(dir));
-  assert.ok(!prompts.some((x) => /Bezieht sie sich auf dieses Ergebnis/.test(x)), 'keine Einordnung');
+  assert.ok(dir.art === 'ticket' && /Antwort zum Ergebnis/.test(dir.antwort) && dir.belege.length >= 1, JSON.stringify(dir));
+  assert.ok(!prompts.some((x) => /Bezieht sie sich auf dieses Ergebnis/.test(x)), 'keine Einordnung neu/Folge');
+  const chatPrompt = prompts.filter((x) => /Du bist der Assistent von LidlAlign/.test(x))[0];
+  assert.ok(/Nutzer: Gibt es das schon/.test(chatPrompt) && /Wie meinst du das andere Ticket/.test(chatPrompt) && /Gezeigte Tickets und Seiten: [^\n]*„/.test(chatPrompt), chatPrompt.slice(-700));
+  // frei plaudern, auch ganz ohne Ergebnis
+  chatOut = { art: 'frei', antwort: 'Hallo! Mir geht es gut. Wobei kann ich helfen?', suche: '' };
+  prompts.length = 0; searches = 0;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ direkt: true, frage: 'hi wie gehts dir', tickets: [], verlauf: [] }))),
+    { antwort: 'Hallo! Mir geht es gut. Wobei kann ich helfen?', belege: [], neu: false, art: 'frei', vorschlag: '' });
+  assert.strictEqual(searches, 0); assert.ok(!prompts.some((x) => /Beantworte die Frage/.test(x)), 'frei: kein Beleg-Weg');
+  // braucht Firmenwissen: Suche vorschlagen, nicht selbst suchen
+  chatOut = { art: 'suche', antwort: 'Dazu müsste ich suchen.', suche: 'Safety Stock je Filiale für Obst' };
+  const sg = ask({ direkt: true, frage: 'Gibt es etwas zu Safety Stock bei Obst?' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(sg)), { antwort: 'Dazu müsste ich suchen.', belege: [], neu: false, art: 'suche', vorschlag: 'Safety Stock je Filiale für Obst' });
+  // Ticketfrage ohne gezeigte Tickets wird zur Suche
+  chatOut = { art: 'ticket', antwort: '', suche: '' };
+  assert.strictEqual(ask({ direkt: true, tickets: [] }).art, 'suche');
+  // kaputte Antwort: neu (die Oberfläche sucht wie bisher)
+  chatOut = 'kein JSON';
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ direkt: true }))), { neu: true });
+  chatOut = { art: 'ticket', antwort: '', suche: '' };
   folge = true;
   // unbekannte Tickets, keine Tickets, kaputte Einordnung, keine KI
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ tickets: [{ id: 'ADF-99999', source: 'jira' }] }))), { neu: true });
