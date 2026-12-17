@@ -5205,10 +5205,20 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       var wBy = {}, rank = { identisch: 2, teilweise: 1, fehlt: 0 };
       wRes.forEach(function (w) { wBy[w.k] = w; });
       // beste Abdeckung zuerst: sie trägt die Teil-Urteile
+      // Gleichstand (17.12.2026): das Ticket weiter vorn in der Trefferliste zuerst, ein abgelehntes oder als Duplikat geschlossenes zuletzt
+      var place = function (w) { for (var n = 0; n < hits.length; n++) if (hits[n] && hits[n].id === w.row.doc_id && hits[n].source === w.row.source) return n; return 999; };
+      var closedW = function (w) { var x = implStatus_(w.row); return x && (x.state === 'abgelehnt' || x.state === 'duplikat') ? 1 : 0; };
       var good = wRes.filter(function (w) { return w.ctx; }).sort(function (a, b) {
         var sc = function (w) { return w.parts.reduce(function (x, q) { return x + rank[q.v]; }, 0); };
-        return sc(b) - sc(a);
+        return sc(b) - sc(a) || closedW(a) - closedW(b) || place(a) - place(b);
       });
+      // Die ersten zwei Jira-Treffer der Suche fliegen nicht allein wegen einer Gegenprobe heraus (Dissens): sie bleiben, aber höchstens „teilweise“
+      var topKey = {};
+      wTop.forEach(function (r) { topKey[r.source + ':' + r.doc_id] = true; });
+      var soften = function (g) {
+        g.parts.forEach(function (q) { if (q.v === 'identisch') q.v = 'teilweise'; });
+        g.dup = false; g.kept = true; g.soft = true;
+      };
       var dupT = good.filter(function (g) {
         var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
         // meldet die erste Prüfung „Duplikat“ und zugleich einen Zusatz, widerspricht sie sich: nie „gibt es schon“ (Paket y)
@@ -5222,7 +5232,8 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
           wDenied = dupT.row.doc_id;
           // abgelehnt: bleibt nur teilweise, wenn derselbe Zusammenhang und dieselbe konkrete Funktion bestätigt sind (Belege aus der
           // ersten Prüfung); anderer Zusammenhang oder andere Funktion: die Quelle fällt ganz weg (gemeinsamer Gegenstand allein reicht nicht)
-          if (wAgain && (wAgain.ctx !== true || wAgain.fn !== true)) { dupT.ctx = false; dupT.ctx2 = true; wCtxNo.push(dupT.row.doc_id); }
+          if (wAgain && wAgain.ctx === true && wAgain.fn !== true && topKey[dupT.row.source + ':' + dupT.row.doc_id]) soften(dupT); // Platz 1–2, anderer Zusammenhang nicht behauptet: bleibt als „teilweise“
+          else if (wAgain && (wAgain.ctx !== true || wAgain.fn !== true)) { dupT.ctx = false; dupT.ctx2 = true; wCtxNo.push(dupT.row.doc_id); }
           else if (wAgain) dupT.kept = true; // Zusammenhang schon geprüft: keine weitere Gegenprobe
           dupT = null;
         }
@@ -5233,7 +5244,10 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         var wCtxRes = rqWhole_(c, parts, wCtx.map(function (g) { return g.row; }), matches.full, text, 'ctx');
         wCtx.forEach(function (g, n) {
           var r2 = wCtxRes[n];
-          if (r2 && r2.ctx === false) { g.ctx = false; g.ctx2 = true; wCtxNo.push(g.row.doc_id); } // Ausfall der Gegenprobe: das erste Urteil bleibt
+          if (r2 && r2.ctx === false) {
+            if (topKey[g.row.source + ':' + g.row.doc_id]) soften(g); // Dissens zwischen erster Prüfung und Gegenprobe bei Platz 1–2: „teilweise“ statt Rauswurf
+            else { g.ctx = false; g.ctx2 = true; wCtxNo.push(g.row.doc_id); }
+          } // Ausfall der Gegenprobe: das erste Urteil bleibt
         });
       }
       good = good.filter(function (g) { return g.ctx; });

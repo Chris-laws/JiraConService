@@ -447,7 +447,18 @@ module.exports = function (test) {
       assert.strictEqual(r.items[0].why, 'anderer Zusammenhang');
       assert.ok(r.overall.whole.context_strict.includes('ADFCR-9'));
     }
-    // 3g. „keine“ in den Listen der zweiten Prüfung ist kein Befund
+    // 3f-2. Ticket auf Platz 1 der Trefferliste (17.12.2026): sagt die zweite Prüfung nur „andere Funktion“, bleibt es als „teilweise“ stehen
+    // statt ganz zu verschwinden; bestreitet sie den Zusammenhang, fällt es weiter weg. Nie „identisch“, nie „gibt es schon“.
+    const runTop = () => rt.requirementsAnalyse_(c, 'Wunsch: Sicherheitsbestand je Filiale für O+G pflegen, im Dispo-System.', [], [{ id: 'ADFCR-9', source: 'jira', title: 'T', status: 'Done' }], rt.RAG_SOURCES_, { parts, rq: 2 });
+    strict = Object.assign({}, CONF, { same_function: false });
+    r = runTop();
+    assert.notStrictEqual(r.overall.state, 'abgedeckt');
+    assert.ok(r.items.some((it) => it.ref && it.ref.id === 'ADFCR-9'), 'Platz 1 bleibt als Beleg: ' + JSON.stringify(r.items.map((it) => it.verdict)));
+    assert.ok(r.items.every((it) => it.verdict !== 'identisch'), 'höchstens teilweise');
+    strict = Object.assign({}, CONF, { same_context: false });
+    r = runTop();
+    assert.ok(r.items.every((it) => !it.ref || it.ref.id !== 'ADFCR-9'), 'Zusammenhang bestritten: fällt weg');
+
     strict = Object.assign({}, CONF, { counterexample: 'Kein Gegenbeispiel.', uncovered_requirements: ['Keine'], contradictions: ['none'] });
     assert.strictEqual(run().overall.state, 'abgedeckt');
     strict = undefined; strictCalls = 0;
