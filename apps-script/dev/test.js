@@ -1557,6 +1557,17 @@ test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beant
   assert.ok(/Bitte stelle eine Frage/.test(bad.error), JSON.stringify(bad));
 });
 
+test('Boards.gs: boardsSetzen nimmt nur Board-IDs, ergänzt JIRA_BOARDS ohne Doppelte und lässt Vorhandenes stehen', () => {
+  const store = { JIRA_BOARDS: '111' }, props = { getProperty: (k) => store[k] === undefined ? null : store[k], setProperty: (k, v) => { store[k] = v; } };
+  const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' } });
+  assert.strictEqual(JSON.stringify(rt.boardsSetzen_('222, 333;111', props)), '["111","222","333"]');
+  assert.strictEqual(store.JIRA_BOARDS, '111,222,333');
+  assert.throws(() => rt.boardsSetzen_('abc,12', props), /keine Board-IDs: abc/);
+  assert.throws(() => rt.boardsSetzen_('', props), /BOARDS_NEU/);
+  assert.strictEqual(store.JIRA_BOARDS, '111,222,333', 'bei Fehlern bleibt alles unverändert');
+  assert.strictEqual(rt.boardsSetzen_('222', props).length, 3);
+});
+
 function cardsWorld() {
   const { evalWorld } = require('./eval');
   const w = evalWorld();
