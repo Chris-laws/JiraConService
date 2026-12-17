@@ -175,6 +175,22 @@ function audit() {
     await check(page, 'Treffer ' + tag);
     await page.keyboard.press('Escape');
     await page.waitForSelector('#insp-title', { state: 'detached', timeout: 8000 }).catch(() => note('js', ['#insp'], tag, 'Escape schließt den Detailbereich nicht'));
+    // Folgefrage zum Ergebnis: geht an /abgleich/folge (hier mit fester Antwort), keine neue Suche, Beleg sichtbar
+    await page.route('**/api', (route) => {
+      const args = JSON.parse(route.request().postData() || '[]');
+      if (args[1] !== '/abgleich/folge') return route.continue();
+      const tk = JSON.parse(args[2].tickets[0])[0] || { id: 'X-1', source: 'jira' };
+      const json = { neu: false, antwort: 'Das steht in ' + tk.id + '. ' + EVIL, belege: [{ id: tk.id, source: tk.source, url: 'javascript:alert(1)', title: EVIL, quote: 'Zitat ' + EVIL }] };
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result: JSON.stringify({ json, status: 200 }) }) });
+    });
+    const turns0 = await page.locator('.turn').count();
+    await page.fill('#text', 'Zu welchem Epic gehört das?');
+    await page.click('#composer button[type=submit]');
+    await page.waitForSelector('.fu .fu-proof blockquote', { timeout: 8000 }).catch(() => note('js', ['.fu'], tag, 'Folgefrage ohne Antwort mit Beleg'));
+    if ((await page.locator('.turn').count()) !== turns0) note('js', ['.fu'], tag, 'Folgefrage hat eine neue Suche gestartet');
+    if (await page.locator('.fu a[href^="javascript"]').count()) note('js', ['.fu-proof'], tag, 'unsicherer Link im Beleg');
+    await check(page, 'Folgefrage ' + tag);
+    await page.unroute('**/api');
     // Aufteilung nach Stream: zwei neue Teile in verschiedenen Streams, Vorschlag im Chat, ein Teil-Ticket einzeln prüfen
     await page.fill('#text', 'Der Bestellvorschlag soll Wetterdaten je Region nutzen. Im Wareneingang sollen Rollcontainer beim Abladen per Scan gezählt werden. ' + EVIL);
     await page.click('#composer button[type=submit]');

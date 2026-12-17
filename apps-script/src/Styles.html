@@ -969,6 +969,17 @@ mark.m-gelb { background: var(--sim-soft); color: var(--sim); }
 /* ---------- Ticket-Werkstatt: Gespräch links, Ticket als Maske rechts ---------- */
 .ws-chat { display: flex; flex-direction: column; gap: 16px; }
 .ws-ai { max-width: 68ch; }
+/* Folgefragen zum Ergebnis in „Wissen finden“ */
+.fu-list { display: flex; flex-direction: column; gap: 24px; }
+.fu-list:not(:empty) { margin-top: 24px; }
+.fu { display: flex; flex-direction: column; gap: 12px; }
+.fu .a { display: flex; flex-direction: column; gap: 12px; }
+.fu .nw { white-space: nowrap; }
+.fu-proof { display: flex; flex-direction: column; gap: 10px; }
+.fu-proof li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 14px; }
+.fu-proof .fu-t { color: var(--ink-2); }
+.fu-proof blockquote { flex-basis: 100%; margin: 0; padding: 8px 12px; border-radius: var(--r-s); background: var(--sunken); color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+
 /* Ticket-Maske wie die Jira-Vorgangsansicht: Zusammenfassung, Details als Namen-Wert-Zeilen, Beschreibung als ein Dokument. */
 .ws-mask { display: flex; flex-direction: column; gap: 28px; padding-bottom: 8px; }
 .ws-cap { display: block; margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--ink-3); }
