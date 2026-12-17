@@ -3883,6 +3883,9 @@ function ragAnalyse_(c, text, modus, opts) {
     epics: neighbourVote_(hits, 'epic'), draft: null, guide: null,
     points: points
   };
+  // Duplikat (alles in einem Ticket bestätigt): das Epic des Tickets selbst gilt, nicht die Abstimmung der Nachbarn (Chris 17.12.2026)
+  var dupId = points.overall && points.overall.confirmed && points.overall.confirmed.id, dupHit = dupId && hits.filter(function (h) { return h.source === 'jira' && h.id === dupId; })[0];
+  if (dupHit && dupHit.epic) out.epics = [{ id: dupHit.epic, name: dupHit.epic, share: 100, votes: 1, examples: [dupHit.id], basis: 'duplikat' }];
   if (opts.diag) out.diag = diag; // nur für die Messung, nie an die Oberfläche (lange Listen)
   if (modus === 'wunsch') {
     var guide = writingGuide_(c, hits);

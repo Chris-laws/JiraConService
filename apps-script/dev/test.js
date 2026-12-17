@@ -613,6 +613,21 @@ test('Abgleich: Streams und Epics kommen aus den ähnlichsten vorhandenen Ticket
   assert.strictEqual(res.search.reranker, 'none');
 });
 
+test('Abgleich: bei einem bestätigten Duplikat gilt das Epic des Tickets selbst, nicht die Abstimmung der Nachbarn', () => {
+  const w = ragWorld({ props: { RERANKER: 'none' } });
+  w.rt.abgleichEinrichten();
+  const orig = w.rt.requirementsAnalyse_;
+  w.rt.requirementsAnalyse_ = (...a) => { const r = orig(...a); r.overall.confirmed = { id: 'ADFCR-9', quote: 'x' }; return r; };
+  const res = call(w.rt, 'POST', '/abgleich', { text: [WISH], modus: ['pruefen'] }).ctx.result;
+  assert.ok(res.hits.some((h) => h.id === 'ADFCR-9'), 'Duplikat-Ticket unter den Treffern');
+  assert.deepStrictEqual(res.epics.map((e) => e.id), ['ADF-200']);
+  assert.strictEqual(res.epics[0].share, 100);
+  // ohne Duplikat bleibt die Abstimmung
+  w.rt.requirementsAnalyse_ = orig;
+  const res2 = call(w.rt, 'POST', '/abgleich', { text: [WISH], modus: ['pruefen'] }).ctx.result;
+  assert.strictEqual(res2.epics[0].id, 'ADF-100');
+});
+
 test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert nach dem Vorbild ähnlicher Tickets', () => {
   const w = ragWorld({ props: { RERANKER: 'none' } });
   const inner = w.rt.UrlFetchApp.fetch;
