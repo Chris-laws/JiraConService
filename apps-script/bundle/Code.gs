@@ -9115,7 +9115,22 @@ function sucheAuswerten() {
   };
   block('Alle', all);
   [PS_ART_.pair, PS_ART_.vdup, PS_ART_.vplus, PS_ART_.eigen, PS_ART_.zusatz].forEach(function (a) { block(a, all.filter(function (r) { return r.art === a; })); });
-  ['Train', 'Test'].forEach(function (h) { block(h, all.filter(function (r) { return r.half === h; })); });
+  ['Train', 'Test', PS_LANG_.de, PS_LANG_.en].forEach(function (h) { block(h, all.filter(function (r) { return r.half === h; })); });
+  // Sprachtest: derselbe Wunsch deutsch und englisch, gepaart
+  var pairs = Object.keys(now).filter(function (k) { return /-de$/.test(k) && now[k.replace(/-de$/, '-en')]; });
+  if (pairs.length) {
+    var cmp = function (name, ks) {
+      if (!ks.length) return;
+      var cnt = function (f) { return ks.filter(f).length; }, d = function (k) { return now[k]; }, e = function (k) { return now[k.replace(/-de$/, '-en')]; };
+      var t5 = function (x) { return x.hit && x.hit <= 5; };
+      L.push('  ' + name + ' (n=' + ks.length + '): unter den ersten 5 nur englisch ' + cnt(function (k) { return t5(e(k)) && !t5(d(k)); }) + ' • nur deutsch ' + cnt(function (k) { return t5(d(k)) && !t5(e(k)); }) +
+        ' • Platz 1 nur englisch ' + cnt(function (k) { return e(k).hit === 1 && d(k).hit !== 1; }) + ' • nur deutsch ' + cnt(function (k) { return d(k).hit === 1 && e(k).hit !== 1; }) +
+        ' • englisch weiter vorn ' + cnt(function (k) { return e(k).hit && (!d(k).hit || e(k).hit < d(k).hit); }) + ' • deutsch weiter vorn ' + cnt(function (k) { return d(k).hit && (!e(k).hit || d(k).hit < e(k).hit); }));
+    };
+    L.push('', 'Englisch gegenüber Deutsch (derselbe Wunsch)');
+    cmp('Alle', pairs);
+    [PS_ART_.pair, PS_ART_.vdup, PS_ART_.vplus].forEach(function (a) { cmp(a, pairs.filter(function (k) { return now[k].art === a; })); });
+  }
   // gegenüber der letzten Sicherung (dieselben Fälle): unter den ersten 5 gewonnen / verloren
   var prev = psPrevSheet_(sh);
   if (prev && prev.getLastRow() > 1) {
@@ -9126,6 +9141,53 @@ function sucheAuswerten() {
   var text = L.join('\n');
   psLog_(text);
   return text;
+}
+
+/*
+ * Sprachtest (Chris 17.12.2026: „noch ein abschließender deutsch englisch test aber klein“): dieselben Wünsche einmal deutsch, einmal
+ * englisch, nur die Suche (kein Urteil, wie sucheMessen). Fälle aus „Prüfsatz Abschluss“ mit richtigem Ticket, feste Zufallsauswahl je Art.
+ * Gemini übersetzt jeden Wunsch einmal so, wie ein Kollege ihn selbst auf Englisch schreiben würde. Bericht nur Zahlen: Hit@1/5/10 je
+ * Sprache und je Art, dazu der gepaarte Vergleich (derselbe Wunsch: nur Englisch / nur Deutsch unter den ersten 5 bzw. auf Platz 1).
+ */
+var PS_LANG_NAME_ = 'Sprachtest';
+var PS_LANG_QUOTA_ = [['pair', 10], ['vdup', 15], ['vplus', 15]]; // 40 Wünsche, 80 Suchen
+var PS_LANG_PROMPT_ = 'Übersetze den folgenden Wunsch eines Fachanwenders ins Englische, so wie ein Kollege ihn selbst auf Englisch schreiben würde. ' +
+  'Nichts hinzufügen, nichts weglassen, keine Erklärung. Antworte nur mit dem englischen Text.\n\nWunsch:\n<<<\n{wish}\n>>>';
+var PS_LANG_ = { de: 'Deutsch', en: 'Englisch' };
+
+/** Im Editor ausführen: Sprachtest anlegen und messen (nur Suche); im Sprachtest selbst: dieselben Fälle neu. */
+function spracheMessen() {
+  var c = buildContainer();
+  if (psName_() === PS_LANG_NAME_) {
+    var cur = psSheet_(c, false);
+    if (cur && cur.getLastRow() > 1) return anforderungsBenchmarkStart(); // sichert, leert, misst dieselben Fälle
+  }
+  psUse_(PS_FINAL_NAME_);
+  var src = psSheet_(c, false);
+  if (!src || src.getLastRow() < 2 || psName_() !== PS_FINAL_NAME_) throw new ConfigError('Tabelle „' + PS_FINAL_NAME_ + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzRealistisch.');
+  var data = src.getRange(2, 1, src.getLastRow() - 1, PS_COLS_.length).getValues().filter(function (r) {
+    return String(r[PS_C_.Wunsch] || '').trim() && String(r[PS_C_['Richtiges Ticket']] || '').trim();
+  });
+  var mix = function (r) { return textHash_('sprache:' + r[PS_C_.Fall]); };
+  data.sort(function (a, b) { return mix(a) < mix(b) ? -1 : mix(a) > mix(b) ? 1 : 0; });
+  var pick = [];
+  PS_LANG_QUOTA_.forEach(function (q) { pick = pick.concat(data.filter(function (r) { return String(r[PS_C_.Art]) === PS_ART_[q[0]]; }).slice(0, q[1])); });
+  if (!pick.length) throw new ConfigError('In „' + PS_FINAL_NAME_ + '“ gibt es keine passenden Fälle mit richtigem Ticket.');
+  var got = c.llm.generateAll(pick.map(function (r) { return fill_(PS_LANG_PROMPT_, { wish: redact(String(r[PS_C_.Wunsch])) }); }), false, { fast: true });
+  var rows = [], lost = 0, lastErr = '';
+  pick.forEach(function (r, i) {
+    var en = got[i] instanceof Error ? '' : String(got[i] || '').replace(/^\s*<<<\s*|\s*>>>\s*$/g, '').trim();
+    if (!en) { lost += 1; lastErr = got[i] instanceof Error ? String(got[i].message).slice(0, 120) : 'leere Antwort'; return; }
+    var de = r.slice(), e = r.slice(), fall = String(r[PS_C_.Fall]);
+    de[PS_C_.Fall] = fall + '-de'; de[PS_C_.Notiz] = PS_LANG_.de;
+    e[PS_C_.Fall] = fall + '-en'; e[PS_C_.Notiz] = PS_LANG_.en; e[PS_C_.Wunsch] = en;
+    rows.push(de, e);
+  });
+  if (!rows.length) throw new LlmUnavailable('Übersetzung nicht möglich: ' + lastErr);
+  psWriteSet_(c, PS_LANG_NAME_, rows);
+  Logger.log('Sprachtest: ' + rows.length / 2 + ' Wünsche je deutsch und englisch' + (lost ? ' (' + lost + ' nicht übersetzt: ' + lastErr + ')' : '') +
+    ', nur Suche. Stand: Pruefsatz.gs → pruefsatzStatus; am Ende steht die Auswertung im Protokoll (erneut: Pruefsatz.gs → sucheAuswerten).');
+  return psStart_();
 }
 
 /** Tabellenblatt des Prüfsatzes (oder null, wenn es die Tabelle noch nicht gibt). */
@@ -9335,7 +9397,7 @@ function psRun_(w) {
     psMark_({ start: started }, w);
     measureNoLimit_(c); // Messung: das Tageslimit je Person gilt hier nicht (wie Urteilstest und Nachtlauf)
     psNext_(true, PS_GUARD_MS_, w); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
-    var ovOn = !!ovActiveCfg_(c), only = psName_() === PS_SEARCH_NAME_, ki = { hits: 0, miss: 0 }, rf = null;
+    var ovOn = !!ovActiveCfg_(c), only = psName_() === PS_SEARCH_NAME_ || psName_() === PS_LANG_NAME_, ki = { hits: 0, miss: 0 }, rf = null;
     try { rf = psReplayFolder_(c); } catch (e) { Logger.log('Prüfsatz: Ordner für gespeicherte KI-Antworten nicht erreichbar, die KI wird neu gefragt (' + String(e.message).slice(0, 120) + ').'); }
     if (!sh || sh.getLastRow() < 2) throw new ConfigError('Tabelle „' + psName_() + '“ fehlt oder ist leer: zuerst Pruefsatz.gs → pruefsatzSchnell (Richtungstest), pruefsatzAutomatisch oder pruefsatzAnlegen ausführen.');
     var data = sh.getRange(2, 1, sh.getLastRow() - 1, PS_COLS_.length).getValues(), done = 0, failed = 0, open = 0;

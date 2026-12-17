@@ -366,6 +366,53 @@ module.exports = function (test) {
     assert.ok(/Alle \(n=5\): Hit@1 2\/5/.test(rep2) && /Gegenüber „Sicherung [^“]+“ \(n=5\): unter den ersten 5 gewonnen 1 • verloren 0/.test(rep2), rep2);
   });
 
+  test('Sprachtest: dieselben Wünsche deutsch und englisch, nur Suche; gepaarter Vergleich ohne Texte; Übersetzung fehlt → Fall fällt raus', () => {
+    const { rt, books, logs } = bookWorld();
+    const A = rt.PS_ART_, C = rt.PS_C_;
+    const rows = [
+      row(rt, { fall: 'P1', art: A.pair, truth: 'gibt es schon', ticket: 'ADFCR-11' }),
+      row(rt, { fall: 'D1', art: A.vdup, truth: 'gibt es schon', ticket: 'ADFCR-12' }),
+      row(rt, { fall: 'D2', art: A.vdup, truth: 'gibt es schon', ticket: 'ADFCR-13' }),
+      row(rt, { fall: 'X1', art: A.vplus, truth: 'teilweise', ticket: 'ADFCR-14' }),
+      row(rt, { fall: 'R1', art: A.vrel, truth: 'neu', ticket: 'ADFCR-15' }), row(rt, { fall: 'N1', art: A.vfar, truth: 'neu', ticket: '' }),
+    ];
+    fill(rt, books, rt.PS_FINAL_NAME_, rows);
+    const prompts = [];
+    const orig = rt.buildContainer;
+    rt.buildContainer = () => { const c = orig(); c.llm = { available: true, generateAll: (ps, json) => { assert.strictEqual(json, false); ps.forEach((x) => prompts.push(x));
+      return ps.map((x) => /Wunsch X1/.test(x) ? new rt.LlmUnavailable('HTTP 429') : 'Request ' + /Wunsch (\w+)/.exec(x.split('<<<')[1])[1]); } }; return c; };
+    // englisch findet D1 auf Platz 1 (deutsch Platz 7), deutsch findet D2 (englisch gar nicht), P1 beide Platz 1
+    const place = { 'Wunsch P1': 1, 'Request P1': 1, 'Wunsch D1': 7, 'Request D1': 1, 'Wunsch D2': 2, 'Request D2': 0 };
+    const seen = [];
+    rt.ragAnalyse_ = (c, text, modus, opts) => {
+      seen.push([text, opts]);
+      const id = 'ADFCR-1' + { P1: 1, D1: 2, D2: 3 }[text.split(' ')[1]], f = Array.from({ length: 10 }, (_, i) => 'ADFCR-9' + i);
+      if (place[text]) f.splice(place[text] - 1, 0, id);
+      return { verdict: { state: '', label: '' }, search: { ov: 'aktiv' }, hits: f.slice(0, 10).map((x) => ({ id: x, source: 'jira' })),
+        points: { method: 'gemini', items: [], overall: {} }, diag: { cand: f.map((x) => 'jira:' + x), pass: f.map((x) => 'jira:' + x) } };
+    };
+    rt.spracheMessen();
+    assert.strictEqual(rt.psName_(), rt.PS_LANG_NAME_);
+    assert.strictEqual(prompts.length, 4, 'nur Fälle mit richtigem Ticket aus Jira-Paar, Duplikat, plus');
+    assert.ok(prompts.every((x) => /ins Englische/.test(x)));
+    const got = books[rt.PS_LANG_NAME_].sh.cells.slice(1);
+    assert.deepStrictEqual(got.map((x) => x[C.Fall]).sort(), ['D1-de', 'D1-en', 'D2-de', 'D2-en', 'P1-de', 'P1-en']);
+    assert.ok(got.every((x) => x[C['App-Urteil']] === 'nur Suche'));
+    assert.strictEqual(got.find((x) => x[C.Fall] === 'D1-en')[C.Wunsch], 'Request D1');
+    assert.strictEqual(got.find((x) => x[C.Fall] === 'P1-en')[C.Ausgeblendet], got.find((x) => x[C.Fall] === 'P1-de')[C.Ausgeblendet]);
+    seen.forEach(([, o]) => assert.ok(o.searchOnly === true));
+    assert.ok(logs.some((l) => /1 nicht übersetzt: HTTP 429/.test(l)), logs.join('\n'));
+    const rep = logs.find((l) => /^Suchtest „Sprachtest“/.test(l)) || '';
+    assert.ok(/Deutsch \(n=3\): Hit@1 1\/3 \(33 %\) • Hit@5 2\/3 \(67 %\) • Hit@10 3\/3/.test(rep), rep);
+    assert.ok(/Englisch \(n=3\): Hit@1 2\/3 \(67 %\) • Hit@5 2\/3 \(67 %\) • Hit@10 2\/3/.test(rep), rep);
+    assert.ok(/Englisch gegenüber Deutsch[\s\S]*Alle \(n=3\): unter den ersten 5 nur englisch 1 • nur deutsch 1 • Platz 1 nur englisch 1 • nur deutsch 0 • englisch weiter vorn 1 • deutsch weiter vorn 1/.test(rep), rep);
+    assert.ok(!TICKET.test(rep) && !/Request|Wunsch P1/.test(rep), 'Bericht ohne Ticketnummern und Texte');
+    // erneut: dieselben Fälle, keine neue Übersetzung
+    prompts.length = 0; seen.length = 0;
+    rt.spracheMessen();
+    assert.strictEqual(prompts.length, 0); assert.strictEqual(seen.length, 6);
+  });
+
   test('Protokoll: langer Bericht in Stücken unter der Grenze, nichts geht verloren; kurzer Bericht bleibt ein Eintrag', () => {
     const rt = rankWorld().rt, logs = [];
     rt.Logger.log = (x) => { logs.push(String(x)); };
