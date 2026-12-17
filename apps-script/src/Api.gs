@@ -76,6 +76,7 @@ function route_(method, path, p) {
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
+  if (method === 'POST' && path === '/abgleich/folge') return folgeRun_(req);
   if (method === 'POST' && path === '/test') return testRun_(req);
   if (method === 'POST' && path === '/anforderung/chat') return wsRun_(req, wsChat_);
   if (method === 'POST' && path === '/anforderung/kriterien') return wsRun_(req, wsCriteria_);
@@ -194,6 +195,20 @@ function matchRun_(req) {
 /** Liest eine Liste, die die Oberfläche als JSON-Text schickt; alles andere wird zur leeren Liste. */
 function jsonList_(text) {
   try { var v = JSON.parse(String(text || '[]')); return Array.isArray(v) ? v : []; } catch (exc) { return []; }
+}
+
+/** Folgefrage zum gezeigten Ergebnis (Answer.gs → folgeFrage_): gleicher Zugang und Überlastschutz wie der Abgleich; es wird nichts gespeichert. */
+function folgeRun_(req) {
+  var c = req.c, p = req.params;
+  var busy = overloadCheck_(c.viewerEmail, c.settings.dataSource !== 'mock');
+  if (busy) return { json: { error: busy }, status: 200 };
+  try {
+    return { json: folgeFrage_(c, { frage: last_(p, 'frage'), wunsch: last_(p, 'wunsch').slice(0, 6000), tickets: jsonList_(last_(p, 'tickets').slice(0, 4000)),
+      verlauf: jsonList_(last_(p, 'verlauf').slice(0, 20000)) }), status: 200 };
+  } catch (exc) {
+    if (exc.name !== 'ValueError') throw exc;
+    return { json: { error: exc.message }, status: 200 };
+  }
 }
 
 /** Ticket-Werkstatt (Werkstatt.gs): gleicher Zugang und Überlastschutz; es wird nichts gespeichert. */

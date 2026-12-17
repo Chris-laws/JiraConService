@@ -1477,6 +1477,60 @@ test('Wissensfrage: Aussagen mit Fundstelle und wörtlichem Zitat aus dem Zusamm
   assert.ok(!f.found && f.method === 'none' && /Ohne KI/.test(f.note) && f.passages.length);
 });
 
+test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beantwortet ohne neue Suche; neues Anliegen, fremde Tickets und fehlende KI → neu', () => {
+  const { evalWorld } = require('./eval');
+  const w = evalWorld();
+  const inner = w.rt.buildContainer, prompts = [];
+  let folge = true, searches = 0, answer = null;
+  w.rt.buildContainer = () => {
+    const c = inner();
+    const search = c.retriever.search.bind(c.retriever);
+    c.retriever.search = (...a) => { searches += 1; return search(...a); };
+    c.llm = { available: true, generate: (prompt) => {
+      prompts.push(prompt);
+      if (/Bezieht sie sich auf dieses Ergebnis/.test(prompt)) return JSON.stringify({ folge });
+      if (/Prüfe für jede Aussage/.test(prompt)) return JSON.stringify({ items: [{ claim: 1, support: 'ja' }] });
+      return answer(prompt);
+    } };
+    return c;
+  };
+  const c0 = inner();
+  const rows = c0.retriever.search('public holidays order proposal', { sources: ['jira', 'confluence'] }).rows;
+  const refs = []; rows.forEach((r) => { if (!refs.some((x) => x.id === r.doc_id)) refs.push({ id: r.doc_id, source: r.source }); });
+  assert.ok(refs.length >= 2, 'Suchwelt liefert Treffer');
+  searches = 0;
+  answer = (prompt) => {
+    const blk = prompt.split(/\n\[1\] |(?:^|\n)Fundstellen:\n<<<[^\n]*\n\[1\] /)[1] || '', line = blk.split('\n').slice(1).find((l) => l.trim().length >= 20), q = (line || '').trim().slice(0, 60);
+    if (!q) throw new Error('keine Fundstelle im Prompt:\n' + prompt.slice(-1200));
+    return JSON.stringify({ found: true, claims: [{ text: 'Antwort zum Ergebnis', sources: [1], quote: q }], missing: '' });
+  };
+  const ask = (extra) => w.rt.folgeFrage_(w.rt.buildContainer(), Object.assign({ frage: 'Wie meinst du das andere Ticket?', wunsch: 'Feiertage im Bestellvorschlag', tickets: refs.slice(0, 3),
+    verlauf: [{ role: 'user', text: 'Gibt es das schon?' }, { role: 'ai', text: 'Teilweise.' }] }, extra || {}));
+  const r = ask();
+  assert.strictEqual(r.neu, false, JSON.stringify(r));
+  assert.ok(/Antwort zum Ergebnis/.test(r.antwort) && r.belege.length >= 1 && r.belege[0].quote.length >= 12 && r.belege[0].id && r.belege[0].source, JSON.stringify(r));
+  assert.strictEqual(searches, 0, 'keine neue Suche');
+  const ans = prompts.filter((x) => /Beantworte die Frage/.test(x))[0];
+  assert.ok(/Anliegen: Feiertage im Bestellvorschlag/.test(ans) && /Nutzer: Gibt es das schon/.test(ans) && /Wie meinst du das andere Ticket/.test(ans), ans.slice(0, 800));
+  // neues Anliegen: nichts wird beantwortet
+  folge = false; prompts.length = 0;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ frage: 'Ich brauche etwas ganz anderes für Leergut' }))), { neu: true });
+  assert.ok(!prompts.some((x) => /Beantworte die Frage/.test(x)));
+  folge = true;
+  // unbekannte Tickets, keine Tickets, kaputte Einordnung, keine KI
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ tickets: [{ id: 'ADF-99999', source: 'jira' }] }))), { neu: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ tickets: [] }))), { neu: true });
+  const llm0 = w.rt.buildContainer;
+  w.rt.buildContainer = () => { const c = llm0(); const g = c.llm.generate; c.llm = { available: true, generate: (p) => /Bezieht sie sich/.test(p) ? 'kein JSON' : g(p) }; return c; };
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(ask())), { neu: true });
+  w.rt.buildContainer = inner;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.rt.folgeFrage_(w.rt.buildContainer(), { frage: 'x?', tickets: refs }))), { neu: true }, 'ohne KI');
+  // Weg: leere Frage ist ein Fehler, kein Absturz
+  w.rt.buildContainer = () => { const c = inner(); c.llm = { available: true, generate: () => '{}' }; return c; };
+  const bad = JSON.parse(w.rt.apiRequest('POST', '/abgleich/folge', { frage: [''], tickets: [JSON.stringify(refs)] })).json;
+  assert.ok(/Bitte stelle eine Frage/.test(bad.error), JSON.stringify(bad));
+});
+
 function cardsWorld() {
   const { evalWorld } = require('./eval');
   const w = evalWorld();
