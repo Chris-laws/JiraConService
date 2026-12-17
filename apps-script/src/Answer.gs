@@ -192,7 +192,7 @@ function frageTesten() {
  * Folgefrage in „Wissen finden“ (Chris 17.12.2026: eine Frage zum gezeigten Ergebnis darf nicht jedes Mal neu suchen).
  * POST /abgleich/folge (Api.gs): frage, wunsch (das ursprüngliche Anliegen), tickets (JSON [{id, source}], Treffer und Quellen des
  * gezeigten Ergebnisses), verlauf (JSON [{role, text}]). Antwort {antwort, belege: [{id, source, url, title, quote}], neu}.
- * neu = true: die Nachricht ist ein neues Anliegen (oder keine KI da); dann sucht die Oberfläche wie bisher. Die Antwort stammt nur aus
+ * neu = true: die Nachricht ist ein neues Anliegen (oder keine KI da); dann sucht die Oberfläche wie bisher. direkt = 1 (Nachricht ohne „@suche“): keine Einordnung, die Nachricht ist immer eine Frage zum Ergebnis. Die Antwort stammt nur aus
  * den ganzen Tickets bzw. Seiten des Ergebnisses, jedes Zitat wörtlich geprüft (answerQuestion_).
  */
 var FOLGE_MAX_TICKETS_ = 12;
@@ -242,7 +242,7 @@ function folgeFrage_(c, p) {
   }).join('\n');
   var wish = answerFlat_(p.wunsch).slice(0, 1500);
   var nonce = promptNonce_('F');
-  try {
+  if (!p.direkt) try {
     var cls = JSON.parse(c.llm.generate(fill_(FOLGE_CLASS_PROMPT_, { nonce: redact(nonce), wish: redact(wish), question: redact(question), history: redact(hist),
       tickets: redact(rows.map(function (r) { return (r.source === 'jira' ? r.doc_id + ' ' : '') + '„' + r.title + '“'; }).join('; ')) }), true, { fast: true }));
     if (!cls || typeof cls.folge !== 'boolean') throw new TypeError('KI-Antwort ohne Einordnung');

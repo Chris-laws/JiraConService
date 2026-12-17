@@ -204,7 +204,7 @@ function folgeRun_(req) {
   if (busy) return { json: { error: busy }, status: 200 };
   try {
     return { json: folgeFrage_(c, { frage: last_(p, 'frage'), wunsch: last_(p, 'wunsch').slice(0, 6000), tickets: jsonList_(last_(p, 'tickets').slice(0, 4000)),
-      verlauf: jsonList_(last_(p, 'verlauf').slice(0, 20000)) }), status: 200 };
+      verlauf: jsonList_(last_(p, 'verlauf').slice(0, 20000)), direkt: last_(p, 'direkt') === '1' }), status: 200 };
   } catch (exc) {
     if (exc.name !== 'ValueError') throw exc;
     return { json: { error: exc.message }, status: 200 };

@@ -1516,6 +1516,11 @@ test('Folgefrage: Frage zum gezeigten Ergebnis wird aus den ganzen Tickets beant
   folge = false; prompts.length = 0;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ frage: 'Ich brauche etwas ganz anderes für Leergut' }))), { neu: true });
   assert.ok(!prompts.some((x) => /Beantworte die Frage/.test(x)));
+  // direkt: ohne Einordnung immer eine Frage zum Ergebnis (Nachricht ohne „@suche“)
+  folge = false; prompts.length = 0;
+  const dir = ask({ direkt: true });
+  assert.strictEqual(dir.neu, false, JSON.stringify(dir));
+  assert.ok(!prompts.some((x) => /Bezieht sie sich auf dieses Ergebnis/.test(x)), 'keine Einordnung');
   folge = true;
   // unbekannte Tickets, keine Tickets, kaputte Einordnung, keine KI
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ask({ tickets: [{ id: 'ADF-99999', source: 'jira' }] }))), { neu: true });
