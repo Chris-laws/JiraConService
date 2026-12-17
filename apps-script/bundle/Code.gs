@@ -13624,6 +13624,10 @@ function toJiraMarkup(draft, refs) {
 /** Textfelder in der Reihenfolge der Vorlage. links fragt der Trichter nicht ab (freiwillig). */
 var WS_TEXT_ = ['title', 'ziel', 'mehrwert', 'ausgang', 'soll', 'betroffen', 'nfr', 'links'];
 var WS_META_ = ['priority', 'country', 'stream', 'epic'];
+/** Detailfelder wie in der Jira-Maske (Chris 17.12.2026). Stichwörter: durch Leerzeichen getrennt, wie Jira-Labels. */
+var WS_DETAIL_ = ['type', 'labels', 'components', 'versions', 'effort', 'package', 'app', 'responsible'];
+var WS_TYPES_ = ['Story', 'Task', 'Bug'];
+var WS_DETAIL_MAX_ = 200;
 var WS_ASK_ORDER_ = ['ziel', 'mehrwert', 'ausgang', 'soll', 'betroffen', 'nfr'];
 var WS_FIELD_MAX_ = 3000;
 var WS_HISTORY_ = 10;
@@ -13637,6 +13641,9 @@ var WS_QUESTIONS_ = {
 };
 var WS_LABELS_ = { title: 'Titel', ziel: '1. Ziel der Anforderung', mehrwert: '2. Mehrwert', ausgang: '3. Ausgangssituation', soll: '4. Soll-Zustand',
   betroffen: '5. Betroffene Prozesse/KPI/Maske/Parameter', nfr: 'Nicht-funktionale Anforderungen', links: '6. Links' };
+
+var WS_DETAIL_LABELS_ = { type: 'Vorgangstyp (' + WS_TYPES_.join(', ') + ')', labels: 'Stichwörter, durch Leerzeichen getrennt, je ein Wort', components: 'Komponente(n)',
+  versions: 'betrifft Version(en)', effort: 'IT estimated effort (nur wenn genannt)', package: 'Package (nur wenn genannt)', app: 'Implementing application', responsible: 'Functionally responsible' };
 
 var WS_CHAT_PROMPT_ = 'Du bist die Ticket-Werkstatt im Anforderungsmanagement. Ein Fachanwender formt mit dir seinen Wunsch zu einem Jira-Ticket ' +
   'nach der Vorgabemaske. Du arbeitest wie ein Trichter: kurz, freundlich, immer nur eine Frage.\n\n' +
@@ -13673,7 +13680,16 @@ function wsTicket_(text) {
   var t = {};
   WS_TEXT_.concat(WS_META_).forEach(function (k) { t[k] = wsStr_(raw[k]); });
   if (SETTINGS.priorities.indexOf(t.priority) < 0) t.priority = SETTINGS.default_priority;
+  wsDetails_(t, raw);
   if (Array.isArray(raw.refs)) t.refs = raw.refs.slice(0, 12).map(function (r) { return { id: wsStr_(r && r.id).slice(0, 40), url: wsStr_(r && r.url).slice(0, 400), title: wsStr_(r && r.title).slice(0, 200) }; });
+  return t;
+}
+
+/** Detailfelder säubern: kurz, Vorgangstyp aus der Liste, Stichwörter ohne Leerzeichen und Kommas. */
+function wsDetails_(t, raw) {
+  WS_DETAIL_.forEach(function (k) { t[k] = wsStr_(raw[k]).replace(/\s+/g, ' ').slice(0, WS_DETAIL_MAX_); });
+  if (WS_TYPES_.indexOf(t.type) < 0) t.type = WS_TYPES_[0];
+  t.labels = t.labels.split(/[\s,;]+/).filter(String).slice(0, 12).join(' ');
   return t;
 }
 
@@ -13684,6 +13700,7 @@ function wsFromDraft_(draft, result, refs) {
     title: wsStr_(draft.title), ziel: wsStr_(qualityStory_(draft)), mehrwert: wsStr_(draft.benefit), ausgang: wsStr_(draft.current_state),
     soll: wsStr_(draft.target_state), betroffen: wsStr_(draft.affected), nfr: '', links: (draft.links || []).join('\n'),
     priority: draft.priority || SETTINGS.default_priority, country: wsStr_(draft.country), stream: st ? wsStr_(st.name || st.id) : '', epic: ep ? wsStr_(ep.name || ep.id) : '',
+    type: WS_TYPES_[0], labels: '', components: '', versions: '', effort: '', package: '', app: '', responsible: '',
     refs: (refs || []).slice(0, 12)
   };
 }
@@ -13707,23 +13724,39 @@ function wsIssues_(t) {
   return out;
 }
 
-/** Jira-Text nach der Vorgabemaske. Kriterien und nicht-funktionale Anforderungen stehen unter dem Soll-Zustand. */
-function wsMarkup_(t, criteria) {
-  var open = '(noch offen)', lines = ['h2. ' + (t.title || 'Neue Anforderung')];
-  lines.push('', 'h3. ' + SECTIONS[0], t.ziel || open, '', 'h3. ' + SECTIONS[1], t.mehrwert || open, '', 'h3. ' + SECTIONS[2], t.ausgang || open, '', 'h3. ' + SECTIONS[3], t.soll || open);
-  if (criteria && criteria.length) { lines.push('*Akzeptanzkriterien*'); criteria.forEach(function (k) { lines.push('* ' + (k.text || k.then)); }); }
-  if (t.nfr) lines.push('*Nicht-funktionale Anforderungen*', t.nfr);
-  lines.push('', 'h3. ' + SECTIONS[4], t.betroffen || open, '', 'h3. ' + SECTIONS[5]);
-  var links = String(t.links || '').split(/\n+/).map(function (u) { return u.trim(); }).filter(String).map(function (u) { return '* ' + u; })
-    .concat((t.refs || []).map(function (r) { return '* ' + (safeHttp_(r.url) ? '[' + r.id + '|' + r.url + ']' : r.id) + (r.title ? ' ' + r.title : ''); }));
-  lines.push(links.length ? links.join('\n') : '–');
-  return lines.join('\n');
+/**
+ * Beschreibung zum Einfügen in Jira, ohne Titel (eigenes Feld) und ohne verwandte Tickets (gehören nicht ins Ticket).
+ * text: schlichter Text ohne Wiki-Zeichen; html: dasselbe mit Überschriften und Listen für den Editor. Kriterien und
+ * nicht-funktionale Anforderungen stehen unter dem Soll-Zustand.
+ */
+function wsMarkup_(t, criteria) { return wsDescription_(t, criteria).text; }
+function wsDescription_(t, criteria) {
+  var open = '(noch offen)', text = [], html = [];
+  var add = function (head, body, list) {
+    text.push(head, body || open);
+    html.push('<h3>' + wsEsc_(head) + '</h3>', '<p>' + (body ? wsEsc_(body).replace(/\n/g, '<br>') : open) + '</p>');
+    if (list) { text.push.apply(text, list.text); html.push(list.html); }
+    text.push('');
+  };
+  var crit = criteria && criteria.length ? criteria.map(function (k) { return k.text || k.then; }) : [];
+  var under = { text: [], html: '' };
+  if (crit.length) { under.text.push('', 'Akzeptanzkriterien'); crit.forEach(function (k) { under.text.push('• ' + k); }); under.html += '<p><strong>Akzeptanzkriterien</strong></p><ul>' + crit.map(function (k) { return '<li>' + wsEsc_(k) + '</li>'; }).join('') + '</ul>'; }
+  if (t.nfr) { under.text.push('', 'Nicht-funktionale Anforderungen', t.nfr); under.html += '<p><strong>Nicht-funktionale Anforderungen</strong></p><p>' + wsEsc_(t.nfr).replace(/\n/g, '<br>') + '</p>'; }
+  add(SECTIONS[0], t.ziel); add(SECTIONS[1], t.mehrwert); add(SECTIONS[2], t.ausgang); add(SECTIONS[3], t.soll, under); add(SECTIONS[4], t.betroffen);
+  var links = String(t.links || '').split(/\n+/).map(function (u) { return u.trim(); }).filter(String);
+  text.push(SECTIONS[5]); html.push('<h3>' + wsEsc_(SECTIONS[5]) + '</h3>');
+  if (links.length) {
+    links.forEach(function (u) { text.push('• ' + u); });
+    html.push('<ul>' + links.map(function (u) { return '<li>' + (safeHttp_(u) ? '<a href="' + wsEsc_(u) + '">' + wsEsc_(u) + '</a>' : wsEsc_(u)) + '</li>'; }).join('') + '</ul>');
+  } else { text.push('–'); html.push('<p>–</p>'); }
+  return { text: text.join('\n'), html: html.join('') };
 }
+function wsEsc_(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function safeHttp_(u) { return /^https?:\/\//i.test(String(u || '')); }
 
 /** Antwort an die Oberfläche: Ticket, Prüfung, nächste Frage, Jira-Text. */
 function wsState_(t, extra) {
-  var out = { ticket: t, issues: wsIssues_(t), ask: wsNextAsk_(t), markup: wsMarkup_(t, null), story: t.ziel };
+  var desc = wsDescription_(t, null), out = { ticket: t, issues: wsIssues_(t), ask: wsNextAsk_(t), markup: desc.text, html: desc.html, story: t.ziel };
   Object.keys(extra || {}).forEach(function (k) { out[k] = extra[k]; });
   return out;
 }
@@ -13755,6 +13788,11 @@ function wsChat_(c, p) {
       var v = wsStr_(ai.set[k]);
       if (!v || v === t[k]) return;
       if (k === 'priority' && SETTINGS.priorities.indexOf(v) < 0) return;
+      if (WS_DETAIL_.indexOf(k) >= 0) {
+        if (k === 'type' && WS_TYPES_.indexOf(v) < 0) return;
+        var probe = {}; probe[k] = v; v = wsDetails_({}, probe)[k];
+        if (!v || v === t[k]) return;
+      }
       t[k] = v; changed.push(k);
     });
   } else {
@@ -13772,15 +13810,15 @@ function wsChat_(c, p) {
 }
 
 function wsAskLlm_(c, t, message, history, asked) {
-  var n = promptNonce_('W'), fields = WS_TEXT_.concat(['priority']).map(function (k) { return '- ' + k + ': ' + (WS_LABELS_[k] || 'Priorität (' + SETTINGS.priorities.join(', ') + ')'); }).join('\n');
+  var n = promptNonce_('W'), fields = WS_TEXT_.concat(['priority'], WS_DETAIL_).map(function (k) { return '- ' + k + ': ' + (WS_LABELS_[k] || (k === 'priority' ? 'Priorität (' + SETTINGS.priorities.join(', ') + ')' : WS_DETAIL_LABELS_[k])); }).join('\n');
   var view = {};
-  WS_TEXT_.concat(WS_META_).forEach(function (k) { view[k] = t[k]; });
+  WS_TEXT_.concat(WS_META_, WS_DETAIL_).forEach(function (k) { view[k] = t[k]; });
   var prompt = fill_(WS_CHAT_PROMPT_, { fields: fields, asked: asked || '-', n: n, ticket: redact(JSON.stringify(view, null, 1)), history: redact(history || '-'), message: redact(message) });
   var data = JSON.parse(c.llm.generate(prompt, true));
   if (!data || typeof data !== 'object' || Array.isArray(data)) { var err = new Error('KI-Antwort ohne Ticket'); err.name = 'ValueError'; throw err; }
   var set = {};
   if (data.set && typeof data.set === 'object' && !Array.isArray(data.set)) {
-    Object.keys(data.set).forEach(function (k) { if (WS_TEXT_.indexOf(k) >= 0 || k === 'priority') set[k] = data.set[k]; });
+    Object.keys(data.set).forEach(function (k) { if (WS_TEXT_.indexOf(k) >= 0 || k === 'priority' || WS_DETAIL_.indexOf(k) >= 0) set[k] = data.set[k]; });
   }
   var af = WS_ASK_ORDER_.indexOf(String(data.ask_field || '')) >= 0 ? String(data.ask_field) : '';
   return { set: set, reply: wsStr_(data.reply), ask_field: af, question: wsStr_(data.question).slice(0, 400), new_topic: data.new_topic === true };
@@ -13807,7 +13845,8 @@ function wsCriteria_(c, p) {
     if (!list.length && t.soll) list = [t.soll];
   }
   var criteria = qualityCriteria_(list.slice(0, 8));
-  return { criteria: criteria, markup: wsMarkup_(t, criteria), story: t.ziel };
+  var desc = wsDescription_(t, criteria);
+  return { criteria: criteria, markup: desc.text, html: desc.html, story: t.ziel };
 }
 
 // ======================================================= Container.gs
@@ -14042,7 +14081,7 @@ function matchRun_(req) {
   var res = r[0], tw = c.ticketWriter && c.ticketWriter.last;
   if (res && res.draft && tw) {
     var ws = wsState_(wsFromDraft_(tw, res, refsOf_(res.points)), {});
-    res.draft.ticket = ws.ticket; res.draft.ask = ws.ask; res.draft.ticket_issues = ws.issues; res.draft.ticket_markup = ws.markup;
+    res.draft.ticket = ws.ticket; res.draft.ask = ws.ask; res.draft.ticket_issues = ws.issues; res.draft.ticket_markup = ws.markup; res.draft.ticket_html = ws.html;
   }
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
 }

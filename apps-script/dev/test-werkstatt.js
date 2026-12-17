@@ -29,6 +29,7 @@ function withLlm(rt, answer, seen) {
 const WISH = 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben.';
 const T0 = { title: 'Teillieferungen erfassen', ziel: 'Als Disponent möchte ich Teillieferungen erfassen.', mehrwert: '', ausgang: '', soll: '', betroffen: '', nfr: '', links: '',
   priority: 'Medium', country: 'DE', stream: 'Logistik', epic: 'ADF-200' };
+const REFS = [{ id: 'ADF-1021', url: 'https://jira.example/browse/ADF-1021', title: 'Wareneingang: Teillieferungen' }];
 const chat = (rt, ticket, nachricht, extra) => call(rt, 'POST', '/anforderung/chat', Object.assign({ ticket: [JSON.stringify(ticket)], nachricht: [nachricht || ''] }, extra || {})).json;
 
 test('Entwurf aus dem Abgleich bringt das Ticket als Felder und die erste Frage des Trichters', () => {
@@ -47,9 +48,10 @@ test('Ohne Nachricht: nur Prüfung, nächste Frage und Jira-Text, kein KI-Aufruf
   const j = chat(withLlm(mock(), () => ({}), seen), T0, '');
   assert.strictEqual(seen.length, 0);
   assert.deepStrictEqual(j.ask.field, 'mehrwert', 'erstes leeres Feld in Reihenfolge der Vorlage');
-  assert.ok(/h3\. 1\. Ziel der Anforderung/.test(j.markup) && /h3\. 6\. Links/.test(j.markup));
+  assert.ok(/^1\. Ziel der Anforderung\n/.test(j.markup) && /\n6\. Links\n/.test(j.markup), j.markup);
+  assert.ok(!/h3\.|\*/.test(j.markup), 'kein Jira-Wiki-Text, der im Editor roh erscheint');
   assert.ok(!/Akzeptanzkriterien/.test(j.markup));
-  assert.deepStrictEqual(j.ticket, Object.assign({}, T0), 'Ticket unverändert');
+  for (const k of Object.keys(T0)) assert.strictEqual(j.ticket[k], T0[k], 'Feld ' + k + ' unverändert');
 });
 
 test('Unscharfe Stellen hängen am Feld, in dem sie stehen', () => {
@@ -115,8 +117,9 @@ test('Kriterien entstehen erst für Test und stehen dann im Jira-Text unter Soll
   const full = Object.assign({}, T0, { mehrwert: 'a', ausgang: 'b', soll: 'Die Maske soll ein Feld Restmenge zeigen. Die Restmenge muss nach dem Scan stimmen.', betroffen: 'Maske Wareneingang', nfr: 'Antwort unter 2 Sekunden.' });
   const j = call(mock(), 'POST', '/anforderung/kriterien', { ticket: [JSON.stringify(full)] }).json;
   assert.ok(j.criteria.length >= 2 && j.criteria[0].id === 'K1', JSON.stringify(j.criteria));
-  assert.ok(/h3\. 4\. Soll-Zustand[\s\S]*\*Akzeptanzkriterien\*[\s\S]*h3\. 5\./.test(j.markup), j.markup);
-  assert.ok(/\*Nicht-funktionale Anforderungen\*\nAntwort unter 2 Sekunden\./.test(j.markup));
+  assert.ok(/\n4\. Soll-Zustand\n[\s\S]*Akzeptanzkriterien\n• [\s\S]*\n5\. /.test(j.markup), j.markup);
+  assert.ok(/Nicht-funktionale Anforderungen\nAntwort unter 2 Sekunden\./.test(j.markup));
+  assert.ok(/<h3>4\. Soll-Zustand<\/h3>[\s\S]*<ul><li>/.test(j.html), j.html);
   assert.strictEqual(j.story, full.ziel);
 });
 
@@ -126,6 +129,39 @@ test('Kriterien mit KI: Muster Gegeben/Wenn/Dann, Auftrag nennt das Ticket', () 
   const j = call(rt, 'POST', '/anforderung/kriterien', { ticket: [JSON.stringify(Object.assign({}, T0, { soll: 'Restmenge anzeigen.' }))] }).json;
   assert.ok(/Restmenge anzeigen/.test(seen[0]));
   assert.deepStrictEqual([j.criteria[0].given, j.criteria[0].when], ['eine Teillieferung', 'sie gescannt wird']);
+});
+
+test('Beschreibung zum Kopieren: ohne Titel, ohne verwandte Tickets, eigene Links bleiben; HTML mit Überschriften und escaped', () => {
+  const tk = Object.assign({}, T0, { soll: 'Restmenge <b>anzeigen</b>.', links: 'https://wiki.example/seite', refs: REFS });
+  const j = chat(mock(), tk, '');
+  assert.ok(!/ADF-1021/.test(j.markup) && !/ADF-1021/.test(j.html), 'verwandte Tickets gehören nicht ins Ticket');
+  assert.ok(!/Teillieferungen erfassen/.test(j.markup.split('\n')[0]), 'Titel wird getrennt kopiert');
+  assert.ok(/https:\/\/wiki\.example\/seite/.test(j.markup));
+  assert.ok(/<a href="https:\/\/wiki\.example\/seite">/.test(j.html), j.html);
+  assert.ok(/<h3>1\. Ziel der Anforderung<\/h3>/.test(j.html));
+  assert.ok(/Restmenge &lt;b&gt;anzeigen&lt;\/b&gt;\./.test(j.html), 'Eingaben werden escaped');
+  assert.ok(!/href="javascript/i.test(chat(mock(), Object.assign({}, T0, { links: 'javascript:alert(1)' }), '').html), 'nur http(s) als Link');
+});
+
+test('Detailfelder wie in Jira: werden übernommen, begrenzt und Vorgangstyp geprüft', () => {
+  const tk = Object.assign({}, T0, { type: 'Story', labels: 'Calculation, NL_Blocker  SafetyStock', components: 'Dispo', versions: '', effort: 'XS | 2 PD', package: '2027Q1',
+    app: 'AD Fusion Filiale', responsible: 'AD Fusion Filiale' });
+  const j = chat(mock(), tk, '');
+  for (const k of ['type', 'components', 'effort', 'package', 'app', 'responsible']) assert.strictEqual(j.ticket[k], tk[k], k);
+  assert.strictEqual(j.ticket.labels, 'Calculation NL_Blocker SafetyStock', 'Stichwörter ohne Leerzeichen, durch Leerzeichen getrennt');
+  assert.strictEqual(chat(mock(), Object.assign({}, T0, { type: '<script>' }), '').ticket.type, 'Story');
+  const fresh = call(mock(), 'POST', '/abgleich', { text: [WISH], modus: ['wunsch'], country: ['AT'] }).ctx.result.draft.ticket;
+  assert.strictEqual(fresh.type, 'Story');
+  for (const k of ['labels', 'components', 'versions', 'effort', 'package', 'app', 'responsible']) assert.ok(k in fresh, 'Feld ' + k);
+});
+
+test('Gespräch darf Stichwörter und Komponenten setzen, aber keinen erfundenen Vorgangstyp', () => {
+  const rt = withLlm(mock(), () => ({ set: { labels: 'Wareneingang Restmenge', components: 'Wareneingang', type: 'Quatsch' }, reply: 'Stichwörter ergänzt.' }));
+  const j = chat(rt, T0, 'Stichwörter bitte Wareneingang und Restmenge');
+  assert.strictEqual(j.ticket.labels, 'Wareneingang Restmenge');
+  assert.strictEqual(j.ticket.components, 'Wareneingang');
+  assert.strictEqual(j.ticket.type, 'Story');
+  assert.ok(j.changed.indexOf('labels') >= 0);
 });
 
 Promise.resolve().then(() => {

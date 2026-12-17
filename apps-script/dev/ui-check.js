@@ -212,6 +212,8 @@ function audit() {
     if (!/#\/anforderung/.test(page.url())) note('js', ['#/anforderung'], tag, 'Anforderung steht nicht auf ihrer Seite');
     await check(page, 'Werkstatt ' + tag);
     if (await page.locator('.is-crit').count()) note('js', ['.is-crit'], tag, 'Akzeptanzkriterien gehören erst auf die Seite Test');
+    if ((await page.locator('.ws-dl .ws-row [data-ws-copy]').count()) < 11) note('js', ['.ws-dl'], tag, 'Detailfelder wie in Jira fehlen oder ohne eigenen Kopierknopf');
+    if (!(await page.locator('[data-ws-copy="title"]').count()) || !(await page.locator('[data-ws-copy="desc"]').count())) note('js', ['[data-ws-copy]'], tag, 'Zusammenfassung und Beschreibung nicht getrennt kopierbar');
     const asked = await page.locator('.ws-field.is-asked').count();
     if (!asked) note('js', ['.ws-field.is-asked'], tag, 'kein Feld ist als gefragt markiert');
     await page.fill('#text', 'Heute wird erst bei vollständiger Lieferung gebucht. ' + EVIL);

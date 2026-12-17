@@ -186,7 +186,7 @@ function matchRun_(req) {
   var res = r[0], tw = c.ticketWriter && c.ticketWriter.last;
   if (res && res.draft && tw) {
     var ws = wsState_(wsFromDraft_(tw, res, refsOf_(res.points)), {});
-    res.draft.ticket = ws.ticket; res.draft.ask = ws.ask; res.draft.ticket_issues = ws.issues; res.draft.ticket_markup = ws.markup;
+    res.draft.ticket = ws.ticket; res.draft.ask = ws.ask; res.draft.ticket_issues = ws.issues; res.draft.ticket_markup = ws.markup; res.draft.ticket_html = ws.html;
   }
   return matchPage_(req, { form: form, result: r[0], error: r[1] });
 }
