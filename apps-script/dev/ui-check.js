@@ -160,6 +160,8 @@ function audit() {
     await page.waitForSelector('#composer', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Startseite wurde nicht gezeichnet'));
     await check(page, 'Start ' + tag);
     if ((await page.locator('#top [data-lang], header [data-lang], [data-lang]').count()) !== 2) note('js', ['[data-lang]'], tag, 'Umschalter Deutsch/Englisch fehlt in der Kopfzeile');
+    if (await page.locator('.top-note').count()) note('js', ['.top-note'], tag, '„Beispieldaten“ steht wieder in der Kopfzeile');
+    if (!(await page.locator('.side-foot a[href="#/einstellungen"]').count())) note('js', ['.side-foot'], tag, 'Einstellungen fehlen unten links');
     // Freier Chat: die erste Nachricht ohne @suche geht an Gemini, keine Suche; schlägt Gemini eine Suche vor, gibt es den Knopf dafür
     await page.route('**/api', (route) => {
       const args = JSON.parse(route.request().postData() || '[]');
@@ -299,6 +301,9 @@ function audit() {
     await page.waitForSelector('#hint.err', { timeout: 8000 }).catch(() => note('js', ['#hint'], tag, 'Hinweis bei zu kurzer Eingabe fehlt'));
     await check(page, 'Fehler ' + tag);
     // Daten
+    await page.goto(base + '#/einstellungen', { waitUntil: 'networkidle' });
+    await page.waitForSelector('.set-list [data-lang]', { timeout: 8000 }).catch(() => note('js', ['.set-list'], tag, 'Einstellungen wurden nicht gezeichnet'));
+    await check(page, 'Einstellungen ' + tag);
     await page.goto(base + '#/daten', { waitUntil: 'networkidle' });
     await page.waitForSelector('#h-advice', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Datenseite wurde nicht gezeichnet'));
     await page.waitForTimeout(900);
