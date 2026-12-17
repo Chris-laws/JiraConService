@@ -128,7 +128,7 @@ module.exports = function (test) {
     const w = rankWorld(), c = w.rt.buildContainer();
     const lines = w.rt.urteilGruende_(c, 'Bitte den Lieferschein in Polen anpassen');
     const t = lines.join('\n');
-    assert.ok(/^Urteil: /.test(lines[0]) && /Teil 1: /.test(t) && /Was die KI selbst sagte: /.test(t) && /Oberste Treffer der Suche:/.test(t), t);
+    assert.ok(/^Urteil: /.test(lines[0]) && /Teil 1: /.test(t) && /Was die KI selbst sagte: /.test(t) && /Oberste Treffer der Suche:/.test(t) && /Prüfung am ganzen Ticket: /.test(t), t);
     assert.ok(!/„[^“]*Lieferschein[^“]*“[^|]*\|[^|]*Beleg: .*Zitat/.test(t));
     assert.throws(() => w.rt.urteilGruende_(c, '  '), /DIAG_WUNSCH/);
   });
@@ -351,5 +351,11 @@ module.exports = function (test) {
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'In Progress' }).label, 'in Entwicklung (In Progress)');
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Open' }).label, 'Backlog (Open)');
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Done', res: 'Fixed' }).label, 'umgesetzt (Done)');
+    // Stände aus dem echten Bestand (17.12.2026): „Finished“ und „Fertig“ ohne Lösung sind umgesetzt, „Development Backlog“ ist Backlog
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Finished' }).state, 'umgesetzt');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Fertig' }).state, 'umgesetzt');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Development Backlog' }).state, 'geplant');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Validation INT' }).state, 'in_umsetzung');
+    assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Rejected' }).state, 'abgelehnt');
   });
 };

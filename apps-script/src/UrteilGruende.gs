@@ -19,6 +19,15 @@ function urteilGruende_(c, text) {
     lines.push('  Urteil: ' + it.verdict + (it.why ? ' | Grund der festen Regeln: ' + it.why : '') + (it.ref ? ' | Beleg: ' + it.ref.id : ''));
     lines.push('  Was die KI selbst sagte: ' + (ki ? 'Urteil ' + (ki.v || '-') + ', Ticket ' + (ki.id || '-') + ', Hauptgegenstand gleich: ' + (ki.main_same === null ? 'keine Angabe' : ki.main_same) : 'nichts (kein KI-Urteil zu diesem Teil)'));
   });
+  var wh = pts.overall && pts.overall.whole;
+  if (wh) {
+    lines.push('Prüfung am ganzen Ticket: ' + wh.asked + ' Tickets gefragt, ' + wh.checked + ' beantwortet; als Duplikat anerkannt: ' + (wh.dup || 'keins') +
+      (wh.denied ? '; Duplikat von der zweiten Prüfung abgelehnt: ' + wh.denied + ' (' + (wh.counter || '-') + ')' : '') + (wh.near ? '; fast ein Duplikat: ' + wh.near : ''));
+    (wh.tickets || []).forEach(function (t) {
+      lines.push('  ' + t.id + ' | gleicher Zusammenhang: ' + t.ctx + ' | KI meldet Duplikat: ' + t.dup + ' | Teile je: ' + (t.v || []).join('/') + ' | Zusätze: ' + t.extra + ' | Zitate nicht wörtlich: ' + t.qno);
+    });
+    if ((wh.context_no || []).length) lines.push('  anderer Zusammenhang laut Prüfung: ' + wh.context_no.join(', '));
+  } else lines.push('Prüfung am ganzen Ticket: nicht gelaufen (Teile nicht geprüft oder keine KI).');
   lines.push('Oberste Treffer der Suche:');
   (r.hits || []).slice(0, 8).forEach(function (h, i) {
     lines.push('  ' + (i + 1) + '. ' + h.id + ' | Stufe ' + h.level + ' | Status ' + (h.status || '-') + ' | Wert ' + (h.score === undefined ? '-' : h.score));

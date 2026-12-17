@@ -226,8 +226,9 @@ function implStatus_(row) {
   else if (/won.?t|abgelehnt|reject|declin|nicht umgesetzt|cannot|invalid|obsolete|cancel|storniert|verworfen|zurückgewiesen|wird nicht|nicht behoben|nicht reproduzierbar/i.test(res)) state = 'abgelehnt';
   else if (/reject|abgelehnt|cancel|storniert|verworfen/i.test(st)) state = 'abgelehnt'; // Status „Rejected“ mit Lösung „Fertig“ ist abgelehnt
   else if (res) state = 'umgesetzt';
-  else if (/done|closed|resolved|erledigt|geschlossen|abgeschlossen|released|deployed|live\b|produktiv/i.test(st)) state = 'umgesetzt';
-  else if (/progress|umsetzung|in arbeit|develop|entwicklung|test|review|abnahme|uat|implement|realisierung/i.test(st)) state = 'in_umsetzung';
+  else if (/done|closed|resolved|erledigt|geschlossen|abgeschlossen|released|deployed|live\b|produktiv|finished|fertig|complete[d]?\b|delivered/i.test(st)) state = 'umgesetzt';
+  else if (/backlog/i.test(st)) state = 'geplant'; // „Development Backlog“ ist noch nicht in Entwicklung (17.12.2026)
+  else if (/progress|umsetzung|in arbeit|develop|entwicklung|test|review|abnahme|uat|validation|validierung|implement|realisierung/i.test(st)) state = 'in_umsetzung';
   else state = 'geplant';
   var labels = { umgesetzt: 'umgesetzt', in_umsetzung: 'in Entwicklung', geplant: 'Backlog', abgelehnt: 'abgelehnt', duplikat: 'als Duplikat geschlossen' }; // Chris' Worte (16.12.2026)
   return { state: state, label: labels[state] + (st ? ' (' + st + ')' : ''), status: st || null };
@@ -1069,7 +1070,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
       overall.whole = { checked: wRes.length, context_no: wRes.filter(function (w) { return !w.ctx; }).map(function (w) { return w.row.doc_id; }), dup: dupT ? dupT.row.doc_id : '',
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
         quote_why: wRes.reduce(function (o, w) { Object.keys(w.qwhy || {}).forEach(function (k) { o[k] = (o[k] || 0) + w.qwhy[k]; }); return o; }, {}),
-        tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup }; }),
+        tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup, v: w.parts.map(function (q) { return q.v; }) }; }),
         near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo, counter: wAgain ? wAgain.why : dupT || wDenied ? 'ausfall' : '' };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
