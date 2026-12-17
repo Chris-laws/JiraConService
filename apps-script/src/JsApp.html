@@ -497,11 +497,12 @@
   /** Wörter des Zitats, die auch im Punkt stehen, werden markiert (Vergleich über die ersten fünf Buchstaben). */
   var MARK_SKIP = /^(soll|werd|könn|kann|muss|müss|eine|dami|bleib|habe|nich|sowi|auße|zusä|imme|auto|beim|alle|shou|woul|coul|whic|thei|ther|thes|with|from|that|will|have|also|into)/;
   /** Zitate wörtlich aus dem Ticket bleiben dort unverändert; für die Anzeige ohne HTML-Tags, Entitäten und Jira-Wiki-Zeichen. */
-  var DECODE = document.createElement('textarea');
+  var DECODE = null;
   function plainText(v) {
     var s = String(v === null || v === undefined ? '' : v);
     if (!/[<&{]|^\s*h[1-6]\.|\u00a0/m.test(s)) return s.replace(/[ \t]+/g, ' ');
     s = s.replace(/<\s*br\s*\/?\s*>/gi, '\n').replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n').replace(/<[^>]*>/g, '');
+    DECODE = DECODE || document.createElement('textarea');
     DECODE.innerHTML = s; s = DECODE.value;
     s = s.replace(/^\s*h[1-6]\.\s*/gim, '').replace(/\{(code|noformat|quote|panel|color)(:[^}]*)?\}/gi, '').replace(/\{\{([^}]*)\}\}/g, '$1');
     return s.replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
