@@ -45,7 +45,7 @@
       hero: 'Gibt es das schon?',
       preview_title: 'Ähnlich zu deiner Eingabe', preview_none: 'Noch nichts Ähnliches gefunden.', preview_note: 'Erste Treffer beim Tippen. Die genaue Prüfung startet mit Enter.', preview_say: ['1 ähnlicher Eintrag', '{n} ähnliche Einträge'],
       hint_check: 'Zeigt, ob es das Thema in Jira oder Confluence schon gibt.', hint_wish: 'Zeigt zusätzlich, in welchen Stream der Wunsch gehört, und schreibt den Ticket-Text vor.',
-      text_label: 'Dein Anliegen', placeholder: 'Beschreibe dein Anliegen in eigenen Worten …', placeholder_next: 'Frage zum Ergebnis stellen · @suche … startet eine neue Suche', fu_running: 'Gemini liest die gefundenen Tickets', fu_new: 'Als neues Anliegen prüfen',
+      text_label: 'Dein Anliegen', placeholder: 'Schreib frei mit Gemini · @suche … durchsucht Jira und Confluence', placeholder_next: 'Schreib frei mit Gemini · @suche … durchsucht Jira und Confluence', fu_running: 'Gemini liest die gefundenen Tickets', fu_new: 'Als neues Anliegen prüfen', fu_search: 'Als Suche starten', fu_thinking: 'Gemini antwortet',
       sources: 'Quellen', country: 'Land', run: 'Abgleichen', running: 'Abgleich läuft',
       too_short: 'Bitte beschreibe das Anliegen in einem ganzen Satz.', no_source: 'Bitte mindestens eine Quelle wählen.',
       step1: 'Suche nach Stichwörtern und nach Bedeutung', step2: 'Die besten Stellen werden sortiert', step3: 'Das Ergebnis wird zusammengestellt',
@@ -133,7 +133,7 @@
       hero: 'Does this exist already?',
       preview_title: 'Similar to your text', preview_none: 'Nothing similar found yet.', preview_note: 'First matches while you type. Press Enter for the full check.', preview_say: ['1 similar entry', '{n} similar entries'],
       hint_check: 'Shows whether the topic already exists in Jira or Confluence.', hint_wish: 'Also shows which stream the request belongs to and drafts the ticket text.',
-      text_label: 'Your request', placeholder: 'Describe your request in your own words …', placeholder_next: 'Ask about this result · @search … starts a new search', fu_running: 'Gemini is reading the tickets found', fu_new: 'Check as a new request',
+      text_label: 'Your request', placeholder: 'Chat freely with Gemini · @search … searches Jira and Confluence', placeholder_next: 'Chat freely with Gemini · @search … searches Jira and Confluence', fu_running: 'Gemini is reading the tickets found', fu_new: 'Check as a new request', fu_search: 'Start as a search', fu_thinking: 'Gemini is answering',
       sources: 'Sources', country: 'Country', run: 'Check', running: 'Checking',
       too_short: 'Please describe the request in a full sentence.', no_source: 'Please choose at least one source.',
       step1: 'Searching by keywords and by meaning', step2: 'Ordering the best passages', step3: 'Putting the result together',
@@ -203,8 +203,8 @@
   /** Die Anforderung, an der gerade gearbeitet wird: alle drei Seiten zeigen sie. */
   /** Laufender Beitrag. In „Wissen finden“ der neueste; auf Anforderung und Test der zuletzt gewählte (ein Gespräch kann mehrere Ergebnisse haben). */
   function cur() {
-    var f = S.path !== '/abgleich' && S.focus ? turnById(S.focus) : null;
-    return f || S.turns[S.turns.length - 1] || null;
+    if (S.path === '/abgleich') return S.turns[S.turns.length - 1] || null;
+    return (S.focus && turnById(S.focus)) || lastResultTurn();
   }
   function lvl(v) { return v === 'duplicate' || v === 'similar' ? v : 'new'; }
   /** Der Entwurf zählt erst, wenn keine Rückfrage mehr offen ist. */
@@ -245,7 +245,9 @@
   function turnById(id) { return S.turns.filter(function (x) { return x.id === +id; })[0] || null; }
   /** Breites Fenster: rechts steht dauerhaft die Quellenansicht. Schmal: Quellen in der Antwort, Details als Fenster darüber. */
   function wide() { return !!(window.matchMedia && window.matchMedia('(min-width: 1181px)').matches); }
-  function focusTurn() { return (S.insp && turnById(S.insp.turn)) || (S.focus && turnById(S.focus)) || S.turns[S.turns.length - 1] || null; }
+  /** Beiträge mit Suchergebnis (Chat-Beiträge ohne Suche zählen für Panel, Anforderung und Test nicht). */
+  function lastResultTurn() { for (var i = S.turns.length - 1; i >= 0; i--) if (S.turns[i].kind !== 'chat') return S.turns[i]; return null; }
+  function focusTurn() { return (S.insp && turnById(S.insp.turn)) || (S.focus && turnById(S.focus)) || lastResultTurn(); }
   function initials() {
     var n = S.ctx && S.ctx.me && S.ctx.me.name ? String(S.ctx.me.name).trim() : '';
     if (!n) return '';
@@ -1148,6 +1150,7 @@
   }
 
   function turnHtml(turn) {
+    if (turn.kind === 'chat') return '<article class="turn is-chat" id="turn-' + turn.id + '"><div class="fu-list" id="fu-' + turn.id + '">' + followHtml(turn) + '</div></article>';
     var f = turn.form;
     var meta = f.quellen.length === 1 ? '<p class="q-meta">' + esc(t('only_in', { s: srcName(f.quellen[0]) })) + '</p>' : '';
     var adds = S.path === '/anforderung' ? (turn.adds || []).map(function (x) { return '<p class="q-bubble">' + esc(x) + '</p>'; }).join('') : '';
@@ -1159,16 +1162,17 @@
   function followHtml(turn) {
     return (turn.follow || []).map(function (f, i) {
       var body;
-      if (f.state === 'run') body = thinkHtml(t('fu_running'));
+      if (f.state === 'run') body = thinkHtml(t(f.tickets ? 'fu_running' : 'fu_thinking'));
       else if (f.state === 'error') body = '<div class="note" role="status">' + icon('alert') + '<p>' + esc(t('failed') + ': ' + f.error) + '</p></div>' +
         '<div class="acts"><button type="button" class="act is-quiet" data-fu-new="' + turn.id + '-' + i + '">' + icon('search') + '<span>' + t('fu_new') + '</span></button></div>';
-      else body = '<p class="prose">' + esc(f.antwort).replace(/\b([A-Z][A-Z0-9]+-\d+)\b/g, '<span class="nw mono">$1</span>') + '</p>' +
+      else body = '<p class="prose fu-a">' + esc(f.antwort).replace(/\b([A-Z][A-Z0-9]+-\d+)\b/g, '<span class="nw mono">$1</span>') + '</p>' +
         ((f.belege || []).length ? '<ul class="fu-proof">' + f.belege.slice(0, 4).map(function (b) {
           var u = safeUrl(b.url), id = esc(b.id || '');
           return '<li>' + (u ? '<a class="mono" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + id + '</a>' : '<span class="mono">' + id + '</span>') +
             (b.title ? '<span class="fu-t">' + esc(b.title) + '</span>' : '') + (b.quote ? '<blockquote>' + esc(plainText(b.quote)) + '</blockquote>' : '') + '</li>';
         }).join('') + '</ul>' : '') +
-        '<div class="acts"><button type="button" class="act is-quiet" data-fu-new="' + turn.id + '-' + i + '">' + icon('search') + '<span>' + t('fu_new') + '</span></button></div>';
+        (f.art === 'suche' && f.vorschlag ? '<div class="acts"><button type="button" class="act" data-fu-search="' + turn.id + '-' + i + '">' + icon('search') + '<span>' + t('fu_search') + '</span></button></div>'
+          : f.art === 'ticket' ? '<div class="acts"><button type="button" class="act is-quiet" data-fu-new="' + turn.id + '-' + i + '">' + icon('search') + '<span>' + t('fu_new') + '</span></button></div>' : '');
       return '<div class="fu"><div class="q"><p class="q-bubble">' + esc(f.q) + '</p></div><div class="a in" aria-live="polite">' + body + '</div></div>';
     }).join('');
   }
@@ -1182,23 +1186,49 @@
     (r.hits || []).forEach(function (h) { add(h.id, h.source); });
     return out;
   }
+  /** Die letzten 10 Nachrichten des ganzen Gesprächs: Anfragen als Nutzer, Ergebnisse als kurze Zeile, Folgefragen mit Antwort. */
+  function chatHistory() {
+    var out = [];
+    S.turns.forEach(function (tn) {
+      if (tn.kind !== 'chat' && tn.result) {
+        var r = tn.result, ids = (r.hits || []).slice(0, 3).map(function (h) { return h.id; }).filter(Boolean);
+        out.push({ role: 'user', text: '@suche ' + tn.form.text }, { role: 'ai', text: plainText(headline(r)) + (ids.length ? ' Treffer: ' + ids.join(', ') + '.' : '') });
+      }
+      (tn.follow || []).forEach(function (f) { if (f.state === 'done') out.push({ role: 'user', text: f.q }, { role: 'ai', text: f.antwort }); });
+    });
+    return out.slice(-10).map(function (m) { return { role: m.role, text: String(m.text).slice(0, 800) }; });
+  }
+  /** Freier Chat mit Gemini: ohne Ergebnis ein Chat-Beitrag, mit Ergebnis eine Frage dazu (Tickets gehen mit). */
+  function chatAsk(text) {
+    var last = S.turns[S.turns.length - 1];
+    if (last && (last.kind === 'chat' || last.state === 'done')) { followAsk(last, text); return; }
+    var turn = { id: ++S.seq, kind: 'chat', form: { text: '', modus: 'chat', country: S.form.country, quellen: S.form.quellen.slice() }, state: 'done', follow: [] };
+    S.turns.push(turn); S.preview = null; previewSeq++;
+    drawMain(); drawInsp();
+    followAsk(turn, text);
+  }
   function followAsk(turn, text) {
     var list = turn.follow || (turn.follow = []);
-    var hist = [];
-    list.forEach(function (f) { if (f.state === 'done') hist.push({ role: 'user', text: f.q }, { role: 'ai', text: f.antwort }); });
-    var f = { q: text, state: 'run' };
+    var hist = chatHistory(), base = lastResultTurn();
+    var tickets = base && base.result ? followTickets(base.result) : [];
+    var f = { q: text, state: 'run', tickets: tickets.length > 0 };
     list.push(f);
     var ta = $('text'); if (ta) ta.value = '';
-    S.form.text = ''; setBusy(true); paintFollow(turn); scrollEnd(); say(t('fu_running'));
-    api('POST', '/abgleich/folge', { frage: [text], wunsch: [turn.form.text], tickets: [JSON.stringify(followTickets(turn.result))], verlauf: [JSON.stringify(hist.slice(-10))], direkt: ['1'] }).then(function (res) {
+    S.form.text = ''; setBusy(true); paintFollow(turn); scrollEnd(); say(t(f.tickets ? 'fu_running' : 'fu_thinking'));
+    api('POST', '/abgleich/folge', { frage: [text], wunsch: [base ? base.form.text : ''], tickets: [JSON.stringify(tickets)], verlauf: [JSON.stringify(hist)], direkt: ['1'] }).then(function (res) {
       var j = res && res.json ? res.json : res || {};
       if (j.error) throw new Error(j.error);
-      if (j.neu || (res && res.template === 'notfound')) { f.state = 'new'; return; } // ohne diesen Weg auf dem Server: suchen wie bisher
+      if (j.neu || (res && res.template === 'notfound')) { f.state = 'new'; return; } // KI nicht verfügbar oder Weg fehlt: suchen wie bisher
       f.state = 'done'; f.antwort = String(j.antwort || ''); f.belege = Array.isArray(j.belege) ? j.belege : [];
+      f.art = j.art === 'ticket' || j.art === 'suche' ? j.art : 'frei'; f.vorschlag = String(j.vorschlag || '').slice(0, 2000);
     }).catch(function (e) { f.state = 'error'; f.error = msg(e); }).then(function () {
       setBusy(false);
-      if (f.state === 'new') { list.splice(list.indexOf(f), 1); paintFollow(turn); startSearch(text); return; }
-      if (f.state === 'done') remember(turn);
+      if (f.state === 'new') {
+        list.splice(list.indexOf(f), 1);
+        if (turn.kind === 'chat' && !list.length) { S.turns.splice(S.turns.indexOf(turn), 1); drawMain(); } else paintFollow(turn);
+        startSearch(text); return;
+      }
+      if (f.state === 'done' && turn.kind !== 'chat') remember(turn);
       paintFollow(turn); scrollEnd(); say(f.state === 'done' ? f.antwort : t('failed'));
       var tb = $('text'); if (tb) tb.focus({ preventScroll: true });
     });
@@ -1404,7 +1434,7 @@
     if (open || !wide()) return open;
     var turn = cur();
     if (S.path === '/anforderung') return wsOf(turn) ? wsMaskHtml(turn) : draftOf(turn) ? reqPanelHtml(turn) : '';
-    return S.turns.length || (S.preview && S.preview.items.length) ? panelHtml() : '';
+    return lastResultTurn() || (S.preview && S.preview.items.length) ? panelHtml() : '';
   }
   // ---------- Zeichnen ----------
 
@@ -1579,10 +1609,10 @@
     var now = cur(), req = S.path === '/anforderung';
     // Auf der Seite Anforderung ergänzt die Eingabe die laufende Anforderung, statt eine neue zu beginnen.
     if (req && now && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } if (wsOf(now)) wsSend(now, text); else refine(now, text); return; }
-    // Nach einem Ergebnis ist jede Nachricht eine Frage dazu; nur „@suche …“ / „@search …“ startet eine neue Suche (Chris 17.12.2026).
+    // „Wissen finden“ ist ein freier Chat mit Gemini; nur „@suche …“ / „@search …“ startet die Suche in Jira und Confluence (Chris 17.12.2026).
     var mark = /^@(suche|search)\b\s*/i.exec(text);
     if (mark) { startSearch(text.slice(mark[0].length).trim()); return; }
-    if (!req && now && now.state === 'done' && now.result) { if (text.length < 2) { hint(t('too_short'), true); return; } followAsk(now, text); return; }
+    if (!req) { if (text.length < 2) { hint(t('too_short'), true); return; } chatAsk(text); return; }
     startSearch(text);
   }
   /** Ein Gespräch wächst nur an: neue Suchen kommen unter die bisherigen. „Neue Anfrage“ leert es. Auf Anforderung beginnt eine neue Anfrage neu. */
@@ -1826,6 +1856,8 @@
     if (previewTimer) clearTimeout(previewTimer);
     var ta = $('text'), text = ta ? ta.value.trim() : '';
     if (S.turns.length || !wide() || S.insp || S.path !== '/abgleich') return;
+    if (!/^@(suche|search)\b/i.test(text)) { if (S.preview) { S.preview = null; previewSeq++; swapPanel(); } return; }
+    text = text.replace(/^@(suche|search)\b\s*/i, '');
     if (text.length < PREVIEW_MIN) { if (S.preview) { S.preview = null; previewSeq++; swapPanel(); } return; }
     if (S.preview && S.preview.text === text) return;
     previewTimer = setTimeout(function () { runPreview(text); }, PREVIEW_WAIT);
@@ -1960,6 +1992,7 @@
       M.flip(box.closest('.turn, .insp-body'), function () { turn.all = !turn.all; box.innerHTML = hitsHtml(turn); }).then(function () { var b = box.querySelector('.more-btn'); if (b) b.focus({ preventScroll: true }); });
       return;
     }
+    if (el.hasAttribute('data-fu-search')) { var sp2 = el.getAttribute('data-fu-search').split('-'), st2 = turnById(sp2[0]), sq = st2 && st2.follow && st2.follow[+sp2[1]]; if (sq && sq.vorschlag && !S.busy) startSearch(sq.vorschlag); return; }
     if (el.hasAttribute('data-fu-new')) { var fp = el.getAttribute('data-fu-new').split('-'), ft = turnById(fp[0]), fq = ft && ft.follow && ft.follow[+fp[1]]; if (fq && !S.busy) startSearch(fq.q); return; }
     if (el.hasAttribute('data-ws-copy')) { var wcp = cur(); if (wcp) wsCopy(wcp, el.getAttribute('data-ws-copy'), el); return; }
     if (el.hasAttribute('data-copy')) { var tc = turnById(el.getAttribute('data-copy')); if (tc && tc.result && tc.result.draft) copyText(tc.result.draft.markup || '', el); return; }

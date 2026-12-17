@@ -159,8 +159,29 @@ function audit() {
     await page.goto(base, { waitUntil: 'networkidle' });
     await page.waitForSelector('#composer', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Startseite wurde nicht gezeichnet'));
     await check(page, 'Start ' + tag);
+    // Freier Chat: die erste Nachricht ohne @suche geht an Gemini, keine Suche; schlägt Gemini eine Suche vor, gibt es den Knopf dafür
+    await page.route('**/api', (route) => {
+      const args = JSON.parse(route.request().postData() || '[]');
+      if (args[1] !== '/abgleich/folge') return route.continue();
+      const q = args[2].frage[0];
+      const json = /Kasse/.test(q) ? { neu: false, art: 'suche', antwort: 'Dafür schaue ich in Jira und Confluence nach.', vorschlag: 'Kasse Pfandbon Kamera', belege: [] }
+        : { neu: false, art: 'frei', antwort: 'Mir geht es gut, danke! ' + EVIL, belege: [] };
+      route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result: JSON.stringify({ json, status: 200 }) }) });
+    });
+    await page.fill('#text', 'hi wie gehts dir');
+    await page.click('#composer button[type=submit]');
+    await page.waitForSelector('.turn.is-chat .fu-a', { timeout: 8000 }).catch(() => note('js', ['.is-chat'], tag, 'Erste Nachricht wird nicht als Chat beantwortet'));
+    if (await page.locator('[id^=h-verdict]').count()) note('js', ['.is-chat'], tag, 'Plaudern hat eine Suche gestartet');
+    await page.fill('#text', 'Gibt es schon etwas zur Kasse mit Pfandbons?');
+    await page.click('#composer button[type=submit]');
+    await page.waitForSelector('[data-fu-search]', { timeout: 8000 }).catch(() => note('js', ['[data-fu-search]'], tag, 'Knopf „Als Suche starten“ fehlt'));
+    if ((await page.locator('.turn.is-chat').count()) !== 1) note('js', ['.is-chat'], tag, 'Chat-Nachrichten landen nicht im selben Gespräch');
+    await check(page, 'Chat ' + tag);
+    await page.unroute('**/api');
+    await page.click('[data-new]');
+    await page.waitForFunction(() => !document.querySelector('.turn'), null, { timeout: 8000 }).catch(() => note('js', ['[data-new]'], tag, '„Neue Anfrage“ leert das Gespräch nicht'));
     // Prüfen: Treffer aus den (bösartig präparierten) Testdaten, Eingabe selbst ebenfalls bösartig
-    await page.fill('#text', 'Bestellvorschlag Feiertage Wareneingang Teillieferungen ' + EVIL);
+    await page.fill('#text', '@suche Bestellvorschlag Feiertage Wareneingang Teillieferungen ' + EVIL);
     await page.press('#text', 'Enter');
     await page.waitForSelector('[id^=h-verdict]', { timeout: 8000 }).catch(() => note('js', ['main'], tag, 'Ergebnis wurde nicht gezeichnet'));
     await page.waitForTimeout(1200);
@@ -201,7 +222,7 @@ function audit() {
     await check(page, 'Folgefrage ' + tag);
     await page.unroute('**/api');
     // Aufteilung nach Stream: zwei neue Teile in verschiedenen Streams, Vorschlag im Chat, ein Teil-Ticket einzeln prüfen
-    await page.fill('#text', 'Der Bestellvorschlag soll Wetterdaten je Region nutzen. Im Wareneingang sollen Rollcontainer beim Abladen per Scan gezählt werden. ' + EVIL);
+    await page.fill('#text', '@suche Der Bestellvorschlag soll Wetterdaten je Region nutzen. Im Wareneingang sollen Rollcontainer beim Abladen per Scan gezählt werden. ' + EVIL);
     await page.click('#composer button[type=submit]');
     await page.waitForSelector('#main .split-plan [data-split]', { timeout: 8000 }).catch(() => note('js', ['.split-plan'], tag, 'kein Vorschlag zur Aufteilung'));
     await page.waitForTimeout(900);
@@ -214,7 +235,7 @@ function audit() {
     await page.waitForFunction((n) => { const ts = document.querySelectorAll('.turn'); const last = ts[ts.length - 1]; return ts.length === n + 1 && last.querySelector('[id^=h-verdict]') && !last.querySelector('.split-plan') && !document.querySelector('.think'); }, turnsBefore, { timeout: 8000 })
       .catch(() => note('js', ['[data-split]'], tag, 'Teil-Ticket startet keine eigene Prüfung'));
     // Wunsch: erst prüfen, dann per Knopf in derselben Antwort zum Wunsch machen (Stream, Entwurf, Vorbilder)
-    await page.fill('#text', 'Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben ' + EVIL +
+    await page.fill('#text', '@suche Im Wareneingang sollen Teillieferungen einer Palette erfasst werden können, damit offene Restmengen sichtbar bleiben ' + EVIL +
       '. Außerdem soll das Palettenetikett beim Wareneingang gescannt werden. Die offene Restmenge soll beim Lieferanten angefragt werden.');
     await page.click('#composer button[type=submit]');
     await page.waitForFunction(() => document.querySelectorAll('[data-as-wish]').length && !document.querySelector('.turn:last-child .think'), null, { timeout: 8000 }).catch(() => note('js', ['[data-as-wish]'], tag, 'Knopf „Wunsch“ fehlt'));
@@ -272,7 +293,7 @@ function audit() {
     await page.waitForSelector('#text', { timeout: 8000 }).catch(() => note('js', ['#text'], tag, 'Rückweg zu „Wissen finden“ fehlt'));
     await page.waitForTimeout(600);
     // Zu kurze Eingabe: Hinweis unter dem Feld, keine Anfrage
-    await page.fill('#text', 'kurz');
+    await page.fill('#text', '@suche kurz');
     await page.click('#composer button[type=submit]');
     await page.waitForSelector('#hint.err', { timeout: 8000 }).catch(() => note('js', ['#hint'], tag, 'Hinweis bei zu kurzer Eingabe fehlt'));
     await check(page, 'Fehler ' + tag);
