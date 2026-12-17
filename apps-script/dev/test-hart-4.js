@@ -172,7 +172,7 @@ module.exports = function (test) {
       w.faults.v1Noise = true;
       tapGemini(rt, { tokens: true });
       // Aufrufgrenze praktisch aus; Dollar-Grenze so, dass 40 % davon mitten in der Auswahl erreicht werden
-      rt.OVR_CAP_ = { llm: 1e6, usd: 7 };
+      rt.OVR_CAP_ = { llm: 1e6, usd: 7.5 };
       rt.overnightRankingStart();
       kosten = { w, st: w.run(800).st };
     }
@@ -183,7 +183,7 @@ module.exports = function (test) {
     const { w, st } = kostenLauf();
     assert.strictEqual(st.phase, 'DONE', JSON.stringify(st.log.slice(-6)));
     assert.ok(!st.error, st.error);
-    // M14: Kostenanteil der Auswahl (40 % von 7 Dollar) greift nach mindestens 40 Fällen, die Auswahl geht mit ihnen weiter
+    // M14: Kostenanteil der Auswahl (40 % von 7,5 Dollar; die Grenze ist auf die Länge des Zerlege-Prompts eingestellt, nach dessen Verlängerung am 17.12. von 7 auf 7,5) greift nach mindestens 40 Fällen, die Auswahl geht mit ihnen weiter
     const cutLog = st.log.filter((l) => /Kostenanteil der Auswahl erreicht/.test(l));
     assert.strictEqual(cutLog.length, 1, 'Kostenanteil nicht geprüft: ' + JSON.stringify(st.log.slice(0, 8)));
     assert.ok(st.sel.cut >= 40 && st.sel.cut < st.sel.n, 'sel.cut ' + st.sel.cut + ' von ' + st.sel.n);
@@ -193,7 +193,7 @@ module.exports = function (test) {
     assert.ok(!st.log.some((l) => /Lauf 2/.test(l)), 'kein Lauf 2 nach erreichtem Kostenanteil');
     // M12: die Dollar-Grenze beendet den Lauf (Aufrufe weit unter ihrer Grenze)
     assert.ok(st.costStop, 'Dollar-Grenze nicht gemeldet: ' + JSON.stringify(st.log.slice(-5)));
-    assert.ok(st.usage.usd >= 7 && st.usage.usd < 9, 'Dollar ' + st.usage.usd);
+    assert.ok(st.usage.usd >= 7.5 && st.usage.usd < 9.5, 'Dollar ' + st.usage.usd);
     assert.ok(st.usage.llm < 20000, 'Aufrufe ' + st.usage.llm);
     assert.ok(!st.failedAt, 'nicht durch Stillstand beendet: ' + st.failedAt);
     assert.ok(!(st.activation && st.activation.ok) && !st.lockResult, 'keine Lockbox, keine Aktivierung');

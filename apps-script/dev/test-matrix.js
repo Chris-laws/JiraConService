@@ -107,7 +107,11 @@ module.exports = function (test) {
     assert.strictEqual(m.verdict, 'neu');
     assert.deepStrictEqual(m.open, ['A', 'B']);
     assert.strictEqual(m.recommendation.kind, 'neu');
-    assert.strictEqual(m.recommendation.ticket, null);
+    // Chris 17.12.: „neu“ nennt das nächste Ticket der Suche mit seinem Stand aus den Jira-Daten, statt blind ein neues Ticket zu empfehlen
+    assert.strictEqual(m.recommendation.ticket.id, 'ADFCR-1');
+    assert.ok(/\{id\}/.test(m.recommendation.text) && /umgesetzt \(Done\)/.test(m.recommendation.text) && /neues Ticket/.test(m.recommendation.text));
+    m = plain(rt.rqMatrix_([item('A', 'kein_treffer')], overall('neu'), { hits: [] }));
+    assert.strictEqual(m.recommendation.ticket, null, 'ohne Treffer bleibt es bei „neu anlegen“');
     assert.ok(!/\{id\}/.test(m.recommendation.text));
     m = plain(rt.rqMatrix_([item('A', 'identisch', ref('ADFCR-1'), IMPL.done), item('B', 'widerspruechlich', ref('ADFCR-2'), IMPL.run)], overall('widerspruch', { covering: [{ id: 'ADFCR-1', source: 'jira' }] }), { hits: HITS }));
     assert.strictEqual(m.verdict, 'widerspruch');
@@ -118,6 +122,21 @@ module.exports = function (test) {
     assert.strictEqual(m.verdict, 'neu');
     assert.strictEqual(m.recommendation.kind, 'klaeren');
     assert.strictEqual(m.recommendation.ticket, null);
+  });
+
+  test('UrteilGruende.gs: gibt je Teil Urteil, Grund und KI-Angabe sowie die obersten Treffer aus, ohne Tickettexte; ohne Wunsch eine klare Meldung', () => {
+    const w = rankWorld(), c = w.rt.buildContainer();
+    const lines = w.rt.urteilGruende_(c, 'Bitte den Lieferschein in Polen anpassen');
+    const t = lines.join('\n');
+    assert.ok(/^Urteil: /.test(lines[0]) && /Teil 1: /.test(t) && /Was die KI selbst sagte: /.test(t) && /Oberste Treffer der Suche:/.test(t), t);
+    assert.ok(!/„[^“]*Lieferschein[^“]*“[^|]*\|[^|]*Beleg: .*Zitat/.test(t));
+    assert.throws(() => w.rt.urteilGruende_(c, '  '), /DIAG_WUNSCH/);
+  });
+
+  test('Zerlege-Prompt: Gegensatz („nur X statt Y“) bleibt im Teil, der Wunschtext steht unverändert im Prompt', () => {
+    const p = rt.rqSplitPrompt_('rabatt-abverkäufe nur am stichtag statt ganze woche rausgerechnet');
+    assert.ok(/Gegensatz/.test(p) && /„statt“ oder „sondern“/.test(p));
+    assert.ok(p.indexOf('nur am stichtag statt ganze woche rausgerechnet') > 0);
   });
 
   test('Matrix: Stand eines Tickets ohne Status in der Zeile kommt aus der Trefferliste', () => {

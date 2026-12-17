@@ -56,7 +56,9 @@ var RQ_SPLIT_PROMPT_ = 'Bestimme zuerst den Hauptgegenstand des Wunsches in "mai
   '): die Funktionen, Felder und Regeln, die für diesen Hauptgegenstand gewünscht sind. Jede Teilanforderung nennt ihren Gegenstand ' +
   'selbst, sodass sie ohne die anderen verständlich ist; zerlege nichts, was nur zusammen Sinn ergibt. Die Beschreibung des ' +
   'heutigen Zustands ist keine Teilanforderung. ' +
-  'Eine Begründung („damit …“) gehört zur Teilanforderung davor, ebenso ein Nebensatz („indem …“, „wobei …“). Ausnahmen (z. B. ein ' +
+  'Eine Begründung („damit …“) gehört zur Teilanforderung davor, ebenso ein Nebensatz („indem …“, „wobei …“). Ein Gegensatz ' +
+  '(„nur X statt Y“, „nicht X, sondern Y“, „statt …“) bleibt vollständig im Satz der Teilanforderung, die er betrifft; kürze nie so, ' +
+  'dass der Teil nach „statt“ oder „sondern“ fehlt, denn er unterscheidet diesen Wunsch von dem allgemeinen. Ausnahmen (z. B. ein ' +
   'Nummernkreis), Bedingungen und was unverändert bleiben soll sind keine eigenen Teilanforderungen, sondern gehören in constraints der ' +
   'Teilanforderung, die sie betreffen. Formuliere jede als kurzen Satz in den ' +
   'Worten des Wunsches und bestimme ihre Merkmale: object = Geschäftsobjekt (z. B. Bestellvorschlag), process = fachlicher Prozess ' +
@@ -425,6 +427,11 @@ function rqMatchLlm_(c, parts, cands, opts) {
     } else {
       out[i] = { verdict: v, row: null, quote: '', same: [] };
     }
+  });
+  // Diagnose (17.12.2026, UrteilGruende.gs → urteilGruende): was die KI selbst je Teil gesagt hat, bevor die festen Regeln darauf wirkten
+  data.items.forEach(function (it) {
+    var i = Number(it && it.part) - 1, ref = byNo[Number(it && it.source)];
+    if (i >= 0 && i < parts.length && out[i]) out[i].ki = { v: String(it.verdict || ''), id: ref && ref.row ? ref.row.doc_id : '', main_same: it.main_same === false ? false : it.main_same === true ? true : null };
   });
   out = out.map(function (x) { return x || { verdict: 'unklar', row: null, quote: '', same: [], why: 'ohne Urteil der KI' }; });
   // v2: Ein Teil, der sich nur auf einen anderen bezieht („dies soll für alle Länder gelten“), trifft allein auf sehr viele
@@ -893,7 +900,14 @@ function rqMatrix_(items, overall, ctx) {
   } else if (state === 'widerspruch') {
     how = rec('klaeren', lead ? 'Widerspricht {id}. Vor einem neuen Ticket mit den Verantwortlichen klären.' : 'Widerspricht einem vorhandenen Ticket. Vor einem neuen Ticket klären.');
   } else if (state === 'neu') {
-    lead = null; how = rec('neu', 'Nichts davon gibt es schon. Ein neues Ticket anlegen.');
+    // Nächstes Ticket der Suche (nur Treffer mit Mindestnähe, die Trefferliste filtert den Rest): nie „einfach neu anlegen“, ohne es zu nennen.
+    var top = hits.filter(function (h) { return h && h.id && h.source; })[0];
+    if (top) {
+      var tImpl = implOf(top.source, top.id, null);
+      lead = { id: top.id, source: top.source, title: top.title, url: top.url || '', impl: tImpl };
+      how = rec('neu', 'Keiner der Teile ist belegt. Am nächsten liegt {id}' + (tImpl && tImpl.label ? ' (' + tImpl.label + ')' : '') +
+        ', es deckt dein Anliegen laut Prüfung nicht ab. Sieh es dir kurz an; passt es nicht, ein neues Ticket anlegen.');
+    } else { lead = null; how = rec('neu', 'Nichts davon gibt es schon. Ein neues Ticket anlegen.'); }
   } else { // unklar, oder belegt ohne bekannte Quelle
     lead = null; how = rec('klaeren', state === 'unklar' ? 'Für ein Urteil reicht die Grundlage nicht. Den Wunsch genauer beschreiben und neu prüfen.'
       : 'Teile davon gibt es schon. Vor einem neuen Ticket die Quellen abgleichen.');
@@ -939,7 +953,7 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
     }
     var sc = streamClassify_(c, p.qvec, p.rows || rows, { emb: p.emb, exclude: opts.exclude });
     return { text: p.text, fields: p.fields, verdict: m.verdict, verdict_label: RQ_LABELS_[m.verdict], same: m.same, why: m.why || '',
-      status: RQ_STATUS_[m.verdict] || 'new', ref: ref, impl: m.row ? implStatus_(m.row) : null,
+      status: RQ_STATUS_[m.verdict] || 'new', ki: m.ki || null, ref: ref, impl: m.row ? implStatus_(m.row) : null,
       streams: sc.assigned, stream_open: sc.open, stream_note: sc.reason, stream_candidates: sc.candidates.slice(0, 3) };
   });
   lap('streams');
