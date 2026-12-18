@@ -11,8 +11,10 @@ var AUTH_USERS_ = 'reqalign-users.json';
 var AUTH_HISTORY_MAX_ = 30;
 var AUTH_HISTORY_BYTES_ = 400000;
 
-function authAdminMails_(settings) {
-  return String(settings.adminEmails || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(String);
+function authAdminMails_() {
+  var raw = '';
+  try { raw = String(PropertiesService.getScriptProperties().getProperty('ADMIN_EMAILS') || ''); } catch (e) { raw = ''; }
+  return raw.split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(String);
 }
 
 /** Dateiname des eigenen Verlaufs: aus der Mail abgeleitet, nie aus Eingaben der Person. */
@@ -29,7 +31,7 @@ function authCurrentUser_(c, email) {
   var data = c.store.read_(AUTH_USERS_) || { users: {} };
   if (!data.users) data.users = {};
   var key = String(email).toLowerCase(), u = data.users[key];
-  var isAdminMail = authAdminMails_(c.settings).indexOf(key) >= 0;
+  var isAdminMail = authAdminMails_().indexOf(key) >= 0;
   if (!u) {
     var first = Object.keys(data.users).length === 0;
     u = data.users[key] = { admin: first || isAdminMail, active: true, created: new Date().toISOString() };
