@@ -499,7 +499,7 @@ function authHistoryGet_(c, email) {
 }
 
 function authHistorySet_(c, email, list) {
-  if (!email || !c.store) throw new ValueError('Kein Konto: Verlauf bleibt in diesem Browser.');
+  if (!email || !c.store) { var err = new Error('Kein Konto: Verlauf bleibt in diesem Browser.'); err.name = 'ValueError'; throw err; }
   var items = (Array.isArray(list) ? list : []).slice(0, AUTH_HISTORY_MAX_);
   while (items.length && JSON.stringify(items).length > AUTH_HISTORY_BYTES_) items.pop();
   c.store.write_(authUserFile_(email), { email: String(email).toLowerCase(), verlauf: items, updated: new Date().toISOString() });

@@ -40,7 +40,7 @@
       kind_Normalfall: 'Normalfall', kind_Grenzfall: 'Grenzfall', kind_Fehlerfall: 'Fehlerfall', lg_part: 'Satzteil führt zu Kriterium', lg_test: 'Kriterium hat Test', lg_prop: 'gestrichelt: vorgeschlagener Test', lg_red: 'nicht testbar', lg_yellow: 'unscharf',
       skip: 'Zum Inhalt', nav: 'Bereiche', match: 'Abgleich', data: 'Daten', fresh: 'Neue Anfrage', history: 'Verlauf',
       ctx_title: 'Überschneidungen', tab_sources: 'Überschneidungen ({n})', tab_draft: 'Anforderung', back: 'Zurück zu den Quellen', ctx_wait: 'Die Quellen erscheinen hier, sobald die Antwort da ist.',
-      history_empty: 'Deine Anfragen erscheinen hier. Sie bleiben in diesem Browser.', lang: 'Sprache', theme_dark: 'Dunkle Ansicht einschalten', theme_light: 'Helle Ansicht einschalten',
+      history_empty: 'Deine Anfragen erscheinen hier. Sie bleiben in diesem Browser.', history_empty_acct: 'Deine Anfragen erscheinen hier, auf jedem Gerät mit deinem Konto.', lang: 'Sprache', theme_dark: 'Dunkle Ansicht einschalten', theme_light: 'Helle Ansicht einschalten',
       side_close: 'Seitenleiste einklappen', side_open: 'Seitenleiste ausklappen',
       hero: 'Gibt es das schon?',
       preview_title: 'Ähnlich zu deiner Eingabe', preview_none: 'Noch nichts Ähnliches gefunden.', preview_note: 'Erste Treffer beim Tippen. Die genaue Prüfung startet mit Enter.', preview_say: ['1 ähnlicher Eintrag', '{n} ähnliche Einträge'],
@@ -128,7 +128,7 @@
       kind_Normalfall: 'Normal case', kind_Grenzfall: 'Boundary case', kind_Fehlerfall: 'Error case', lg_part: 'Phrase leads to criterion', lg_test: 'Criterion has a test', lg_prop: 'dashed: proposed test', lg_red: 'not testable', lg_yellow: 'vague',
       skip: 'Skip to content', nav: 'Sections', match: 'Check', data: 'Data', fresh: 'New request', history: 'History',
       ctx_title: 'Overlaps', tab_sources: 'Overlaps ({n})', tab_draft: 'Requirement', back: 'Back to sources', ctx_wait: 'Sources appear here as soon as the answer is ready.',
-      history_empty: 'Your requests appear here. They stay in this browser.', lang: 'Language', theme_dark: 'Switch to dark view', theme_light: 'Switch to light view',
+      history_empty: 'Your requests appear here. They stay in this browser.', history_empty_acct: 'Your requests appear here, on every device with your account.', lang: 'Language', theme_dark: 'Switch to dark view', theme_light: 'Switch to light view',
       side_close: 'Collapse sidebar', side_open: 'Expand sidebar',
       hero: 'Does this exist already?',
       preview_title: 'Similar to your text', preview_none: 'Nothing similar found yet.', preview_note: 'First matches while you type. Press Enter for the full check.', preview_say: ['1 similar entry', '{n} similar entries'],
@@ -269,6 +269,35 @@
 
   // ---------- Verlauf (nur in diesem Browser) ----------
 
+  /** Verlauf je Person: zentral im Speicher-Ordner (GET/POST /verlauf, Konto über die Mail), dieser Browser hält eine Kopie als Rückfall. */
+  var SYNC = { on: false, timer: null };
+  function writeLocal(list) {
+    try { localStorage.setItem('verlauf', JSON.stringify(list)); }
+    catch (e) { list.forEach(function (x) { x.result = null; x.tests = null; x.follow = null; }); store.set('verlauf', JSON.stringify(list)); }
+  }
+  function histPull() {
+    return api('GET', '/verlauf', {}).then(function (d) {
+      var j = d && d.json || {};
+      if (!j.konto) return;
+      SYNC.on = true;
+      var srv = Array.isArray(j.verlauf) ? j.verlauf : [];
+      // Zusammenführen: je Anfrage der neueste Stand, ob vom Server oder aus diesem Browser (z. B. erster Start mit Konto)
+      var by = {}, local = history();
+      srv.concat(local).forEach(function (x) { if (x && x.text && (!by[x.text] || (x.at || 0) > (by[x.text].at || 0))) by[x.text] = x; });
+      var merged = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return (b.at || 0) - (a.at || 0); }).slice(0, 30);
+      writeLocal(merged);
+      if (merged.length !== srv.length || merged.some(function (x, i) { return !srv[i] || srv[i].text !== x.text || srv[i].at !== x.at; })) histPush(true);
+      drawHist();
+    }).catch(function () { /* ohne Server bleibt der Verlauf im Browser */ });
+  }
+  function histPush(now) {
+    if (!SYNC.on) return;
+    if (SYNC.timer) clearTimeout(SYNC.timer);
+    SYNC.timer = setTimeout(function () {
+      SYNC.timer = null;
+      api('POST', '/verlauf', { verlauf: [JSON.stringify(history())] }).then(function (d) { if (d && d.json && d.json.error) SYNC.on = false; }).catch(function () { /* nächster Versuch beim nächsten Speichern */ });
+    }, now ? 0 : 1200);
+  }
   function history() { try { var l = JSON.parse(store.get('verlauf', '[]')); return Array.isArray(l) ? l.slice(0, 30) : []; } catch (e) { return []; } }
   function caseKey(text) { return String(text || '').slice(0, 600); }
   /** Merkt die Anforderung samt Stand aller drei Schritte. Ein Eintrag je Anforderung, der neueste oben. */
@@ -281,8 +310,8 @@
     list = list.slice(0, 30);
     // Ergebnisse nur bei den neuesten 12 aufheben; reicht der Platz nicht, ohne Ergebnisse speichern
     list.forEach(function (x, i) { if (i >= 12) { x.result = null; x.tests = null; x.follow = null; } });
-    try { localStorage.setItem('verlauf', JSON.stringify(list)); }
-    catch (e) { list.forEach(function (x) { x.result = null; x.tests = null; }); store.set('verlauf', JSON.stringify(list)); }
+    writeLocal(list);
+    histPush();
   }
   /** Stand einer Anforderung im Verlauf: [Farbe, Text, Seite des letzten erledigten Schritts]. */
   function caseState(r) {
@@ -300,7 +329,7 @@
 
   function histHtml() {
     var list = history();
-    if (!list.length) return '<p class="hist-empty">' + t('history_empty') + '</p>';
+    if (!list.length) return '<p class="hist-empty">' + t(SYNC.on ? 'history_empty_acct' : 'history_empty') + '</p>';
     var day = new Date(); day.setHours(0, 0, 0, 0);
     var when = function (at) { var d0 = day.getTime(); return !at ? 'earlier' : at >= d0 ? 'today' : at >= d0 - 864e5 ? 'yesterday' : at >= d0 - 6 * 864e5 ? 'week' : 'earlier'; };
     var group = '', now = cur(), key = now ? caseKey(now.form.text) : null;
@@ -2036,5 +2065,6 @@
   M.init();
   S.path = window.BOOT && window.BOOT.path === '/daten' ? '/daten' : pathOf(location.hash);
   if (S.path === '/daten') { drawAll(); loadData(false); } else boot();
+  histPull();
 })();
 </script>

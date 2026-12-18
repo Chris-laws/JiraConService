@@ -164,6 +164,15 @@ test('Gespräch darf Stichwörter und Komponenten setzen, aber keinen erfundenen
   assert.ok(j.changed.indexOf('labels') >= 0);
 });
 
+test('Verlauf ohne Konto: Fehlermeldung statt Absturz, Lesen liefert eine leere Liste', () => {
+  const rt = mock();
+  rt.buildContainer = ((inner) => () => { const c = inner(); c.store = null; return c; })(rt.buildContainer);
+  const set = JSON.parse(rt.apiRequest('POST', '/verlauf', { verlauf: [JSON.stringify([{ text: 'a', at: 1 }])] }));
+  assert.ok(!set.fatal && set.json && /Kein Konto/.test(set.json.error), JSON.stringify(set));
+  const get = JSON.parse(rt.apiRequest('GET', '/verlauf', {}));
+  assert.deepStrictEqual(get.json.verlauf, []);
+});
+
 Promise.resolve().then(() => {
   console.log(failed ? failed + ' Test(s) fehlgeschlagen' : 'Alle Werkstatt-Tests bestanden');
   process.exitCode = failed ? 1 : 0;
