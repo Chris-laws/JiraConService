@@ -10418,12 +10418,13 @@ function zweitePruefungListe() {
   measureNoLimit_(c);
   var ss = c.store && c.store.sheet_(PS_FINAL_NAME_, false);
   if (!ss) throw new ConfigError('Tabelle „' + PS_FINAL_NAME_ + '“ fehlt: erst Pruefsatz.gs → pruefsatzRealistisch.');
-  var sh = ss.getSheets()[0], data = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), PS_COLS_.length).getValues(), rf = psReplayFolder_(c), lines = [], n = 0, asked = 0;
+  var sh = ss.getSheets()[0], data = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), PS_COLS_.length).getValues(), rf = psReplayFolder_(c), lines = [], n = 0, asked = 0, t0 = Date.now(), left = 0;
   data.forEach(function (r) {
     if (String(r[PS_C_.Art]) !== ZP_KATEGORIE_.art || String(r[PS_C_['Richtiges Urteil']]).trim() !== ZP_KATEGORIE_.wahr) return;
     if (String(r[PS_C_['App-Urteil']]).trim() === ZP_KATEGORIE_.wahr) return; // wurde als „gibt es schon“ erkannt
     var wish = String(r[PS_C_.Wunsch] || '').trim(), fall = String(r[PS_C_.Fall] || ''), hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
     if (!wish) return;
+    if (Date.now() - t0 > 270000) { left += 1; return; } // Apps Script bricht nach 6 Minuten ab: rechtzeitig aufhören, der nächste Aufruf nutzt die gespeicherten Antworten
     var out;
     psReplayOpen_(rf, fall);
     try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide, diag: true }); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc; lines.push('Fall ' + fall + ': nicht geprüft (' + String(exc.message).slice(0, 100) + ')'); return; }
@@ -10439,7 +10440,7 @@ function zweitePruefungListe() {
     if (cp.counter) lines.push('  Gegenbeispiel der Prüfung: ' + cp.counter);
     lines.push('');
   });
-  lines.unshift('Zweite Prüfung abgelehnt: ' + n + ' Fälle (neue KI-Aufrufe: ' + asked + '). Jetzt je Fall prüfen: berechtigt oder zu streng?', '');
+  lines.unshift('Zweite Prüfung abgelehnt: ' + n + ' Fälle (neue KI-Aufrufe: ' + asked + ')' + (left ? '; NOCH NICHT FERTIG: ' + left + ' Fälle offen, bitte die Funktion nochmal ausführen (die fertigen Fälle kommen dann aus dem Speicher)' : '') + '.', '');
   psLog_(lines.join('\n'));
   return n;
 }
