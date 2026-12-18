@@ -2062,6 +2062,31 @@ test('Entwicklersicht: Seite „Daten“ nur für die Rolle Admin, Länder sehen
   assert.strictEqual(land.rt.mayViewData({ dataSource: 'mock' }, 'Land'), true, 'mit Testdaten sieht jeder die Seite');
 });
 
+test('Konten: erste Person und ADMIN_EMAILS werden Admin, jede Person sieht nur ihren eigenen Verlauf, deaktivierte Konten werden abgewiesen', () => {
+  const roles = '{"anna@firma.de": "Land", "bob@firma.de": "Land", "carla@firma.de": "Land"}';
+  const props = Object.assign({}, STORE, { USER_ROLES: roles, ADMIN_EMAILS: 'carla@firma.de' });
+  const w = storeWorld({ scriptProperties: props, email: 'anna@firma.de' });
+  const as = (email) => createRuntime({ scriptProperties: props, fetch: () => ({ code: 404, text: '{}' }), email, drive: w.drive });
+  const anna = as('anna@firma.de'), bob = as('bob@firma.de'), carla = as('carla@firma.de');
+  assert.strictEqual(call(anna, 'GET', '/ich').json.admin, true, 'erste Person wird Admin');
+  assert.strictEqual(call(bob, 'GET', '/ich').json.admin, false, 'weitere Personen sind Member');
+  assert.strictEqual(call(carla, 'GET', '/ich').json.admin, true, 'ADMIN_EMAILS wird Admin');
+  assert.deepStrictEqual(Object.keys(w.json('reqalign-users.json').users).sort(), ['anna@firma.de', 'bob@firma.de', 'carla@firma.de']);
+  assert.deepStrictEqual(call(anna, 'POST', '/verlauf', { verlauf: JSON.stringify([{ q: 'Mindestbestand' }]) }).json, { gespeichert: 1 });
+  assert.deepStrictEqual(call(anna, 'GET', '/verlauf').json.verlauf, [{ q: 'Mindestbestand' }]);
+  assert.deepStrictEqual(call(bob, 'GET', '/verlauf').json.verlauf, [], 'Bob sieht Annas Verlauf nicht');
+  call(bob, 'POST', '/verlauf', { verlauf: JSON.stringify([{ q: 'Pfand' }]) });
+  assert.deepStrictEqual(call(anna, 'GET', '/verlauf').json.verlauf, [{ q: 'Mindestbestand' }]);
+  assert.ok(w.drive['speicher-ordner-1'].filter((f) => /^reqalign-user-[0-9a-f]{16}\.json$/.test(f.name)).length === 2, 'je Person eine Datei');
+  assert.ok(!JSON.stringify(w.drive['speicher-ordner-1'].map((f) => f.name)).includes('bob@'), 'Dateiname verrät keine Mail');
+  const users = w.json('reqalign-users.json'); users.users['bob@firma.de'].active = false;
+  w.file('reqalign-users.json').text = JSON.stringify(users);
+  const off = call(as('bob@firma.de'), 'GET', '/ich');
+  assert.ok(off.denied && /deaktiviert/.test(off.fatal), JSON.stringify(off));
+  const fremd = call(anna, 'POST', '/verlauf', { verlauf: JSON.stringify(new Array(60).fill({ q: 'x' })) });
+  assert.strictEqual(fremd.json.gespeichert, 30, 'höchstens 30 Einträge');
+});
+
 test('Drive-Speicher: großer Bestand baut sich über mehrere Läufe von selbst auf, keine Datei wird zu groß', () => {
   const w = storeWorld();
   const bytes = (f) => Buffer.byteLength(f.text, 'utf8');

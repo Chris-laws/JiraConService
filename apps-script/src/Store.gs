@@ -15,6 +15,7 @@
  *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
  *   reqalign-ix-<fingerabdruck>.json    Teile des Suchindex (Index.gs, IndexBuild.gs), unveränderlich
  *   reqalign-ix-active.json             Zeiger auf die aktive Fassung des Suchindex
+ *   reqalign-users.json, reqalign-user-<Kennung>.json   Konten und eigener Verlauf je Person (Auth.gs)
  * Wird ein Teil zu groß für eine Datei, kommen Folgedateien dazu (…-1.json, …-2.json), siehe flushBucket_.
  *
  * Größe: Vektoren mit EMBEDDING_DIMS Werten (Standard 768) und 8 Bit je Wert. Dieser Speicher ist die Arbeitsfassung
@@ -35,7 +36,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|gold3|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active)|ov-(state|active|report|cache-\d{1,3}|d2q-[a-z0-9]{6}-\d{1,2})|ovr-cache-\d{1,3})\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|gold3|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active)|ov-(state|active|report|cache-\d{1,3}|d2q-[a-z0-9]{6}-\d{1,2})|ovr-cache-\d{1,3}|users|user-[0-9a-f]{16})\.json$/;
 var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';

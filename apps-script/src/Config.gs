@@ -64,6 +64,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_SPACES: 'ADF',
 
   USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"} oder {"mail@firma.de": {"rolle": "INT", "bereiche": ["jira:ADFCR"]}}
+  ADMIN_EMAILS: '',                    // optional: Mails (kommagetrennt), die beim ersten Aufruf Admin werden (Auth.gs)
   STREAM_BESCHREIBUNG: '',             // optional: JSON {"Stream": "Zuständig für …"}, fachliche Zuständigkeit als zusätzlicher Prototyp
   CACHE_MINUTES: '',                   // leer = 30 Minuten; sonst 1 bis 360
 
@@ -177,6 +178,7 @@ function loadSettings(props) {
     confluencePat: prop_(props, 'CONFLUENCE_PAT'),
     // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App
     accessMode: String(prop_(props, 'ACCESS_MODE') || '').toLowerCase() === 'domain' ? 'domain' : 'liste',
+    adminEmails: prop_(props, 'ADMIN_EMAILS'),
     explicitRoles: explicitRoles_(props),
     userScopes: userScopes_(props),
     blocked: accessReadBlock_(props), // Sperrliste (Access.gs), bei jeder Ausführung frisch

@@ -73,6 +73,14 @@ function route_(method, path, p) {
     return { fatal: 'Kein Zugang: Diese App ist nur für freigegebene Personen. Bitte an die verantwortliche Person wenden.', denied: true };
   }
   c.viewerEmail = who.email; // Bereiche dieser Person gelten für jede Suche (c.access)
+  var acct = authCurrentUser_(c, who.email);
+  if (acct && !acct.active) return { fatal: 'Dieses Konto ist deaktiviert. Bitte an die verantwortliche Person wenden.', denied: true };
+  if (method === 'GET' && path === '/ich') return { json: { email: who.email, name: who.name, role: who.role, admin: !!(acct && acct.admin), konto: !!acct }, status: 200 };
+  if (method === 'GET' && path === '/verlauf') return { json: { verlauf: authHistoryGet_(c, who.email), konto: !!acct }, status: 200 };
+  if (method === 'POST' && path === '/verlauf') {
+    try { return { json: { gespeichert: authHistorySet_(c, who.email, jsonList_(last_(req.params, 'verlauf').slice(0, 450000))) }, status: 200 }; }
+    catch (exc) { if (exc.name !== 'ValueError') throw exc; return { json: { error: exc.message }, status: 200 }; }
+  }
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);

@@ -117,6 +117,7 @@ var PROPERTY_DEFAULTS = {
   CONFLUENCE_SPACES: 'ADF',
 
   USER_ROLES: '',                      // optional: JSON {"mail@firma.de": "INT"} oder {"mail@firma.de": {"rolle": "INT", "bereiche": ["jira:ADFCR"]}}
+  ADMIN_EMAILS: '',                    // optional: Mails (kommagetrennt), die beim ersten Aufruf Admin werden (Auth.gs)
   STREAM_BESCHREIBUNG: '',             // optional: JSON {"Stream": "Zuständig für …"}, fachliche Zuständigkeit als zusätzlicher Prototyp
   CACHE_MINUTES: '',                   // leer = 30 Minuten; sonst 1 bis 360
 
@@ -230,6 +231,7 @@ function loadSettings(props) {
     confluencePat: prop_(props, 'CONFLUENCE_PAT'),
     // Wer die App nutzen darf: liste = nur Personen aus USER_ROLES (Pilot im kleinen Kreis), domain = alle mit Zugriff auf die Web-App
     accessMode: String(prop_(props, 'ACCESS_MODE') || '').toLowerCase() === 'domain' ? 'domain' : 'liste',
+    adminEmails: prop_(props, 'ADMIN_EMAILS'),
     explicitRoles: explicitRoles_(props),
     userScopes: userScopes_(props),
     blocked: accessReadBlock_(props), // Sperrliste (Access.gs), bei jeder Ausführung frisch
@@ -440,6 +442,69 @@ function sperrlisteZeigen() {
   Logger.log((blk.broken ? 'ACHTUNG: Sperrliste beschädigt, die Suche zeigt nichts. ' : '') + keys.length + ' gesperrt' +
     (keys.length ? ': ' + keys.map(function (k) { return k + ' (' + ACCESS_CODES_[blk.keys[k]] + ')'; }).join(', ') : ''));
   return blk;
+}
+
+// ======================================================= Auth.gs
+
+/**
+ * Nutzerkonten und eigene Daten (live, mit Drive-Speicher).
+ *
+ * Beim ersten Aufruf legt authCurrentUser_ die Person in reqalign-users.json an (Mail als Schlüssel). Die allererste Person
+ * und alle aus der Skripteigenschaft ADMIN_EMAILS (Mails, kommagetrennt) werden Admin, alle anderen Member. Ein Konto mit
+ * active:false wird abgewiesen (Admin ändert das in der Datei). Wer die App überhaupt nutzen darf, regelt weiter mayUse
+ * (ACCESS_MODE, USER_ROLES). Der Suchverlauf liegt je Person in reqalign-user-<Kennung>.json; jede Person sieht nur ihre eigene Datei.
+ * Mit Testdaten oder ohne Speicher-Ordner gibt es keine Konten (Person gilt als Member, Verlauf bleibt im Browser).
+ */
+var AUTH_USERS_ = 'reqalign-users.json';
+var AUTH_HISTORY_MAX_ = 30;
+var AUTH_HISTORY_BYTES_ = 400000;
+
+function authAdminMails_(settings) {
+  return String(settings.adminEmails || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(String);
+}
+
+/** Dateiname des eigenen Verlaufs: aus der Mail abgeleitet, nie aus Eingaben der Person. */
+function authUserFile_(email) {
+  var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'reqalign-user:' + String(email).toLowerCase(), Utilities.Charset.UTF_8);
+  var hex = '';
+  for (var i = 0; i < 8; i++) hex += ('0' + (d[i] & 0xff).toString(16)).slice(-2);
+  return 'reqalign-user-' + hex + '.json';
+}
+
+/** Legt das Konto beim ersten Aufruf an. Gibt {email, admin, active} zurück oder null, wenn es keine Konten gibt. */
+function authCurrentUser_(c, email) {
+  if (!email || !c.store || c.settings.dataSource === 'mock') return null;
+  var data = c.store.read_(AUTH_USERS_) || { users: {} };
+  if (!data.users) data.users = {};
+  var key = String(email).toLowerCase(), u = data.users[key];
+  var isAdminMail = authAdminMails_(c.settings).indexOf(key) >= 0;
+  if (!u) {
+    var first = Object.keys(data.users).length === 0;
+    u = data.users[key] = { admin: first || isAdminMail, active: true, created: new Date().toISOString() };
+    c.store.write_(AUTH_USERS_, data);
+    try { c.store.save_(); } catch (e) { /* Anlegen klappt beim nächsten Aufruf erneut */ }
+  } else if (isAdminMail && !u.admin) {
+    u.admin = true;
+    c.store.write_(AUTH_USERS_, data);
+    try { c.store.save_(); } catch (e) { /* nächster Aufruf */ }
+  }
+  return { email: key, admin: !!u.admin, active: u.active !== false };
+}
+
+/** Eigener Verlauf: nur die Datei der angemeldeten Person. */
+function authHistoryGet_(c, email) {
+  if (!email || !c.store) return [];
+  var d = c.store.read_(authUserFile_(email));
+  return d && d.email === String(email).toLowerCase() && Array.isArray(d.verlauf) ? d.verlauf : [];
+}
+
+function authHistorySet_(c, email, list) {
+  if (!email || !c.store) throw new ValueError('Kein Konto: Verlauf bleibt in diesem Browser.');
+  var items = (Array.isArray(list) ? list : []).slice(0, AUTH_HISTORY_MAX_);
+  while (items.length && JSON.stringify(items).length > AUTH_HISTORY_BYTES_) items.pop();
+  c.store.write_(authUserFile_(email), { email: String(email).toLowerCase(), verlauf: items, updated: new Date().toISOString() });
+  c.store.save_();
+  return items.length;
 }
 
 // ======================================================= Util.gs
@@ -6645,6 +6710,7 @@ function streamFelderMessen() {
  *   reqalign-pending.json               ältere Fassung der Warteliste (wird beim nächsten Lauf geleert)
  *   reqalign-ix-<fingerabdruck>.json    Teile des Suchindex (Index.gs, IndexBuild.gs), unveränderlich
  *   reqalign-ix-active.json             Zeiger auf die aktive Fassung des Suchindex
+ *   reqalign-users.json, reqalign-user-<Kennung>.json   Konten und eigener Verlauf je Person (Auth.gs)
  * Wird ein Teil zu groß für eine Datei, kommen Folgedateien dazu (…-1.json, …-2.json), siehe flushBucket_.
  *
  * Größe: Vektoren mit EMBEDDING_DIMS Werten (Standard 768) und 8 Bit je Wert. Dieser Speicher ist die Arbeitsfassung
@@ -6665,7 +6731,7 @@ var STORE_OVERLAP_MINUTES_ = 10;                 // Überlappung beim Teilabglei
 var STORE_FILE_MAX_ = 9500000;                   // Drive setContent schafft höchstens 10 MB je Datei (Bytes in UTF-8)
 var STORE_FILE_FILL_ = 8000000;                  // so voll wird eine Teildatei gepackt; was nicht passt, kommt in eine Folgedatei
 var STORE_PENDING_SHARDS_ = { jira: 4, confluence: 16 }; // Warteliste: beim ersten Lauf liegen hier alle Texte
-var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|gold3|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active)|ov-(state|active|report|cache-\d{1,3}|d2q-[a-z0-9]{6}-\d{1,2})|ovr-cache-\d{1,3})\.json$/;
+var STORE_FILE_ = /^reqalign-(store|pending|eval|gold|gold3|cards|streams|ref-streams|health|sync|docs-(jira|confluence)(-\d{1,3})?|(chunks|pending)-(jira|confluence)-\d{1,2}(-\d{1,3})?|ix-([A-Za-z0-9_-]{22}|active)|ov-(state|active|report|cache-\d{1,3}|d2q-[a-z0-9]{6}-\d{1,2})|ovr-cache-\d{1,3}|users|user-[0-9a-f]{16})\.json$/;
 var STORE_IX_FILE_ = /^reqalign-ix-[A-Za-z0-9_-]{22}\.json$/;
 var STORE_META_ = 'reqalign-store.json';
 var STORE_PENDING_ = 'reqalign-pending.json';
@@ -14376,6 +14442,14 @@ function route_(method, path, p) {
     return { fatal: 'Kein Zugang: Diese App ist nur für freigegebene Personen. Bitte an die verantwortliche Person wenden.', denied: true };
   }
   c.viewerEmail = who.email; // Bereiche dieser Person gelten für jede Suche (c.access)
+  var acct = authCurrentUser_(c, who.email);
+  if (acct && !acct.active) return { fatal: 'Dieses Konto ist deaktiviert. Bitte an die verantwortliche Person wenden.', denied: true };
+  if (method === 'GET' && path === '/ich') return { json: { email: who.email, name: who.name, role: who.role, admin: !!(acct && acct.admin), konto: !!acct }, status: 200 };
+  if (method === 'GET' && path === '/verlauf') return { json: { verlauf: authHistoryGet_(c, who.email), konto: !!acct }, status: 200 };
+  if (method === 'POST' && path === '/verlauf') {
+    try { return { json: { gespeichert: authHistorySet_(c, who.email, jsonList_(last_(req.params, 'verlauf').slice(0, 450000))) }, status: 200 }; }
+    catch (exc) { if (exc.name !== 'ValueError') throw exc; return { json: { error: exc.message }, status: 200 }; }
+  }
   if (method === 'GET' && path === '/abgleich') return matchPage_(req, null);
   if (method === 'POST' && path === '/abgleich') return matchRun_(req);
   if (method === 'POST' && path === '/abgleich/vorschau') return matchPreview_(req);
