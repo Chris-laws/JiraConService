@@ -1471,6 +1471,13 @@ function pruefsatzEntwicklung() {
  * (anders als der Entwicklungssatz, der gezielt Fehler sammelt). Jeder weitere Aufruf misst dieselben Fälle neu (Sicherung, Übergänge).
  * Am Ende stehen Auswertung und Benchmark im Protokoll; erneut: Pruefstand.gs → pruefsatzAuswerten bzw. anforderungsBenchmark.
  */
+/**
+ * ZENTRALER BENCHMARK (einziger Einstieg, immer dieselben Fälle): Pruefstand.gs → benchmark
+ * Misst den festen Satz „Prüfsatz Abschluss“ (200 Fälle) mit dem aktuellen Stand und schreibt am Ende EINEN Bericht ins Protokoll:
+ * Suche (Top 5, Platz 1), Urteil (falsches „gibt es schon“, Duplikat-Erkennung), Macro-F1 und ganze Antwort.
+ * Die Zahlen sind nur zwischen Läufen auf demselben Satz vergleichbar. Läuft in Etappen wie pruefsatzRealistisch; erneuter Aufruf setzt fort.
+ */
+function benchmark() { return pruefsatzRealistisch(); }
 var PS_FINAL_NAME_ = 'Prüfsatz Abschluss';
 var PS_FINAL_SIZE_ = 200;
 function pruefsatzRealistisch() {
