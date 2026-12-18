@@ -579,6 +579,7 @@ function rqCounterOk_(r) {
 // Gegenprobe des Zusammenhangs, bevor ein Ticket Teile eines Wunsches belegt (QAS 14.12.2026: bei irreführenden Wünschen – andere
 // Sache, gleiche Fachwörter – belegte das Ursprungsticket 9 von 42 Teile, 40 % fachfremde Belege; die erste Prüfung sah denselben
 // Zusammenhang). Eine zweite Prüfung desselben Tickets sucht gezielt nach dem Unterschied; sagt sie „anderer Zusammenhang“, fällt das Ticket weg.
+var RQ_DUP_TRIES_ = 2; // so viele Duplikat-Kandidaten bekommen die zweite Prüfung, bis einer sie besteht
 var RQ_WHOLE_CTX_ = 'Gegenprobe des Zusammenhangs: Eine erste Prüfung meint, Wunsch und Ticket betreffen denselben Gegenstand im selben ' +
   'Ablauf. Prüfe das kritisch. same_context ist false, wenn das Ticket eine andere Sache meint: ein anderes Fachgebiet, einen anderen ' +
   'Gegenstand (andere Maske, anderer Bericht, andere Datenart, anderer Prozessschritt) oder einen anderen Ablauf. Gleiche Fachwörter, ' +
@@ -1036,25 +1037,27 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         g.parts.forEach(function (q) { if (q.v === 'identisch') q.v = 'teilweise'; });
         g.dup = false; g.kept = true; g.soft = true;
       };
-      var dupT = good.filter(function (g) {
+      // bis zu zwei Kandidaten (18.12.2026, Prüfsatz: abgelehnt wurde oft ein anderes Ticket als das richtige): jeder braucht dieselben Bedingungen und die zweite Prüfung
+      var dupCands = good.filter(function (g) {
         var hit = g.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, ident = g.parts.filter(function (q) { return q.v === 'identisch'; }).length;
         // meldet die erste Prüfung „Duplikat“ und zugleich einen Zusatz, widerspricht sie sich: nie „gibt es schon“ (Paket y)
         return g.dup && !g.extra.length && hit === parts.length && ident === parts.length;
-      })[0];
+      }).slice(0, RQ_DUP_TRIES_);
+      var dupT = null, wAgain = null, wDenied = '', wCtxNo = [], wPlay = null, wFirst = null;
       // zweite Prüfung desselben Tickets, blind und mit Gegenbeispiel (rqCounter_); bestätigt nur, was der Code aus ihren Befunden ableitet
-      var wAgain = null, wDenied = '', wCtxNo = [], wPlay = null;
-      if (dupT) {
-        wAgain = rqCounter_(c, parts, dupT.row, matches.full, text);
-        if (!wAgain || !wAgain.ok) {
-          wDenied = dupT.row.doc_id;
-          // abgelehnt: bleibt nur teilweise, wenn derselbe Zusammenhang und dieselbe konkrete Funktion bestätigt sind (Belege aus der
-          // ersten Prüfung); anderer Zusammenhang oder andere Funktion: die Quelle fällt ganz weg (gemeinsamer Gegenstand allein reicht nicht)
-          if (wAgain && wAgain.ctx === true && wAgain.fn !== true && topKey[dupT.row.source + ':' + dupT.row.doc_id]) soften(dupT); // Platz 1–2, anderer Zusammenhang nicht behauptet: bleibt als „teilweise“
-          else if (wAgain && (wAgain.ctx !== true || wAgain.fn !== true)) { dupT.ctx = false; dupT.ctx2 = true; wCtxNo.push(dupT.row.doc_id); }
-          else if (wAgain) dupT.kept = true; // Zusammenhang schon geprüft: keine weitere Gegenprobe
-          dupT = null;
-        }
-      }
+      dupCands.forEach(function (cand) {
+        if (dupT) return;
+        var again = rqCounter_(c, parts, cand.row, matches.full, text);
+        if (again && again.ok) { dupT = cand; wAgain = again; return; }
+        if (!wFirst) wFirst = { cand: cand, again: again };
+        // abgelehnt: bleibt nur teilweise, wenn derselbe Zusammenhang und dieselbe konkrete Funktion bestätigt sind (Belege aus der
+        // ersten Prüfung); anderer Zusammenhang oder andere Funktion: die Quelle fällt ganz weg (gemeinsamer Gegenstand allein reicht nicht)
+        if (again && again.ctx === true && again.fn !== true && topKey[cand.row.source + ':' + cand.row.doc_id]) soften(cand); // Platz 1–2, anderer Zusammenhang nicht behauptet: bleibt als „teilweise“
+        else if (again && (again.ctx !== true || again.fn !== true)) { cand.ctx = false; cand.ctx2 = true; wCtxNo.push(cand.row.doc_id); }
+        else if (again) cand.kept = true; // Zusammenhang schon geprüft: keine weitere Gegenprobe
+        cand.dup = false; // abgelehnt: nicht noch einmal als Duplikat zählen
+      });
+      if (!dupT && wFirst) { wDenied = wFirst.cand.row.doc_id; wAgain = wFirst.again; }
       // Gegenprobe des Zusammenhangs für die Tickets, die sonst Teile belegen (das bestätigte oder geprüfte Duplikat hat sie schon)
       var wCtx = good.filter(function (g) { return g !== dupT && g.ctx && !g.kept && g.parts.some(function (q) { return q.v !== 'fehlt'; }); }).slice(0, RQ_WHOLE_CTX_MAX_);
       if (wCtx.length) {

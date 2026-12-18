@@ -371,7 +371,7 @@ module.exports = function (test) {
         strictCalls += 1;
         assert.ok(!/erste Prüfung|Duplikat/i.test(prompt), 'zweite Prüfung blind: kein Hinweis auf das erste Urteil');
         assert.ok(/Gegenbeispiel|counterexample/.test(prompt) && /Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt));
-        const v = strict === undefined ? CONF : strict; return typeof v === 'string' ? v : JSON.stringify(v);
+        const v = typeof strict === 'function' ? strict(prompt) : strict === undefined ? CONF : strict; return typeof v === 'string' ? v : JSON.stringify(v);
       }
       if (!/Prüfe, ob ein vorhandenes Ticket/.test(prompt)) return '{}';
       assert.ok(/Hauptgegenstand des Wunsches: Sicherheitsbestand O\+G/.test(prompt), 'Hauptsache im Prompt');
@@ -425,6 +425,21 @@ module.exports = function (test) {
     strict = Object.assign({}, CONF, { uncovered_requirements: ['Urgently', 'gilt nur für Österreich'], fully_covered: false });
     r = run();
     assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt', 'eine echte Lücke neben dem Dringlichkeitswort bleibt eine Lücke');
+    // 3a-3. der erste Kandidat fällt bei der zweiten Prüfung durch, der zweite besteht sie (18.12.): „gibt es schon“ mit dem zweiten Ticket
+    whole['ADFCR-8'] = { ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q8 }, { part: 2, verdict: 'identisch', quote: Q8 }], extra: [], duplicate: true };
+    strict = (prompt) => JSON.stringify(/Ticket ADFCR-9 „/.test(prompt) ? Object.assign({}, CONF, { uncovered_requirements: ['gilt nur für Österreich'], fully_covered: false }) : CONF);
+    strictCalls = 0;
+    r = run();
+    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
+    assert.strictEqual(r.overall.confirmed.id, 'ADFCR-8');
+    assert.strictEqual(strictCalls, 2, 'höchstens zwei Kandidaten bekommen die zweite Prüfung');
+    strict = (prompt) => JSON.stringify(Object.assign({}, CONF, { uncovered_requirements: ['gilt nur für Österreich'], fully_covered: false }));
+    strictCalls = 0;
+    r = run();
+    assert.strictEqual(r.overall.state, 'teilweise', 'beide abgelehnt: kein „gibt es schon“');
+    assert.strictEqual(strictCalls, 2);
+    whole['ADFCR-8'] = { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false };
+    strict = undefined;
     // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
     strict = 'kein JSON';
     r = run();
