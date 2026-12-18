@@ -44,35 +44,64 @@ function urteilGruende_(c, text) {
  * Benutzung: UrteilGruende.gs → zweitePruefungListe ausführen und das Protokoll kopieren.
  */
 var ZP_KATEGORIE_ = { wahr: 'gibt es schon', art: 'Variante Duplikat' };
+var ZP_STATE_ = 'zweite-pruefung-state.json';
+var ZP_STAGE_MS_ = 240 * 1000; // so lange startet eine Etappe neue Fälle; dann übernimmt der Zeitauslöser (6-Minuten-Grenze)
 
+/** Startet die Durchsicht neu: Stand löschen, erste Etappe laufen lassen. Läuft von selbst weiter, bis nichts mehr offen ist. */
 function zweitePruefungListe() {
-  var c = buildContainer();
+  var c = buildContainer(), rf = psReplayFolder_(c);
+  rf.write(ZP_STATE_, JSON.stringify({ done: {}, asked: 0 }));
+  return zpRun_(c, rf);
+}
+
+/** Folgeetappe (Zeitauslöser); nicht von Hand starten. */
+function zweitePruefungWeiter() { var c = buildContainer(); return zpRun_(c, psReplayFolder_(c)); }
+
+function zpNext_(again, delayMs) {
+  ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === 'zweitePruefungWeiter') ScriptApp.deleteTrigger(tr); });
+  if (again) ScriptApp.newTrigger('zweitePruefungWeiter').timeBased().after(delayMs || 60 * 1000).create();
+}
+
+function zpRun_(c, rf) {
   measureNoLimit_(c);
+  zpNext_(true, 7 * 60 * 1000); // Ersatz-Folgelauf, falls diese Etappe an der 6-Minuten-Grenze abbricht; am Ende ersetzt
   var ss = c.store && c.store.sheet_(PS_FINAL_NAME_, false);
-  if (!ss) throw new ConfigError('Tabelle „' + PS_FINAL_NAME_ + '“ fehlt: erst Pruefsatz.gs → pruefsatzRealistisch.');
-  var sh = ss.getSheets()[0], data = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), PS_COLS_.length).getValues(), rf = psReplayFolder_(c), lines = [], n = 0, asked = 0, t0 = Date.now(), left = 0;
+  if (!ss) { zpNext_(false); throw new ConfigError('Tabelle „' + PS_FINAL_NAME_ + '“ fehlt: erst Pruefsatz.gs → pruefsatzRealistisch.'); }
+  var sh = ss.getSheets()[0], data = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), PS_COLS_.length).getValues(), t0 = Date.now(), open = 0, state;
+  try { state = JSON.parse(rf.read(ZP_STATE_) || ''); } catch (exc) { if (!(exc instanceof SyntaxError)) throw exc; state = null; }
+  state = state || { done: {}, asked: 0 };
   data.forEach(function (r) {
     if (String(r[PS_C_.Art]) !== ZP_KATEGORIE_.art || String(r[PS_C_['Richtiges Urteil']]).trim() !== ZP_KATEGORIE_.wahr) return;
     if (String(r[PS_C_['App-Urteil']]).trim() === ZP_KATEGORIE_.wahr) return; // wurde als „gibt es schon“ erkannt
-    var wish = String(r[PS_C_.Wunsch] || '').trim(), fall = String(r[PS_C_.Fall] || ''), hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
-    if (!wish) return;
-    if (Date.now() - t0 > 270000) { left += 1; return; } // Apps Script bricht nach 6 Minuten ab: rechtzeitig aufhören, der nächste Aufruf nutzt die gespeicherten Antworten
-    var out;
+    var wish = String(r[PS_C_.Wunsch] || '').trim(), fall = String(r[PS_C_.Fall] || '');
+    if (!wish || state.done[fall]) return;
+    if (Date.now() - t0 > ZP_STAGE_MS_) { open += 1; return; }
+    var hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; }), out;
     psReplayOpen_(rf, fall);
-    try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide, diag: true }); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc; lines.push('Fall ' + fall + ': nicht geprüft (' + String(exc.message).slice(0, 100) + ')'); return; }
-    finally { var rs = psReplayClose_(); if (rs) asked += rs.miss; }
-    var wh = out.points && out.points.overall && out.points.overall.whole;
-    if (!wh || !wh.denied) return; // nur Fälle, die die zweite Prüfung wirklich abgelehnt hat
-    var cp = wh.counter_pts || {}, right = String(r[PS_C_['Richtiges Ticket']] || '');
-    n += 1;
-    lines.push('Fall ' + fall + ' | Richtiges Ticket: ' + right + ' | abgelehntes Duplikat: ' + wh.denied + ' | Kategorie: ' + (wh.counter || '-') + ' | gleicher Zusammenhang: ' + cp.ctx + ', gleiche Funktion: ' + cp.fn + ', ganz abgedeckt: ' + cp.cover);
-    lines.push('  Wunsch: ' + wish.slice(0, 500));
-    (cp.uncovered || []).forEach(function (x) { lines.push('  nicht abgedeckt laut Prüfung: ' + x); });
-    (cp.contra || []).forEach(function (x) { lines.push('  Widerspruch laut Prüfung: ' + x); });
-    if (cp.counter) lines.push('  Gegenbeispiel der Prüfung: ' + cp.counter);
-    lines.push('');
+    try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide, diag: true }); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc; open += 1; Logger.log('Fall ' + fall + ': nicht geprüft (' + String(exc.message).slice(0, 100) + '), später nochmal'); return; }
+    finally { var rs = psReplayClose_(); if (rs) state.asked += rs.miss; }
+    var wh = out.points && out.points.overall && out.points.overall.whole, L = [];
+    if (wh && wh.denied) { // nur Fälle, die die zweite Prüfung wirklich abgelehnt hat
+      var cp = wh.counter_pts || {};
+      L.push('Fall ' + fall + ' | Richtiges Ticket: ' + String(r[PS_C_['Richtiges Ticket']] || '') + ' | abgelehntes Duplikat: ' + wh.denied + ' | Kategorie: ' + (wh.counter || '-') + ' | gleicher Zusammenhang: ' + cp.ctx + ', gleiche Funktion: ' + cp.fn + ', ganz abgedeckt: ' + cp.cover);
+      L.push('  Wunsch: ' + wish.slice(0, 500));
+      (cp.uncovered || []).forEach(function (x) { L.push('  nicht abgedeckt laut Prüfung: ' + x); });
+      (cp.contra || []).forEach(function (x) { L.push('  Widerspruch laut Prüfung: ' + x); });
+      if (cp.counter) L.push('  Gegenbeispiel der Prüfung: ' + cp.counter);
+      L.push('');
+    }
+    state.done[fall] = L;
+    rf.write(ZP_STATE_, JSON.stringify(state)); // nach jedem Fall: bricht Apps Script ab, geht nichts verloren
   });
-  lines.unshift('Zweite Prüfung abgelehnt: ' + n + ' Fälle (neue KI-Aufrufe: ' + asked + ')' + (left ? '; NOCH NICHT FERTIG: ' + left + ' Fälle offen, bitte die Funktion nochmal ausführen (die fertigen Fälle kommen dann aus dem Speicher)' : '') + '.', '');
+  if (open) {
+    zpNext_(true, 60 * 1000);
+    Logger.log('Zweite Prüfung: ' + Object.keys(state.done).length + ' Fälle fertig, ' + open + ' offen. Läuft in einer Minute von selbst weiter (UrteilGruende.gs → zweitePruefungWeiter), nichts zu tun.');
+    return { open: open };
+  }
+  zpNext_(false);
+  var lines = [], n = 0;
+  Object.keys(state.done).forEach(function (k) { if (state.done[k].length) { n += 1; lines = lines.concat(state.done[k]); } });
+  lines.unshift('Zweite Prüfung abgelehnt: ' + n + ' von ' + Object.keys(state.done).length + ' Fällen (neue KI-Aufrufe: ' + state.asked + '). Fertig.', '');
   psLog_(lines.join('\n'));
-  return n;
+  return { open: 0, rejected: n };
 }
