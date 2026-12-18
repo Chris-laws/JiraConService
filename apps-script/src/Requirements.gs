@@ -1088,7 +1088,8 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
         quote_why: wRes.reduce(function (o, w) { Object.keys(w.qwhy || {}).forEach(function (k) { o[k] = (o[k] || 0) + w.qwhy[k]; }); return o; }, {}),
         tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup, v: w.parts.map(function (q) { return q.v; }) }; }),
-        near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo, counter: wAgain ? wAgain.why : dupT || wDenied ? 'ausfall' : '' };
+        near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo, counter: wAgain ? wAgain.why : dupT || wDenied ? 'ausfall' : '',
+        counter_pts: wAgain && !wAgain.ok ? { ctx: wAgain.ctx, fn: wAgain.fn, cover: wAgain.cover, uncovered: wAgain.uncovered, contra: wAgain.contra, counter: wAgain.counter } : null };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
         overall.state = 'abgedeckt';

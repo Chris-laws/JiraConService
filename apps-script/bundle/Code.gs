@@ -5319,7 +5319,8 @@ function requirementsAnalyse_(c, text, rows, hits, sources, opts) {
         quote_no: wRes.reduce(function (x, w) { return x + (w.qno || 0); }, 0), loose: wLoose, asked: wRows.length,
         quote_why: wRes.reduce(function (o, w) { Object.keys(w.qwhy || {}).forEach(function (k) { o[k] = (o[k] || 0) + w.qwhy[k]; }); return o; }, {}),
         tickets: wRes.map(function (w) { return { id: w.row.doc_id, ctx: w.ctx, hit: w.parts.filter(function (q) { return q.v !== 'fehlt'; }).length, qno: w.qno || 0, extra: w.extra.length, dup: w.dup, v: w.parts.map(function (q) { return q.v; }) }; }),
-        near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo, counter: wAgain ? wAgain.why : dupT || wDenied ? 'ausfall' : '' };
+        near: nearT ? nearT.row.doc_id : '', denied: wDenied, context_strict: wCtxNo, counter: wAgain ? wAgain.why : dupT || wDenied ? 'ausfall' : '',
+        counter_pts: wAgain && !wAgain.ok ? { ctx: wAgain.ctx, fn: wAgain.fn, cover: wAgain.cover, uncovered: wAgain.uncovered, contra: wAgain.contra, counter: wAgain.counter } : null };
       if (dupT && String(text).length < RQ_WISH_CHARS_ && overall.state !== 'widerspruch') {
         var q0 = (dupT.parts.filter(function (q) { return q.v === 'identisch'; })[0] || dupT.parts[0]).quote, dref = pointRef_(dupT.row, q0);
         overall.state = 'abgedeckt';
@@ -10401,6 +10402,46 @@ function urteilGruende_(c, text) {
   });
   Logger.log(lines.join('\n'));
   return lines;
+}
+
+/**
+ * Zweite Prüfung durchsehen (Chris 18.12.2026, auf den Prüfsatz „Abschluss“ vom 17.12.: 16 echte Duplikate wurden von der zweiten, strengen
+ * Prüfung zu „teilweise“). Baut diese Fälle aus dem Speicher der KI-Antworten neu auf (Pruefsatz.gs → Replay; Antworten, deren Prompt sich
+ * seit dem Lauf geändert hat, werden einmal neu gefragt, höchstens einige Dutzend Aufrufe) und gibt je Fall ins Protokoll aus: Fall, Ticket,
+ * Wunsch, Kategorie der Prüfung und die Punkte, die sie nennt. Chris hat zugestimmt, dass diese Texte an Claude gehen.
+ * Benutzung: UrteilGruende.gs → zweitePruefungListe ausführen und das Protokoll kopieren.
+ */
+var ZP_KATEGORIE_ = { wahr: 'gibt es schon', art: 'Variante Duplikat' };
+
+function zweitePruefungListe() {
+  var c = buildContainer();
+  measureNoLimit_(c);
+  var ss = c.store && c.store.sheet_(PS_FINAL_NAME_, false);
+  if (!ss) throw new ConfigError('Tabelle „' + PS_FINAL_NAME_ + '“ fehlt: erst Pruefsatz.gs → pruefsatzRealistisch.');
+  var sh = ss.getSheets()[0], data = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), PS_COLS_.length).getValues(), rf = psReplayFolder_(c), lines = [], n = 0, asked = 0;
+  data.forEach(function (r) {
+    if (String(r[PS_C_.Art]) !== ZP_KATEGORIE_.art || String(r[PS_C_['Richtiges Urteil']]).trim() !== ZP_KATEGORIE_.wahr) return;
+    if (String(r[PS_C_['App-Urteil']]).trim() === ZP_KATEGORIE_.wahr) return; // wurde als „gibt es schon“ erkannt
+    var wish = String(r[PS_C_.Wunsch] || '').trim(), fall = String(r[PS_C_.Fall] || ''), hide = String(r[PS_C_.Ausgeblendet] || '').split(/[\s,;]+/).filter(Boolean).map(function (k) { return 'jira:' + k; });
+    if (!wish) return;
+    var out;
+    psReplayOpen_(rf, fall);
+    try { out = ragAnalyse_(c, wish, 'pruefen', { exclude: hide, diag: true }); } catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SourceUnavailable)) throw exc; lines.push('Fall ' + fall + ': nicht geprüft (' + String(exc.message).slice(0, 100) + ')'); return; }
+    finally { var rs = psReplayClose_(); if (rs) asked += rs.miss; }
+    var wh = out.points && out.points.overall && out.points.overall.whole;
+    if (!wh || !wh.denied) return; // nur Fälle, die die zweite Prüfung wirklich abgelehnt hat
+    var cp = wh.counter_pts || {}, right = String(r[PS_C_['Richtiges Ticket']] || '');
+    n += 1;
+    lines.push('Fall ' + fall + ' | Richtiges Ticket: ' + right + ' | abgelehntes Duplikat: ' + wh.denied + ' | Kategorie: ' + (wh.counter || '-') + ' | gleicher Zusammenhang: ' + cp.ctx + ', gleiche Funktion: ' + cp.fn + ', ganz abgedeckt: ' + cp.cover);
+    lines.push('  Wunsch: ' + wish.slice(0, 500));
+    (cp.uncovered || []).forEach(function (x) { lines.push('  nicht abgedeckt laut Prüfung: ' + x); });
+    (cp.contra || []).forEach(function (x) { lines.push('  Widerspruch laut Prüfung: ' + x); });
+    if (cp.counter) lines.push('  Gegenbeispiel der Prüfung: ' + cp.counter);
+    lines.push('');
+  });
+  lines.unshift('Zweite Prüfung abgelehnt: ' + n + ' Fälle (neue KI-Aufrufe: ' + asked + '). Jetzt je Fall prüfen: berechtigt oder zu streng?', '');
+  psLog_(lines.join('\n'));
+  return n;
 }
 
 // ======================================================= Measure.gs

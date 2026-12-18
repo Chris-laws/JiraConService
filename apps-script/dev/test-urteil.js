@@ -414,6 +414,7 @@ module.exports = function (test) {
     assert.ok(/zweite Prüfung bestätigt das Duplikat nicht \(zusätzlich: „Gilt nur für Österreich“\)/i.test(r.overall.label), r.overall.label);
     assert.strictEqual(r.overall.whole.denied, 'ADFCR-9');
     assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt');
+    assert.strictEqual(JSON.stringify(r.overall.whole.counter_pts.uncovered), JSON.stringify(['Gilt nur für Österreich']), 'die Punkte der zweiten Prüfung stehen für die Durchsicht bereit');
     assert.strictEqual(r.items[0].ref.id, 'ADFCR-9', 'gleicher Zusammenhang und Funktion bestätigt: Quelle bleibt als teilweise');
     assert.ok(!ctxCalls.includes('ADFCR-9'), 'Zusammenhang schon von der zweiten Prüfung geprüft: keine weitere Gegenprobe');
     // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
