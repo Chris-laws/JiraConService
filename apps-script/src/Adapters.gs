@@ -41,7 +41,7 @@ function fetchAllGet_(urls, headers) {
 
 /** Gemeinsamer HTTP-Aufruf. Fehler werden zu errorType (Standard: SourceUnavailable). */
 /*
- * Replay für Messläufe (Pruefsatz.gs, Chris 15.12.2026: „kleinste Änderung direkt 20 Dollar“): Während ein Fall des Prüfsatzes
+ * Replay für Messläufe (Pruefstand.gs: eine kleine Änderung soll nicht alle KI-Aufrufe neu auslösen): Während ein Fall des Prüfsatzes
  * geprüft wird, steht in REPLAY_ ein Speicher mit den Gemini-Antworten dieses Falls aus früheren Läufen. Dieselbe Anfrage (gleiches
  * Modell, gleicher Prompt, gleiche Einstellungen; der zufällige Prompt-Begrenzer zählt nicht) wird daraus beantwortet und kostet
  * nichts. Ändert sich eine Regel im Code, kommen alle Antworten aus dem Speicher; ändert sich ein Prompt, wird nur dieser neu gefragt.
@@ -393,7 +393,7 @@ JiraRestReader.prototype.toIssue_ = function (raw, base) {
 };
 
 /**
- * Verknüpfte Tickets: als Duplikat verlinkte (dup = true) oder alle übrigen. Daraus baut die Bewertung (Eval.gs)
+ * Verknüpfte Tickets: als Duplikat verlinkte (dup = true) oder alle übrigen. Daraus baut die Bewertung (Pruefstand.gs)
  * ihren Prüfmaßstab: wer ein Ticket als Duplikat markiert hat, sagt uns, was die Suche finden muss.
  */
 function jiraLinks_(links, dup) {

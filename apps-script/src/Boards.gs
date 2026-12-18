@@ -1,5 +1,5 @@
 /**
- * Weitere Jira-Boards einlesen (Chris 17.12.2026: über 50 Skripteigenschaften, der Editor zeigt keine Tabelle mehr und lässt keine
+ * Weitere Jira-Boards einlesen (bei über 50 Skripteigenschaften zeigt der Editor keine Tabelle mehr und lässt keine
  * neue zu). Statt der Tabelle: in der Zeile BOARDS_NEU unten die Board-IDs eintragen (Zahl hinter rapidView= in der Jira-Adresse,
  * mehrere durch Komma) und Boards.gs → boardsSetzen ausführen. Die IDs kommen zu JIRA_BOARDS dazu, vorhandene bleiben.
  * Danach einmal Sync.gs → abgleichVoll, damit auch ältere Tickets der neuen Boards in den Index kommen.

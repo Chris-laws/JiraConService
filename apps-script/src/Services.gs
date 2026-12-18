@@ -196,4 +196,3 @@ function toJiraMarkup(draft, refs) {
   lines.push(links.length ? links.join('\n') : '–');
   return lines.join('\n');
 }
-

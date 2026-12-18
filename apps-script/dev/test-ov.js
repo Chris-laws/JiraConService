@@ -1,4 +1,4 @@
-// Tests für den Nachtlauf (Ov.gs, OvChannels.gs, OvOptimize.gs, OvReport.gs) in der schweren Testwelt (dev/ovworld.js).
+// Tests für den Nachtlauf (Pruefstand.gs, OvChannels.gs, OvOptimize.gs) in der schweren Testwelt (dev/ovworld.js).
 // Die Zahlen hier sind keine Qualitätsaussage: Vertex ist nachgebildet. Geprüft wird das Verhalten.
 'use strict';
 const assert = require('assert');

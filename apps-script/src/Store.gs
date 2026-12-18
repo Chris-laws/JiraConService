@@ -93,7 +93,7 @@ DriveStore.prototype.folder_ = function () {
   return this.folder;
 };
 /**
- * Google-Tabelle mit diesem Namen im Speicher-Ordner (Prüfsatz, Pruefsatz.gs) oder null; create legt sie dort an.
+ * Google-Tabelle mit diesem Namen im Speicher-Ordner (Prüfsatz, Pruefstand.gs) oder null; create legt sie dort an.
  * Nur Tabellen in diesem Ordner, nie anderswo.
  */
 DriveStore.prototype.sheet_ = function (name, create) {
@@ -105,7 +105,7 @@ DriveStore.prototype.sheet_ = function (name, create) {
   return ss;
 };
 /**
- * Unterordner dir im Speicher-Ordner mit eigenen Dateien (Prüfsatz: gespeicherte KI-Antworten, eine Datei je Fall; Pruefsatz.gs → Replay).
+ * Unterordner dir im Speicher-Ordner mit eigenen Dateien (Prüfsatz: gespeicherte KI-Antworten, eine Datei je Fall; Pruefstand.gs → Replay).
  * Ohne Speicher-Sperre: jeden Fall prüft genau ein Strang, keine Datei wird von zwei Läufen zugleich geschrieben, und der Index des
  * Speichers (die Dateien im Speicher-Ordner selbst) bleibt unberührt. read liefert den Text oder null, write ersetzt oder legt an.
  */

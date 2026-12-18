@@ -206,7 +206,7 @@ function frageTesten() {
 
 
 /*
- * Folgefrage in „Wissen finden“ (Chris 17.12.2026: eine Frage zum gezeigten Ergebnis darf nicht jedes Mal neu suchen).
+ * Folgefrage in „Wissen finden“ (eine Frage zum gezeigten Ergebnis startet keine neue Suche).
  * POST /abgleich/folge (Api.gs): frage, wunsch (das ursprüngliche Anliegen), tickets (JSON [{id, source}], Treffer und Quellen des
  * gezeigten Ergebnisses), verlauf (JSON [{role, text}]). Antwort {antwort, belege: [{id, source, url, title, quote}], neu}.
  * neu = true: die Nachricht ist ein neues Anliegen (oder keine KI da); dann sucht die Oberfläche wie bisher. direkt = 1 (Nachricht ohne „@suche“): keine Einordnung, die Nachricht ist immer eine Frage zum Ergebnis. Die Antwort stammt nur aus

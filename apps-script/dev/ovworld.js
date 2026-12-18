@@ -1,4 +1,4 @@
-// Schwere synthetische Testwelt für den Nachtlauf (Ov.gs): viele fast gleiche Tickets, die sich nur in Land oder Richtung
+// Schwere synthetische Testwelt für den Nachtlauf (Pruefstand.gs): viele fast gleiche Tickets, die sich nur in Land oder Richtung
 // unterscheiden, lange Vorlagen-Tickets, Duplikat-Paare, deutsche und englische Texte, Laien-Wünsche mit Alltagswörtern
 // und Wünsche aus zwei Teilen. Dazu Nachbildungen von Vertex (Einbettung, Ranking API, Gemini), deterministisch.
 //

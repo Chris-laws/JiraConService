@@ -1,4 +1,4 @@
-// Auflagen des Prüf-Rats, Teil A (Ov.gs, Measure.gs): Annahmeregel, Lockbox v4, Kosten je Etappe, Aktivierung, Zugriff.
+// Auflagen des Prüf-Rats, Teil A (Pruefstand.gs): Annahmeregel, Lockbox v4, Kosten je Etappe, Aktivierung, Zugriff.
 'use strict';
 const assert = require('assert');
 const { world, rankWorld, BASE, phases } = require('./test-ov');

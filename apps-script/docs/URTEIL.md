@@ -96,10 +96,10 @@ Prüfung `rqQuoteIn_` (Stücke nah beieinander).
 
 | Was | Datei → Funktion | Wozu |
 |---|---|---|
-| Richtungstest | `Pruefsatz.gs` → `pruefsatzSchnell` | Je Runde 15 Tickets, die KI schreibt je Ticket vier Wünsche (Duplikat, Ticket plus Funktion, verwandt, irreführend). Die App urteilt, der Lauf wertet selbst aus. |
-| Großer Test | `Pruefsatz.gs` → `pruefsatzAutomatisch` | Etwa 95 Fälle aus echten Verknüpfungen, zur Bestätigung. |
-| Stand ansehen | `Pruefsatz.gs` → `pruefsatzStatus` | Fortschritt, laufende Etappe, geplanter Folgelauf. Ändert nichts. |
-| Bericht | `Pruefsatz.gs` → `pruefsatzAuswerten` | Nur Zahlen und feste Kategorien, keine Inhalte. |
+| Richtungstest | `Pruefstand.gs` → `pruefsatzSchnell` | Je Runde 15 Tickets, die KI schreibt je Ticket vier Wünsche (Duplikat, Ticket plus Funktion, verwandt, irreführend). Die App urteilt, der Lauf wertet selbst aus. |
+| Großer Test | `Pruefstand.gs` → `pruefsatzAutomatisch` | Etwa 95 Fälle aus echten Verknüpfungen, zur Bestätigung. |
+| Stand ansehen | `Pruefstand.gs` → `pruefsatzStatus` | Fortschritt, laufende Etappe, geplanter Folgelauf. Ändert nichts. |
+| Bericht | `Pruefstand.gs` → `pruefsatzAuswerten` | Nur Zahlen und feste Kategorien, keine Inhalte. |
 
 Die Spalte „App-Teile“ der Tabelle enthält je Fall Zähler ohne Inhalt, unter anderem:
 `gp` geprüfte Quellen, `gx` davon anderer Zusammenhang, `gq` Belege verworfen,

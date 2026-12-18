@@ -340,3 +340,25 @@ function streamFelderMessen() {
   out.lines = lines; out.seen = seen; out.total = total;
   return out;
 }
+
+// ---------- aus dem früheren Mess-Code übernommen (Betrieb braucht sie) ----------
+
+var EVAL_FILE_ = 'reqalign-eval.json';
+function evalHistory_(store) {
+  var h = store.read_(EVAL_FILE_);
+  return h && Array.isArray(h.runs) ? h : { v: 1, runs: [] };
+}
+
+/** Baseline: der zuletzt als Baseline markierte Lauf, sonst der erste. */
+function evalBaseline_(hist) {
+  var marked = hist.runs.filter(function (r) { return r.baseline; });
+  return marked.length ? marked[marked.length - 1] : hist.runs[0] || null;
+}
+
+/** Für die Seite „Daten“: Baseline, letzter und vorletzter Lauf. */
+function evalSummary_(store) {
+  var hist = evalHistory_(store);
+  if (!hist.runs.length) return null;
+  var last = hist.runs[hist.runs.length - 1], prev = hist.runs.length > 1 ? hist.runs[hist.runs.length - 2] : null;
+  return { baseline: evalBaseline_(hist), last: last, prev: prev, runs: hist.runs.length };
+}

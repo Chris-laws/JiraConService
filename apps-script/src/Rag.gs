@@ -11,7 +11,7 @@
  *
  * Die Bausteine liegen in eigenen Dateien: Chunking.gs (Texte zerlegen), Embedding.gs (Vektoren), Retrieval.gs
  * (Suche), Reranker.gs (neu ordnen), Llm.gs (Gemini), Eda.gs (Datenanalyse), Store.gs und Sync.gs (Speicher und
- * Abgleich), Eval.gs (Bewertung). Diese Datei setzt sie zur Anfrage zusammen.
+ * Abgleich), Pruefstand.gs (Bewertung). Diese Datei setzt sie zur Anfrage zusammen.
  */
 
 var RAG_DOCS_ = 12;              // so viele Tickets/Seiten zeigt das Ergebnis höchstens
@@ -163,7 +163,7 @@ function wishCard_(c, text) {
   return wishCardParse_(llmJsonFast_(c, wishCardPrompt_(text)));
 }
 
-// ---------- Sprache (Chris 17.12.2026: Tickets sind englisch, Englisch läuft rein englisch, Deutsch wird übersetzt) ----------
+// ---------- Sprache (Tickets sind englisch: Englisch läuft rein englisch, Deutsch wird übersetzt) ----------
 // Deutsche Funktionswörter, die im Englischen nicht vorkommen. Zwei davon (und mehr als englische) oder ein Umlaut: der Wunsch ist deutsch.
 var RAG_DE_WORDS_ = ('der die das den dem des ein eine einer einen und oder nicht kein keine soll sollen wird werden ist sind für mit bei auf von zum zur ' +
   'nur statt wenn dass damit sowie auch nach über aus am vom sich wir ich bitte muss müssen kann können').split(' ');
@@ -212,13 +212,13 @@ function ragAnalyse_(c, text, modus, opts) {
     }
     if (trans) qText = trans;
   }
-  // Vom Nachtlauf validierte und aktivierte Einstellung (Ov.gs): neue Reihenfolge der Treffer. Urteil und Stream
+  // Vom Nachtlauf validierte und aktivierte Einstellung (Pruefstand.gs): neue Reihenfolge der Treffer. Urteil und Stream
   // arbeiten weiter mit den Kandidaten der heutigen Suche (rr.orig). Ohne aktive Einstellung oder bei einem Fehler
   // darin: der heutige Weg.
   var found, rr, parts = null, tRank, ovUsed = false, ovNote = '';
   var ov = opts.ov !== undefined ? opts.ov : ovActiveCfg_(c);
   // aktive Einstellung ohne eigene Zahl: der Reranker ordnet OV_APP_TOP_ Kandidaten (OvChannels.gs); Messarme (opts.ov) bleiben, wie sie sind.
-  // search.ov nennt weiter die aktive Einstellung, wie sie aktiviert wurde (Rauchtest der Aktivierung, Ov.gs → ovActivate_).
+  // search.ov nennt weiter die aktive Einstellung, wie sie aktiviert wurde (Rauchtest der Aktivierung, Pruefstand.gs → ovActivate_).
   var ovCfg0 = ov && ov.cfg;
   if (opts.ov === undefined && ov && ov.cfg && ov.cfg.fin === 'g' && !ov.cfg.n) ov = { cfg: Object.assign({}, ov.cfg, { n: OV_APP_TOP_ }), at: ov.at };
   if (ov && ov.cfg) {
@@ -244,7 +244,7 @@ function ragAnalyse_(c, text, modus, opts) {
     found.timing.expand = 0;
     found.timing.rerank = Date.now() - tRank;
   }
-  // Prüfsatz (Pruefsatz.gs): Tickets ausblenden, die der Fall nicht sehen darf (das gefragte Ticket selbst); die Suche
+  // Prüfsatz (Pruefstand.gs): Tickets ausblenden, die der Fall nicht sehen darf (das gefragte Ticket selbst); die Suche
   // blendet sie schon aus, hier zweite Sicherung
   var ex = {};
   (opts.exclude || []).forEach(function (k) { ex[k] = true; });
@@ -257,7 +257,7 @@ function ragAnalyse_(c, text, modus, opts) {
   var th = thresholdsFor(found.vector ? found.embedder : 'default');
   var hits = groupHits_(rr.rows, th, found, rr.used !== 'none');
   var n = function (level) { return hits.filter(function (h) { return h.level === level; }).length; };
-  // Stufen der Suche für die Messung (Pruefsatz.gs, Such-Stufen): alle Kandidaten der Fusion und die an den Reranker übergebenen,
+  // Stufen der Suche für die Messung (Pruefstand.gs, Such-Stufen): alle Kandidaten der Fusion und die an den Reranker übergebenen,
   // je als Schlüssel „quelle:id“ in ihrer Reihenfolge. Zeigt, WO ein gesuchtes Ticket verloren geht.
   var uniq = function (list) { var seen = {}; return list.filter(function (k) { if (!k || seen[k]) return false; seen[k] = true; return true; }); };
   var rowKey = function (r) { return r.source + ':' + r.doc_id; };
@@ -324,7 +324,7 @@ function ragAnalyse_(c, text, modus, opts) {
     epics: neighbourVote_(hits, 'epic'), draft: null, guide: null,
     points: points
   };
-  // Duplikat (alles in einem Ticket bestätigt): das Epic des Tickets selbst gilt, nicht die Abstimmung der Nachbarn (Chris 17.12.2026)
+  // Duplikat (alles in einem Ticket bestätigt): das Epic des Tickets selbst gilt, nicht die Abstimmung der Nachbarn
   var dupId = points.overall && points.overall.confirmed && points.overall.confirmed.id, dupHit = dupId && hits.filter(function (h) { return h.source === 'jira' && h.id === dupId; })[0];
   if (dupHit && dupHit.epic) out.epics = [{ id: dupHit.epic, name: dupHit.epic, share: 100, votes: 1, examples: [dupHit.id], basis: 'duplikat' }];
   if (opts.diag) out.diag = diag; // nur für die Messung, nie an die Oberfläche (lange Listen)

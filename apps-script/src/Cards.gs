@@ -10,7 +10,7 @@
  * Zwei Suchwege nutzen die Karten:
  *   cardSearch_     Vektorsuche über die Karten (je Ticket ein Vektor)
  *   catalogSearch_  Gemini liest den Katalog aller Karten und nennt die passenden Tickets
- * Welcher Weg besser findet, misst wegeVergleichen (Eval.gs).
+ * Welcher Weg besser findet, misst wegeVergleichen (Pruefstand.gs).
  */
 
 var CARDS_FILE_ = 'reqalign-cards.json';
@@ -115,7 +115,7 @@ function kartenErzeugen() {
   var left = open().length, keys = Object.keys(file.cards).filter(function (k) { return file.cards[k].r; }), empty = Object.keys(file.cards).length - keys.length;
   var text = 'Karten: ' + made + ' neu, ' + keys.length + ' von ' + docs.length + ' Tickets haben eine Karte' + (empty ? ', ' + empty + ' Tickets ohne erkennbares Anliegen' : '') +
     (failed ? ', ' + failed + ' ohne brauchbare Antwort' : '') + '. ' +
-    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes indexAktualisieren (IndexBuild.gs) ausführen, dann messenNeu und messungVergleichen (Measure.gs).');
+    (left > 0 ? 'Noch nicht fertig, ' + left + ' offen' + (stopped && stopped !== 'Zeit' ? ' (' + stopped + ')' : '') + ': bitte kartenErzeugen noch einmal ausführen.' : 'Fertig. Als Nächstes indexAktualisieren (IndexBuild.gs) ausführen, dann messenNeu und messungVergleichen (Pruefstand.gs).');
   var sample = keys.slice(-3).map(function (k) { var x = file.cards[k]; return '  ' + k + ': ' + x.r + ' [' + (x.kw || []).slice(0, 6).join(', ') + ']'; });
   Logger.log(text + (sample.length ? '\nBeispiele:\n' + sample.join('\n') : ''));
   return { made: made, total: keys.length, empty: empty, tickets: docs.length, failed: failed, done: left <= 0, stopped: stopped && stopped !== 'Zeit' ? stopped : '' };

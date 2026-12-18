@@ -1,4 +1,4 @@
-// Prüfsatz mit echten Daten (Pruefsatz.gs): Tabelle anlegen, App prüft in Etappen, Auswertung nur mit Zahlen.
+// Prüfsatz mit echten Daten (Pruefstand.gs): Tabelle anlegen, App prüft in Etappen, Auswertung nur mit Zahlen.
 'use strict';
 const assert = require('assert');
 const { rankWorld } = require('./test-ov');
@@ -144,7 +144,7 @@ module.exports = function (test) {
     const r2 = sh.cells.slice(1);
     assert.ok(r2.every((x) => /^R2-/.test(x[C.Fall])), 'Runde 2');
     assert.ok(r2.some((x) => !firstKeys.has(x[C['Richtiges Ticket']])) || firstKeys.size < 15, 'Runde 2 nimmt andere Tickets');
-    // großer Test (Pruefsatz.gs → pruefsatzGross): mehr Tickets, Varianten in Paketen, Rundenzähler springt über die genutzten Tickets
+    // großer Test (Pruefstand.gs → pruefsatzGross): mehr Tickets, Varianten in Paketen, Rundenzähler springt über die genutzten Tickets
     const sizes = [], viaBuild = rt.buildContainer;
     rt.buildContainer = () => { const c = viaBuild(), g = c.llm.generateAll; c.llm.generateAll = (ps, j, o) => { sizes.push(ps.length); return g(ps, j, o); }; return c; };
     rt.PS_BIG_TICKETS_ = 20; rt.PS_VAR_BATCH_ = 3; rt.PS_BIG_PAIRS_ = 2;
@@ -163,7 +163,7 @@ module.exports = function (test) {
     // Variante Duplikat realistisch: schreibt jemand, der das Ticket nicht kennt, ohne dessen Begriffe
     assert.ok(/das Ticket NICHT kennt/.test(rt.PS_VAR_PROMPT_) && /keine System-, Masken- oder Feldnamen/.test(rt.PS_VAR_PROMPT_) && !/vollständig, aber anders formuliert/.test(rt.PS_VAR_PROMPT_));
     assert.strictEqual(props.getProperty('PRUEFSATZ_RUNDE'), '4', '20 Tickets = zwei Runden zu 15');
-    assert.ok(/var PS_WORKERS_ = 8;/.test(require('fs').readFileSync(require('path').join(__dirname, '../src/Pruefsatz.gs'), 'utf8')), 'acht Stränge im Betrieb');
+    assert.ok(/var PS_WORKERS_ = 8;/.test(require('fs').readFileSync(require('path').join(__dirname, '../src/Pruefstand.gs'), 'utf8')), 'acht Stränge im Betrieb');
     ['pruefsatzWeiter4', 'pruefsatzWeiter5', 'pruefsatzWeiter6', 'pruefsatzWeiter7'].forEach((f) => assert.strictEqual(typeof rt[f], 'function', f));
     rt.Logger.log = realLog; rt.buildContainer = realBuild;
     assert.strictEqual(rt.psWhy_('Alle Teilanforderungen gibt es schon, aber verteilt auf 2 Tickets oder Seiten; keins deckt den ganzen Wunsch'), 'Teile verteilt auf mehrere Tickets');

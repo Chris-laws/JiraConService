@@ -449,7 +449,7 @@ test('Dateien lassen sich in jeder Reihenfolge laden (im Editor zählt die Reihe
   const path = require('path');
   const src = path.join(__dirname, '..', 'src');
   const names = fs.readdirSync(src).filter((f) => f.endsWith('.gs')).sort();
-  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Cards.gs', 'Store.gs', 'Sync.gs', 'Eval.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
+  ['Chunking.gs', 'Embedding.gs', 'Retrieval.gs', 'Reranker.gs', 'Llm.gs', 'Eda.gs', 'Rag.gs', 'Answer.gs', 'Cards.gs', 'Store.gs', 'Sync.gs', 'Pruefstand.gs'].forEach((n) => assert.ok(names.includes(n), n + ' fehlt'));
   assert.ok(!names.includes('BigQuery.gs') && !names.includes('Vertex.gs'));
   const rt = createRuntime({ scriptProperties: { DATA_SOURCE: 'mock' }, codeFiles: names.slice().reverse().map((f) => path.join(src, f)) });
   const a = call(rt, 'POST', '/abgleich', { text: ['Der Bestellvorschlag soll Feiertage je Land berücksichtigen.'] }).ctx.result;

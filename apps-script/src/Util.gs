@@ -224,3 +224,10 @@ function perfNew_() {
 }
 var PERF_ = perfNew_();
 function perfReset_() { PERF_ = perfNew_(); }
+
+// ---------- aus dem früheren Mess-Code übernommen (Betrieb braucht sie) ----------
+
+/** Messungen im Editor zählen nicht gegen das KI-Tageslimit je Person (sonst liefe „neu“ ohne Reranker). */
+function measureNoLimit_(c) { if (c.llm && c.llm.dailyLimit) c.llm.dailyLimit = 0; }
+
+var QUAL_DEADLINE_ = 0;               // Ende der laufenden Etappe; Karten und Prüffälle halten sich daran (Cards.gs, Pruefstand.gs)

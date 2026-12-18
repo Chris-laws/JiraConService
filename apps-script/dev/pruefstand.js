@@ -405,7 +405,7 @@ function runCase(env, cs) {
     return { id: cs.id, art: cs.art, truth: cs.truth, error: String(e && e.message || e).slice(0, 300) };
   }
   const p = out.points || {}, ov = p.overall || {}, via = ov.via || {};
-  // ganze Antwort (Abdeckungsmatrix) bewerten wie Pruefsatz.gs → psJudge_ auf QAS
+  // ganze Antwort (Abdeckungsmatrix) bewerten wie Pruefstand.gs → psJudge_ auf QAS
   const ART = { 'v-dup': rt.PS_ART_.vdup, 'v-plus': rt.PS_ART_.vplus, 'v-verwandt': rt.PS_ART_.vrel, 'v-irre': rt.PS_ART_.vfar };
   const m = p.matrix || null, keep = {};
   const judge = m && p.method === 'gemini' ? rt.psJudge_(c, { art: ART[cs.art] || cs.art, truth: cs.truth, ticket: (cs.gold || []).join(','), wish: cs.wish }, m, keep) : '';

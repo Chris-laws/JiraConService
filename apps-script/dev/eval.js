@@ -1,5 +1,5 @@
 // Bewertungs-Pipeline im Repo: spielt den Prüfdatensatz (dev/eval-data.js) durch den echten Abgleich und die echte
-// Suche (src/*.gs, ohne Netz, Offline-Embedder) und misst Wunsch-Treffer, Recall, MRR, nDCG und Stream-Treffer wie Eval.gs.
+// Suche (src/*.gs, ohne Netz, Offline-Embedder) und misst Wunsch-Treffer, Recall, MRR, nDCG und Stream-Treffer wie Pruefstand.gs (Bewertung).
 //
 //   node apps-script/dev/eval.js              Kennzahlen zeigen und mit dev/eval-baseline.json vergleichen
 //   node apps-script/dev/eval.js --baseline   Baseline anheben (nur Werte, die besser geworden sind)

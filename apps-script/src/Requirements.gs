@@ -49,7 +49,7 @@ var RQ_STATUS_ = { identisch: 'exists', teilweise: 'partial' }; // alles andere:
 var RQ_FIELDS_ = ['object', 'process', 'action', 'target', 'constraints', 'scope'];
 
 // Gutachten 11.12.2026 (U1): Die Hauptsache des Wunsches wird zuerst bestimmt und geht mit jedem Teil mit. Früher verlangte
-// der Prompt „unabhängige“ Teile und trennte nach Fachbereich: Das löste Funktion Y von Maske X (Chris' Kernproblem).
+// der Prompt „unabhängige“ Teile und trennte nach Fachbereich: Das löste Funktion Y von Maske X (das Kernproblem).
 var RQ_SPLIT_PROMPT_ = 'Bestimme zuerst den Hauptgegenstand des Wunsches in "main": das, worum es geht und wofür die gewünschten ' +
   'Funktionen gebraucht werden (z. B. eine bestimmte Maske, ein Bericht, eine Schnittstelle, ein Ablauf mit Rolle), in höchstens ' +
   'zwölf Wörtern und den Worten des Wunsches. Zerlege den Wunsch dann in seine fachlichen Teilanforderungen (höchstens ' + POINTS_MAX_ +
@@ -122,7 +122,7 @@ var RQ_MATCH2_PROMPT_ = 'Prüfe für jede Teilanforderung eines Wunsches, ob ein
   'Ein Teil, der nur Geltungsbereich oder Bedingung zu einem anderen Teil nennt (z. B. „dies soll für alle Länder gelten“), ist nur ' +
   'identisch, wenn derselbe Kandidat den Gegenstand dieses anderen Teils abdeckt UND genau diesen Geltungsbereich oder diese Bedingung nennt; ' +
   'nennt er keinen oder einen engeren, ist der Teil teilweise. „Für alle Länder“ allein trifft auf viele Tickets zu.\n' +
-  // Chris 11.12.2026: „Funktion Y gibt es 100 Mal, aber nicht mit genau Maske X“. Ein Teil gehört zur Hauptsache des Wunsches.
+  // „Funktion Y gibt es 100 Mal, aber nicht mit genau Maske X“. Ein Teil gehört zur Hauptsache des Wunsches.
   'Der Wunsch hat einen Hauptgegenstand: das, wofür seine Funktionen gebraucht werden (z. B. eine bestimmte Maske, ein Bericht, eine ' +
   'Schnittstelle oder ein Ablauf). Nenne ihn in wenigen Wörtern in "main". Jede Teilanforderung gilt für diesen Hauptgegenstand, auch ' +
   'wenn sie ihn nicht wiederholt. Dieselbe Funktion (z. B. Export, Filter, Sperre, Benachrichtigung) für eine andere Maske, einen anderen ' +
@@ -233,7 +233,7 @@ function implStatus_(row) {
   else if (/backlog/i.test(st)) state = 'geplant'; // „Development Backlog“ ist noch nicht in Entwicklung (17.12.2026)
   else if (/progress|umsetzung|in arbeit|develop|entwicklung|test|review|abnahme|uat|validation|validierung|implement|realisierung/i.test(st)) state = 'in_umsetzung';
   else state = 'geplant';
-  var labels = { umgesetzt: 'umgesetzt', in_umsetzung: 'in Entwicklung', geplant: 'Backlog', abgelehnt: 'abgelehnt', duplikat: 'als Duplikat geschlossen' }; // Chris' Worte (16.12.2026)
+  var labels = { umgesetzt: 'umgesetzt', in_umsetzung: 'in Entwicklung', geplant: 'Backlog', abgelehnt: 'abgelehnt', duplikat: 'als Duplikat geschlossen' };
   return { state: state, label: labels[state] + (st ? ' (' + st + ')' : ''), status: st || null };
 }
 
@@ -423,7 +423,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       // Rat 10.12.2026 (R5): auch ohne Angabe der Merkmale, nur nicht bei einem schon gesenkten „identisch“
       if (opts.rq === 2 && v === 'teilweise' && said === 'teilweise' && same.indexOf('action') < 0 && same.indexOf('target') < 0 && !rqIsRef_(parts[i])) { v = 'verwandt'; why = 'nur Thema gleich'; }
       // Hauptsache (fest): sagt die KI selbst, der Kandidat beschreibt die Funktion für einen anderen Hauptgegenstand, ist es kein Treffer
-      // (Chris 11.12.: ein Ticket aus einem anderen Zusammenhang darf dort gar nicht auftauchen, auch nicht als verwandt)
+      // (ein Ticket aus einem anderen Zusammenhang darf dort gar nicht auftauchen, auch nicht als verwandt)
       if (opts.rq === 2 && (v === 'identisch' || v === 'teilweise' || v === 'verwandt') && it.main_same === false) {
         out[i] = { verdict: 'kein_treffer', row: null, quote: '', same: [], why: 'andere Hauptsache' }; return;
       }
@@ -432,7 +432,7 @@ function rqMatchLlm_(c, parts, cands, opts) {
       out[i] = { verdict: v, row: null, quote: '', same: [] };
     }
   });
-  // Diagnose (17.12.2026, UrteilGruende.gs → urteilGruende): was die KI selbst je Teil gesagt hat, bevor die festen Regeln darauf wirkten
+  // Diagnose (17.12.2026, Pruefstand.gs → urteilGruende): was die KI selbst je Teil gesagt hat, bevor die festen Regeln darauf wirkten
   data.items.forEach(function (it) {
     var i = Number(it && it.part) - 1, ref = byNo[Number(it && it.source)];
     if (i >= 0 && i < parts.length && out[i]) out[i].ki = { v: String(it.verdict || ''), id: ref && ref.row ? ref.row.doc_id : '', main_same: it.main_same === false ? false : it.main_same === true ? true : null };
@@ -479,7 +479,7 @@ function rqTerms_(text) {
  * auf dasselbe Ticket zeigen müssen. Ganzer Wunsch, seine Hauptsache und seine Teile gegen das ganze Ticket, mit Nachdenken
  * (nicht „fast“). Erst der Zusammenhang (wer tut was an welchem Gegenstand), dann je Teil das Urteil mit wörtlicher Stelle.
  * Folgen, fest:
- *   anderer Zusammenhang  das Ticket verschwindet bei allen Teilen (Chris 11.12.: darf gar nicht auftauchen)
+ *   anderer Zusammenhang  das Ticket verschwindet bei allen Teilen (darf gar nicht auftauchen)
  *   gleicher Zusammenhang die Teil-Urteile dieser Prüfung gelten für dieses Ticket (Beleg wörtlich im Ticket, sonst kein Treffer)
  *   „gibt es schon“       nur wenn ein Ticket alle Teile identisch mit wörtlichem Beleg deckt, nichts Zusätzliches verlangt ist
  *                         und die zweite Prüfung (rqCounter_, blind, Gegenbeispiel) es nach festen Regeln bestätigt
@@ -586,7 +586,7 @@ var RQ_WHOLE_CTX_ = 'Gegenprobe des Zusammenhangs: Eine erste Prüfung meint, Wu
   'dasselbe System oder dieselbe Art von Funktion (Export, Warnung, Sperre, Liste) machen es nicht gleich. Betrifft das Ticket denselben ' +
   'Gegenstand im selben Ablauf, verlangt aber mehr oder weniger, andere Rollen, Länder oder Schwellen, bleibt same_context true; der ' +
   'Unterschied gehört in parts oder extra.\n\n';
-// Zusammenspiel mehrerer Tickets (Chris 16.12.2026: Abdeckung über mehrere Tickets). Belegt jedes Ticket einen Teil wörtlich und hat jedes
+// Zusammenspiel mehrerer Tickets (Abdeckung über mehrere Tickets). Belegt jedes Ticket einen Teil wörtlich und hat jedes
 // die Ganzprüfung bestanden, prüft ein Aufruf, ob sie zusammen den ganzen Wunsch ergeben: gleicher Zusammenhang, nichts fehlt, nichts
 // entsteht erst durch das Zusammenspiel (Übergabe, Reihenfolge), kein Widerspruch. Nur dann „gibt es schon, verteilt auf …“.
 var RQ_PLAY_MAX_ = 3;          // höchstens so viele Tickets
@@ -828,7 +828,7 @@ function rqOverall_(items) {
 }
 
 /*
- * Abdeckungsmatrix (Chris 16.12.2026: „was existiert, was fehlt, wie geht es weiter“). Aus dem fertigen Urteil gebaut, ohne neue
+ * Abdeckungsmatrix („was existiert, was fehlt, wie geht es weiter“). Aus dem fertigen Urteil gebaut, ohne neue
  * KI-Aufrufe: je Teilanforderung vorhanden / teilweise / offen / widerspruch mit allen Quellen, die sie belegen (Beleg, Stand,
  * Platz in der Trefferliste), dazu das Fehlende und ein nächster Schritt. ctx: good (Tickets, die die Ganzprüfung mit gleichem
  * Zusammenhang bestanden), gaps (was der Wunsch über das beste Ticket hinaus verlangt), missing (Anforderungen außerhalb der

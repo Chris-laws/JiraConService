@@ -161,7 +161,7 @@ der Vorgabemaske, formuliert nach dem Vorbild ähnlicher Tickets. **Daten** wert
 die Chunk-Größe.
 
 So läuft die Suche (`Rag.gs` setzt die Bausteine zusammen: `Chunking.gs`, `Embedding.gs`, `Retrieval.gs`,
-`Reranker.gs`, `Llm.gs`; Wissensfrage in `Answer.gs`, Karten in `Cards.gs`, Datenanalyse in `Eda.gs`, Bewertung in `Eval.gs`):
+`Reranker.gs`, `Llm.gs`; Wissensfrage in `Answer.gs`, Karten in `Cards.gs`, Datenanalyse in `Eda.gs`):
 
 1. **Chunking:** Texte werden an Überschriften getrennt (Jira `h1.` bis `h6.`, Confluence-Überschriften), kleine
    Abschnitte zusammengelegt, lange an Absätzen und Sätzen geteilt, mit Überlappung. Jeder Chunk trägt Titel und
@@ -187,7 +187,7 @@ vorhandenen Beschreibung geschrieben (`kartenErzeugen()`, mehrmals ausführen bi
 `reqalign-cards.json` im Speicher-Ordner. Darauf zwei Suchwege: Vektorsuche über die Karten und ein Katalog aller
 Karten, den Gemini liest. `wegeVergleichen()` misst sie auf den Wunsch-Prüffällen gegen die Suche heute.
 
-**Bewertung** (`Eval.gs`): `bewerten()` misst die Suche am eigenen Bestand und vergleicht mit der Baseline
+**Bewertung** (`Pruefstand.gs`): `bewerten()` misst die Suche am eigenen Bestand und vergleicht mit der Baseline
 (`bewertenNeueBaseline()` setzt sie neu), `bewertenDiagnose()` zeigt je Wunsch- und Duplikat-Fall, auf welchem Suchweg das
 erwartete Ticket verloren geht. „Wunsch@10“ zählt die angezeigten Treffer, „Wunsch gefunden@10“ dasselbe vor der
 Anzeige-Schwelle: liegt das zweite weit über dem ersten, findet die Suche, aber die Schwelle blendet aus. Drei Arten von Fällen: Wünsche in anderen Worten (`goldErzeugen()` lässt Gemini zu
@@ -204,18 +204,22 @@ Confluence-Export aus Drive sind samt Server-Code entfernt. Sie liegen in der Gi
 | Datei | Aufgabe |
 |---|---|
 | `Code.gs` | Einstieg der Web-App (`doGet`, `include`) |
-| `Api.gs` | Die vier Wege der Oberfläche: `GET /abgleich`, `POST /abgleich`, `POST /abgleich/vorschau`, `GET /daten` |
-| `Config.gs` | Einstellungen, Schwellen, Streams, Skripteigenschaften |
-| `Container.gs` | Verdrahtung: Speicher oder Direktzugriff, Sprachmodell, Embedder |
-| `Util.gs` | Text, Zahlen, Datenschutz (`redact`), Vorlagen (`fill_`) |
-| `Adapters.gs` | Jira- und Confluence-Leser, Nur-Lesen-Sperre, Cache, `portalTesten` |
-| `Store.gs`, `Sync.gs` | Speicher im Drive und Abgleich dorthin, `einrichten` |
-| `Chunking.gs`, `Embedding.gs`, `Retrieval.gs`, `Reranker.gs`, `Llm.gs` | Bausteine der Suche |
-| `Rag.gs` | Der Abgleich: Suche, Einstufung, Stream aus den Nachbartickets, Zerlegen des Wunsches |
-| `Services.gs` | Stream-Vorschlag aus den Stream-Profilen (Rückfall) und Ticketentwurf |
-| `Answer.gs`, `Cards.gs` | Wissensfrage und Karten |
-| `Eda.gs`, `Eval.gs` | Datenanalyse und Bewertung |
+| `Api.gs` | Wege der Oberfläche (`apiRequest`): Abgleich, Vorschau, Folgefrage, Werkstatt, Daten, Konto und Verlauf |
+| `Config.gs`, `Access.gs`, `Auth.gs` | Einstellungen und Skripteigenschaften; Zugang und Rollen; Konten mit eigenem Verlauf je Person |
+| `Container.gs`, `Util.gs` | Verdrahtung (Speicher, Sprachmodell, Embedder); Text, Datenschutz (`redact`), Vorlagen (`fill_`) |
+| `Adapters.gs` | Jira- und Confluence-Leser (nur lesend), Cache, `portalTesten` |
+| `Store.gs`, `Sync.gs`, `Boards.gs` | Speicher im Drive, Abgleich dorthin (`einrichten`, `abgleich`), weitere Jira-Boards |
+| `Chunking.gs`, `Embedding.gs`, `Retrieval.gs`, `Suchindex.gs`, `IndexBuild.gs`, `Search.gs` | Zerlegen, Einbetten, Index und Suche |
+| `English.gs`, `RetrievalPlus.gs` | Spracherkennung (Englisch ist Hauptsprache) und zusätzliche englische Suchsignale (Titelkanal, Zahlen, Bedingungen) |
+| `OvChannels.gs`, `OvOptimize.gs`, `OvRank.gs`, `Reranker.gs`, `Llm.gs` | Suchwege, Fusion, Reranking mit Gemini, Sprachmodell |
+| `Rag.gs`, `Streams.gs` | Der Abgleich: Suche, Einstufung, Stream aus den Nachbartickets |
+| `Requirements.gs` | Zerlegen des Wunsches, Prüfung gegen ganze Tickets, Urteil, Abdeckungsmatrix |
+| `Quality.gs`, `Tests.gs`, `Werkstatt.gs`, `Services.gs` | Ticketqualität und Entwurf, Testfälle aus Akzeptanzkriterien, Ticket-Werkstatt, Stream-Vorschlag |
+| `Answer.gs`, `Cards.gs`, `Eda.gs` | Wissensfrage und Folgefrage, Karten, Datenanalyse |
+| `Pruefstand.gs` | **Der gesamte Mess- und Prüfcode in einer Datei** (Prüfsatz, Bewertung, Qualitätsprüfung, Ranking-Lauf, Nachtlauf, Lasttest, Diagnose). Nur für Messläufe im Editor, nicht im Betriebspaket. |
 | `MockData.gs` | Testdaten, nur in der Entwicklung, wird nicht ausgeliefert |
+
+`node dev/bundle.js` erzeugt `bundle/Code.gs` (Betrieb ohne Prüfcode), `bundle/Pruefstand.gs` (nur bei Messläufen zusätzlich einspielen), `bundle/Index.html` und das Manifest.
 
 ### Aufbau der Oberfläche
 

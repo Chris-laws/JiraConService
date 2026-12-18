@@ -70,7 +70,7 @@ module.exports = function (test) {
       'lm gemini-3.8-flash: Modell der zweiten Stufe', 'ln 30: so viele Plätze ordnet', 'lb 0,5: Gewicht der zweiten Stufe', 'one an: gemeinsamer Suchweg']
       .forEach((x) => assert.ok(text.includes(x), x + '\n' + text));
     assert.ok(text.includes('Hinweis: das aktivierte Modell gemini-3.8-flash läuft über den Endpunkt global; Datenresidenz prüfen'), text);
-    assert.ok(text.includes('Rückweg: Ov.gs → overnightRollback stellt den Stand vor dem Lauf wieder her'), text);
+    assert.ok(text.includes('Rückweg: Pruefstand.gs → overnightRollback stellt den Stand vor dem Lauf wieder her'), text);
     assert.strictEqual(r.diagSelfCheck_(text).text, text);
     // nicht aktiviert: die Notiz beschreibt den bisherigen aktiven Weg (BASE ohne Ranking-Felder), kein Hinweis auf ein aktiviertes Modell
     const t2 = r.ovReportText_(fullState({ activation: { ok: false, note: 'nein' } }), false);
@@ -81,7 +81,7 @@ module.exports = function (test) {
   test('Rat D: overnightStatus warnt, dass er Roh-Fehlertexte enthält und nicht teilbar ist', () => {
     const r = runtime();
     const text = r.ovStatusText_(fullState({ error: 'HTTP 500: interner Text', log: ['x'] }));
-    assert.ok(/^ACHTUNG: Dieser Status enthält Roh-Fehlertexte .*Nicht teilen\. Teilbar ist nur der Bericht \(Ov\.gs → overnightReport\)\./.test(text), text);
+    assert.ok(/^ACHTUNG: Dieser Status enthält Roh-Fehlertexte .*Nicht teilen\. Teilbar ist nur der Bericht \(Pruefstand\.gs → overnightReport\)\./.test(text), text);
   });
   test('Bericht rechnet die Reranker-Kosten je Anfrage hoch (1000 Anfragen am Tag), heute und mit dem Gewinner', () => {
     const r = runtime(), st = fullState();

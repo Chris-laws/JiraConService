@@ -4,7 +4,8 @@
 //               Im Repo bleibt der neutrale Name; die Skripteigenschaft APP_NAME geht ohnehin vor.
 //   --files     zusätzlich alle Einzeldateien (wie src/, HTML ohne Kommentare) in diesen Ordner, für die Fassung mit vielen Dateien
 // Die Oberfläche wird ohne Kommentare und Einrückung ausgeliefert (dev/minify.js); der Server-Code bleibt lesbar.
-//   bundle/Code.gs          alle .gs-Dateien
+//   bundle/Code.gs          alle Betriebs-.gs-Dateien (ohne Mess-/Prüfcode)
+//   bundle/Pruefstand.gs    Mess- und Prüfcode in einer Datei, nur für Messläufe im Editor
 //   bundle/Index.html       Oberfläche mit eingebettetem CSS und Skripten
 //   bundle/appsscript.json  Manifest (Berechtigungen, Zeitzone, Web-App)
 'use strict';
@@ -25,8 +26,8 @@ const named = (text) => (APP_NAME ? text.replace(/'ReqAlign'/g, JSON.stringify(A
 fs.mkdirSync(OUT, { recursive: true });
 
 // MockData.gs (Testdaten) wird nie ausgeliefert: die ausgelieferte Fassung kennt nur echte Daten.
-const DEV_ONLY = ['MockData.gs'];
-const ORDER = ['Code', 'Config', 'Access', 'Auth', 'Util', 'Adapters', 'Llm', 'Chunking', 'Embedding', 'Retrieval', 'Suchindex', 'IndexBuild', 'Search', 'English', 'RetrievalPlus', 'Reranker', 'Rag', 'Streams', 'Requirements', 'Quality', 'Tests', 'Answer', 'Cards', 'Eda', 'Store', 'Sync', 'Eval', 'Faelle', 'Pruefsatz', 'Diagnose', 'UrteilGruende', 'Measure', 'OvOptimize', 'OvChannels', 'Ov', 'OvReport', 'OvRank', 'GcpPruefen', 'Services', 'Werkstatt', 'Boards', 'Container', 'Api'];
+const DEV_ONLY = ['MockData.gs', 'Pruefstand.gs'];
+const ORDER = ['Code', 'Config', 'Access', 'Auth', 'Util', 'Adapters', 'Llm', 'Chunking', 'Embedding', 'Retrieval', 'Suchindex', 'IndexBuild', 'Search', 'English', 'RetrievalPlus', 'Reranker', 'Rag', 'Streams', 'Requirements', 'Quality', 'Tests', 'Answer', 'Cards', 'Eda', 'Store', 'Sync', 'OvOptimize', 'OvChannels', 'OvRank', 'Services', 'Werkstatt', 'Boards', 'Container', 'Api'];
 const gs = fs.readdirSync(SRC).filter((f) => f.endsWith('.gs') && DEV_ONLY.indexOf(f) < 0).map((f) => f.slice(0, -3));
 const missing = gs.filter((n) => ORDER.indexOf(n) < 0);
 if (missing.length) throw new Error('In ORDER fehlen: ' + missing.join(', '));
@@ -36,6 +37,8 @@ const header = '// Automatisch erzeugt aus apps-script/src (node apps-script/dev
 const code = header + ORDER.map((n) => '\n// ======================================================= ' + n + '.gs\n\n' +
   fs.readFileSync(path.join(SRC, n + '.gs'), 'utf8')).join('');
 fs.writeFileSync(path.join(OUT, 'Code.gs'), named(code));
+// Mess- und Prüfcode: eine eigene Datei, nur für Messläufe zusätzlich einzuspielen, nicht im Betriebspaket
+fs.writeFileSync(path.join(OUT, 'Pruefstand.gs'), named(fs.readFileSync(path.join(SRC, 'Pruefstand.gs'), 'utf8')));
 
 const read = (name) => fs.readFileSync(path.join(SRC, name + '.html'), 'utf8');
 const index = stripHtml(read('Index').replace(/<\?!=\s*include\('(\w+)'\)\s*\?>/g, (m, name) => read(name).trim()));

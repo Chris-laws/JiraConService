@@ -11,7 +11,7 @@
 /** Textfelder in der Reihenfolge der Vorlage. links fragt der Trichter nicht ab (freiwillig). */
 var WS_TEXT_ = ['title', 'ziel', 'mehrwert', 'ausgang', 'soll', 'betroffen', 'nfr', 'links'];
 var WS_META_ = ['priority', 'country', 'stream', 'epic'];
-/** Detailfelder wie in der Jira-Maske (Chris 17.12.2026). Stichwörter: durch Leerzeichen getrennt, wie Jira-Labels. */
+/** Detailfelder wie in der Jira-Maske. Stichwörter: durch Leerzeichen getrennt, wie Jira-Labels. */
 var WS_DETAIL_ = ['type', 'labels', 'components', 'versions', 'effort', 'package', 'app', 'responsible'];
 var WS_TYPES_ = ['Story', 'Task', 'Bug'];
 var WS_DETAIL_MAX_ = 200;

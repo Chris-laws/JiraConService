@@ -6,7 +6,8 @@
  */
 
 function doGet(e) {
-  if (e && e.parameter && e.parameter.lasttest) return lasttestGet_(e); // nur mit LASTTEST_TOKEN, sonst wirkungslos (Measure.gs)
+  // Lasttest-Weg nur, wenn Pruefstand.gs eingespielt ist und LASTTEST_TOKEN gesetzt ist; sonst wirkungslos
+  if (e && e.parameter && e.parameter.lasttest && typeof lasttestGet_ === 'function') return lasttestGet_(e);
   var settings;
   try {
     settings = loadSettings();

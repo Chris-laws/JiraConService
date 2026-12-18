@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Richtungstest am Prüfstand: wie Pruefsatz.gs -> pruefsatzSchnell. Je Ticket schreibt Claude vier Wünsche
+"""Richtungstest am Prüfstand: wie Pruefstand.gs -> pruefsatzSchnell. Je Ticket schreibt Claude vier Wünsche
 (Duplikat, Ticket plus Funktion, verwandt, irreführend) mit demselben Prompt wie die App. Ergebnis: eine Welt-Datei nur mit Fällen.
 Aufruf: python3 -I dev/varianten-erzeugen.py <ziel.json> <je_welt> <welt1.json> [<welt2.json> ...]
 VAR_SKIP=n überspringt je Welt die ersten n Tickets der Reihenfolge (frische Tickets für einen unberührten Satz)."""
@@ -10,7 +10,7 @@ MODELL = os.environ.get("PRUEFSTAND_CLAUDE_MODELL", "claude-sonnet-4-6")
 
 
 def prompt_aus_app():
-    src = open(os.path.join(os.path.dirname(__file__), "..", "src", "Pruefsatz.gs"), encoding="utf-8").read()
+    src = open(os.path.join(os.path.dirname(__file__), "..", "src", "Pruefstand.gs"), encoding="utf-8").read()
     m = re.search(r"var PS_VAR_PROMPT_ = (.*?);\n", src, re.S)
     teile = re.findall(r"'((?:[^'\\]|\\.)*)'", m.group(1))
     return "".join(teile).replace("\\n", "\n").replace("\\'", "'")
