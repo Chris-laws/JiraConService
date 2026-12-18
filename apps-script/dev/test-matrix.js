@@ -144,6 +144,10 @@ module.exports = function (test) {
     for (const de of ['Rabatt-Abverkäufe nur am Stichtag statt ganze Woche rausgerechnet', 'Bitte den Lieferschein in Polen anpassen und nicht mehr drucken', 'Die Maske soll nur für Filialen gelten']) assert.ok(rt.ragLooksGerman_(de), de);
     for (const en of ['Discounted sales only on the cut off day instead of the whole week', 'Please adjust the delivery note in Poland', 'ADFCR-1557', '']) assert.ok(!rt.ragLooksGerman_(en), en);
     assert.ok(!rt.ragLooksGerman_('Bitte ' + 'der und nicht '.repeat(400)), 'sehr langer Text (ganzes Ticket) wird nicht übersetzt');
+    // English.gs (ab 18.12.): Englisch ist die Hauptsprache; kurze deutsche Fachsätze werden übersetzt, englische Sätze mit Ortsnamen oder Kürzeln nicht
+    for (const de of ['Rabatt-Abverkäufe nur am Stichtag statt ganze Woche rausgerechnet', 'Zeige die Bestellhistorie der letzten 8 Tage', 'Die Maske soll nur für Filialen gelten']) assert.ok(rt.enTranslate_(de), de);
+    for (const en of ['Show the order history for the last 8 days', 'Please adjust the delivery note for the München store', 'Discounted sales only on the cut off day instead of the whole week', 'ADFCR-1557', '']) assert.ok(!rt.enTranslate_(en), en);
+    assert.ok(!rt.enTranslate_('Bitte ' + 'der und nicht '.repeat(400)), 'sehr langer Text (ganzes Ticket) wird nicht übersetzt');
     const orig = c.llm.generate, seen = [];
     let mode = 'ok';
     c.llm.generate = function (prompt) {

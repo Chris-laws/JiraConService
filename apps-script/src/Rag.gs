@@ -51,6 +51,7 @@ function groupHits_(rows, th, found, reranked) {
     if (r.vec !== null && r.vec !== undefined) { d.sim = d.sim === null ? r.vec : Math.max(d.sim, r.vec); d.by_meaning = true; }
     if (r.lex !== null && r.lex !== undefined) d.by_keyword = true;
     if (r.by_key) d.by_key = true;
+    if (r.rpMatch) d.rpMatch=true;
     if (typeof r.card_sim === 'number') d.card_sim = d.card_sim === null ? r.card_sim : Math.max(d.card_sim, r.card_sim);
     d.cov = Math.max(d.cov, r.cov || 0);
     if (r.rerank !== null && r.rerank !== undefined) d.rerank = d.rerank === null ? r.rerank : Math.max(d.rerank, r.rerank);
@@ -66,6 +67,10 @@ function groupHits_(rows, th, found, reranked) {
     // Nur über die Karte gefunden (kein Abschnitt aus den durchsuchten Gruppen): nach der Karte als verwandt zeigen,
     // nie als ähnlich oder Duplikat (die Karte ist eine Zusammenfassung, kein belegter Text).
     if (!d.level && d.sim === null && d.card_sim !== null && d.card_sim >= th.similar * 0.8) d.level = 'related';
+    // Eindeutige Wortverbindung/Code im Titel: höchstens verwandt. Keine
+    // Übersteuerung eines klar negativen Rerankings, kein Einfluss aufs Fachurteil.
+    if (!d.level && d.rpMatch && (d.rerank===null || d.rerank>=0.40)) d.level='related';
+    delete d.rpMatch;
     if (!d.level) return;
     d.n_passages = d.passages.length;
     d.passages = d.passages.slice(0, 2);
@@ -137,9 +142,9 @@ var WISH_CARD_PROMPT_ = 'Unten steht ein Wunsch an ein IT-Projekt. Schreibe dazu
   '<<<{nonce}\n{text}\n{nonce}>>>';
 
 /** Prompt für die Wunsch-Karte (einzeln oder gebündelt mit generateAll). */
-function wishCardPrompt_(text) {
+function wishCardPrompt_(text,english) {
   var nonce = promptNonce_('K');
-  return fill_(WISH_CARD_PROMPT_, { text: redact(String(text || '')).slice(0, 3000), nonce: redact(nonce) });
+  return fill_(english?WISH_CARD_PROMPT_.replace("jeweils auf Deutsch und Englisch","auf Englisch"):WISH_CARD_PROMPT_, { text: redact(String(text || '')).slice(0, 3000), nonce: redact(nonce) });
 }
 
 /** Antwort von Gemini → Text der Wunsch-Karte (wie cardText_). Leer, wenn nichts Brauchbares kam. Wirft SyntaxError. */
@@ -197,8 +202,10 @@ function ragAnalyse_(c, text, modus, opts) {
   if (!sources.length) sources = RAG_SOURCES_;
   // Deutscher Wunsch: Suche und Urteil laufen auf der englischen Übersetzung (die Tickets sind englisch), die deutsche Fassung sucht zusätzlich
   // und beide Ergebnislisten werden zusammengeführt (OvChannels.gs → ovChannels_, so.alt). Englisch läuft rein englisch, ohne Übersetzung.
+  var rp=rpMode_(opts);
   var qText = text, trans = '', transNote = '';
-  if (opts.translate !== false && c.llm.available && ragLooksGerman_(text)) {
+  if (opts.rpTranslation) { qText=opts.rpTranslation; trans=qText; }
+  else if (opts.translate !== false && c.llm.available && (rp==='plus'?enTranslate_(text):ragLooksGerman_(text))) {
     try { trans = ragTranslate_(c, text); } catch (excT) {
       if (!(excT instanceof LlmUnavailable || excT instanceof SyntaxError || excT instanceof TypeError)) throw excT;
       transNote = 'Übersetzung nicht möglich, Suche mit dem deutschen Text.';
@@ -216,7 +223,7 @@ function ragAnalyse_(c, text, modus, opts) {
   if (opts.ov === undefined && ov && ov.cfg && ov.cfg.fin === 'g' && !ov.cfg.n) ov = { cfg: Object.assign({}, ov.cfg, { n: OV_APP_TOP_ }), at: ov.at };
   if (ov && ov.cfg) {
     try {
-      var o = ovRetrieve_(c, qText, ov.cfg, { sources: sources, exclude: opts.exclude || [], alt: trans ? text : '' });
+      var o = ovRetrieve_(c, qText, ov.cfg, { sources: sources, exclude: opts.exclude || [], alt: trans ? text : '', plus:rp==='plus' }, opts.rpPre);
       found = o.found; rr = o.rr; parts = o.ch.parts && o.ch.parts.length > 1 ? o.ch.parts : null; ovUsed = true;
       found.timing.expand = o.ms.channels; found.timing.rerank = o.ms.rank + o.ms.legacy;
     } catch (exc) {
@@ -227,6 +234,9 @@ function ragAnalyse_(c, text, modus, opts) {
   if (!ovUsed) {
     found = c.retriever.search(qText, { sources: sources, exclude: opts.exclude || [] });
     found.rows = c.access.filter(found.rows); // zweite Sicherung: die Suche prüft schon, hier noch einmal vor jeder Ausgabe
+    if (rp==='plus' && c.retriever.segments_) {
+      found=rpNative_(c,qText,trans?text:'',sources,opts.exclude || [],found);
+    }
     tRank = Date.now();
     rr = rerank_(c, qText, found.rows);
     rr.orig = rr.rows;
@@ -257,6 +267,15 @@ function ragAnalyse_(c, text, modus, opts) {
       : { cand: uniq((found.rows || []).map(rowKey)), pass: uniq((origRows || []).map(rowKey)) };
     diag.cand = diag.cand.filter(function (k) { return !ex[k]; }); diag.pass = diag.pass.filter(function (k) { return !ex[k]; });
   }
+  if (diag) {
+    diag.mode=rp;
+    if (ovUsed && found.ov) {
+      diag.previous=(found.ov.oldPool || diag.pass).slice();
+      diag.added=(found.ov.extra || []).slice();
+      diag.ranked=(found.ov.ranked || o.res.order).slice(0,OV_SHOW_);
+      diag.scored=o.ms.scored; diag.failed=o.ms.rank_failed; diag.listOk=found.ov.listOk; diag.vector=found.vector;
+    }
+  }
   // nur Suche (Prüfsatz, Suchtest): ohne Urteil, Stream und Entwurf
   if (opts.searchOnly) {
     return { query: text, modus: modus, sources: sources, hits: hits, diag: diag,
@@ -265,8 +284,7 @@ function ragAnalyse_(c, text, modus, opts) {
   }
   // Fachliches Urteil je Teilanforderung; das Gesamturteil folgt aus der Abdeckung aller Teile, nie aus einem einzelnen ähnlichen Ticket.
   var tVerdict = Date.now();
-  // Das Urteil bekommt die ursprünglichen Kandidaten (wie vor der Erweiterung) und die schon gemachte Zerlegung: sein
-  // Ergebnis ändert sich dadurch nicht, die Paket-4-Messung seiner Schutzkennzahlen gilt weiter.
+  // Die Regeln des Urteils bleiben unverändert. Neue Kandidaten und Rangfolgen können das Ergebnis ändern.
   var vOpts = parts ? { parts: parts } : {};
   if (opts.exclude && opts.exclude.length) vOpts.exclude = opts.exclude;
   vOpts.rq = 2; // Urteil v2 (Requirements.gs) ist in der App fest der Standard (Entscheidung 10.12.2026)

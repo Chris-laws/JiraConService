@@ -138,7 +138,22 @@ function unpackVector_(text) {
  * Bettet Texte ein. task: RETRIEVAL_QUERY für Suchanfragen, RETRIEVAL_DOCUMENT (Standard) für alles, was im Index liegt.
  * Zu lange Texte werden an einer Wortgrenze gekürzt, bevor Vertex sie still abschneidet.
  */
+// Nur für Queries, nur auf dieser Instanz. Ein Gruppenaufruf versorgt auch
+// die Einzelsuchen. Kopien schützen vor Normalisierung durch den Aufrufer.
 VertexEmbedder.prototype.embed = function (texts, task) {
+  if (!this.useCache || task !== EMB_TASK_QUERY_ || texts.length > 32) return this.embedBatch_(texts, task);
+  var memo = this.queryMemo_ || (this.queryMemo_ = new Map()), need = [], seen = new Map(), self = this;
+  var keys = texts.map(function (t) { return embClip_(t, self.chars); });
+  keys.forEach(function (k) { if (!memo.has(k) && !seen.has(k)) { seen.set(k, need.length); need.push(k); } });
+  var got = need.length ? this.embedBatch_(need, task) : [];
+  var out = keys.map(function (k) { return (memo.has(k) ? memo.get(k) : got[seen.get(k)]).slice(); });
+  need.forEach(function (k,i) {
+    if (memo.size >= 32) memo.delete(memo.keys().next().value);
+    memo.set(k, got[i]);
+  });
+  return out;
+};
+VertexEmbedder.prototype.embedBatch_ = function (texts, task) {
   var cache = CacheService.getScriptCache();
   var self = this;
   task = task === EMB_TASK_QUERY_ ? EMB_TASK_QUERY_ : EMB_TASK_DOC_;

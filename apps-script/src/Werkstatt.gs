@@ -1,7 +1,7 @@
 /**
  * Ticket-Werkstatt: die Seite „Anforderungen formulieren“. Links ein Gespräch, das wie ein Trichter Feld für Feld zur
  * Vorgabemaske führt, rechts das Ticket als Maske. Suche und Urteil laufen hier nicht neu; das Ticket kommt als Felder
- * vom Browser und geht geändert zurück. Akzeptanzkriterien entstehen erst auf dem Weg zu Test.
+ * vom Browser und geht geändert zurück. Acceptance criteria entstehen erst auf dem Weg zu Test.
  *
  * Wege (Api.gs):
  *   POST /anforderung/chat       ticket (JSON), nachricht, verlauf (JSON [{role, text}]), frage (Feld der letzten Frage)
@@ -19,15 +19,15 @@ var WS_ASK_ORDER_ = ['ziel', 'mehrwert', 'ausgang', 'soll', 'betroffen', 'nfr'];
 var WS_FIELD_MAX_ = 3000;
 var WS_HISTORY_ = 10;
 var WS_QUESTIONS_ = {
-  ziel: 'Was soll sich ändern, und für wen?',
-  mehrwert: 'Welchen Nutzen bringt die Änderung?',
-  ausgang: 'Wie ist es heute?',
-  soll: 'Wie soll es künftig genau ablaufen?',
-  betroffen: 'Welche Maske, welcher Prozess oder welche Kennzahl ist betroffen?',
-  nfr: 'Gibt es Vorgaben zu Antwortzeit, Verfügbarkeit, Bedienung oder Mengen? Wenn nicht, schreib „keine“.'
+  ziel: 'What needs to change and for whom?',
+  mehrwert: 'What benefit should this change deliver?',
+  ausgang: 'How does it work today?',
+  soll: 'How should it work after the change?',
+  betroffen: 'Which screen, process or KPI is affected?',
+  nfr: 'Are there any performance, availability, usability or volume requirements? If there are none, enter None.'
 };
 var WS_LABELS_ = { title: 'Titel', ziel: '1. Ziel der Anforderung', mehrwert: '2. Mehrwert', ausgang: '3. Ausgangssituation', soll: '4. Soll-Zustand',
-  betroffen: '5. Betroffene Prozesse/KPI/Maske/Parameter', nfr: 'Nicht-funktionale Anforderungen', links: '6. Links' };
+  betroffen: '5. Betroffene Prozesse/KPI/Maske/Parameter', nfr: 'Non-functional requirements', links: '6. Links' };
 
 var WS_DETAIL_LABELS_ = { type: 'Vorgangstyp (' + WS_TYPES_.join(', ') + ')', labels: 'Stichwörter, durch Leerzeichen getrennt, je ein Wort', components: 'Komponente(n)',
   versions: 'betrifft Version(en)', effort: 'IT estimated effort (nur wenn genannt)', package: 'Package (nur wenn genannt)', app: 'Implementing application', responsible: 'Functionally responsible' };
@@ -40,22 +40,22 @@ var WS_CHAT_PROMPT_ = 'Du bist die Ticket-Werkstatt im Anforderungsmanagement. E
   '2. Erfinde nichts: keine Zahlen, Systeme, Masken, Fristen oder Gründe, die weder im Ticket noch in der Nachricht stehen. ' +
   'Du darfst Gesagtes sauber und knapp formulieren.\n' +
   '3. Beantwortet die Nachricht die letzte Frage (Feld „{asked}“), trage die Antwort in dieses Feld ein.\n' +
-  '4. Feld ziel ist ein Satz „Als … möchte ich …, damit …“. Feld nfr: nicht-funktionale Anforderungen (Antwortzeit, Verfügbarkeit, ' +
-  'Bedienbarkeit, Mengen, Wartbarkeit), nur was der Anwender nennt; sagt er „keine“, schreibe „Keine besonderen.“\n' +
+  '4. Schreibe Ticketfelder auf Englisch, auch bei deutschen Eingaben. Feld ziel ist ein Satz „As …, I want to … so that …“. Feld nfr: nicht-funktionale Anforderungen (Antwortzeit, Verfügbarkeit, ' +
+  'Bedienbarkeit, Mengen, Wartbarkeit), nur was der Anwender nennt; sagt er „keine“, schreibe „None specified.“\n' +
   '5. Danach stellst du genau eine Frage zum ersten Feld in der Reihenfolge ziel, mehrwert, ausgang, soll, betroffen, nfr, das leer ' +
   'oder unklar ist. Bei nfr fragst du gezielt nach dem, was zu diesem Wunsch passt. Ist alles da, ist ask_field leer.\n' +
   '6. new_topic ist true, wenn die Nachricht einen neuen fachlichen Gegenstand (andere Maske, anderer Prozess) ins Ticket bringt.\n' +
-  '7. reply: höchstens zwei kurze Sätze auf Deutsch, was du geändert hast. Keine Wiederholung des Tickets.\n\n' +
+  '7. reply: höchstens zwei kurze Sätze in der Sprache der Nachricht, was du geändert hast. Keine Wiederholung des Tickets.\n\n' +
   'Aktuelles Ticket (JSON) zwischen <<<{n}>>> und <<</{n}>>>:\n<<<{n}>>>\n{ticket}\n<<</{n}>>>\n\n' +
   'Bisheriges Gespräch:\n<<<{n}>>>\n{history}\n<<</{n}>>>\n\n' +
   'Neue Nachricht des Anwenders:\n<<<{n}>>>\n{message}\n<<</{n}>>>\n\n' +
   'Antworte nur mit JSON: {"set": {"feld": "neuer Text"}, "reply": "…", "ask_field": "feld oder leer", "question": "…", "new_topic": false}';
 
-var WS_CRIT_PROMPT_ = 'Du bist die Ticket-Werkstatt im Anforderungsmanagement. Schreibe zu diesem Ticket die Akzeptanzkriterien im Muster ' +
-  '„Gegeben …, wenn …, dann …“. Ein Kriterium je prüfbarem Verhalten aus Soll-Zustand und nicht-funktionalen Anforderungen. ' +
-  'Erfinde nichts, was nicht im Ticket steht. Höchstens 8 Kriterien, Deutsch.\n\n' +
+var WS_CRIT_PROMPT_ = 'Du bist die Ticket-Werkstatt im Anforderungsmanagement. Schreibe zu diesem Ticket die Acceptance criteria im Muster ' +
+  '„Given …, When …, Then …“. Ein Kriterium je prüfbarem Verhalten aus Soll-Zustand und nicht-funktionalen Anforderungen. ' +
+  'Erfinde nichts, was nicht im Ticket steht. Höchstens 8 Kriterien, auf Englisch.\n\n' +
   'Ticket zwischen <<<{n}>>> und <<</{n}>>>:\n<<<{n}>>>\n{ticket}\n<<</{n}>>>\n\n' +
-  'Antworte nur mit JSON: {"acceptance_criteria": ["Gegeben …, wenn …, dann …"]}';
+  'Antworte nur mit JSON: {"acceptance_criteria": ["Given …, When …, Then …"]}';
 
 function wsStr_(v) { return String(v === null || v === undefined ? '' : v).trim().slice(0, WS_FIELD_MAX_); }
 
@@ -118,7 +118,7 @@ function wsIssues_(t) {
  */
 function wsMarkup_(t, criteria) { return wsDescription_(t, criteria).text; }
 function wsDescription_(t, criteria) {
-  var open = '(noch offen)', text = [], html = [];
+  var open = '(TBD)', text = [], html = [];
   var add = function (head, body, list) {
     text.push(head, body || open);
     html.push('<h3>' + wsEsc_(head) + '</h3>', '<p>' + (body ? wsEsc_(body).replace(/\n/g, '<br>') : open) + '</p>');
@@ -127,8 +127,8 @@ function wsDescription_(t, criteria) {
   };
   var crit = criteria && criteria.length ? criteria.map(function (k) { return k.text || k.then; }) : [];
   var under = { text: [], html: '' };
-  if (crit.length) { under.text.push('', 'Akzeptanzkriterien'); crit.forEach(function (k) { under.text.push('• ' + k); }); under.html += '<p><strong>Akzeptanzkriterien</strong></p><ul>' + crit.map(function (k) { return '<li>' + wsEsc_(k) + '</li>'; }).join('') + '</ul>'; }
-  if (t.nfr) { under.text.push('', 'Nicht-funktionale Anforderungen', t.nfr); under.html += '<p><strong>Nicht-funktionale Anforderungen</strong></p><p>' + wsEsc_(t.nfr).replace(/\n/g, '<br>') + '</p>'; }
+  if (crit.length) { under.text.push('', 'Acceptance criteria'); crit.forEach(function (k) { under.text.push('• ' + k); }); under.html += '<p><strong>Acceptance criteria</strong></p><ul>' + crit.map(function (k) { return '<li>' + wsEsc_(k) + '</li>'; }).join('') + '</ul>'; }
+  if (t.nfr) { under.text.push('', 'Non-functional requirements', t.nfr); under.html += '<p><strong>Non-functional requirements</strong></p><p>' + wsEsc_(t.nfr).replace(/\n/g, '<br>') + '</p>'; }
   add(SECTIONS[0], t.ziel); add(SECTIONS[1], t.mehrwert); add(SECTIONS[2], t.ausgang); add(SECTIONS[3], t.soll, under); add(SECTIONS[4], t.betroffen);
   var links = String(t.links || '').split(/\n+/).map(function (u) { return u.trim(); }).filter(String);
   text.push(SECTIONS[5]); html.push('<h3>' + wsEsc_(SECTIONS[5]) + '</h3>');
@@ -186,13 +186,13 @@ function wsChat_(c, p) {
     // Ohne KI: die Antwort gehört in das gefragte Feld, sonst ins erste offene.
     var k = asked || (wsNextAsk_(t) || {}).field || 'soll';
     t[k] = t[k] && asked !== k ? t[k] + ' ' + message : message;
-    if (k === 'nfr' && /^(keine?|nein|nichts)\b/i.test(message)) t.nfr = 'Keine besonderen.';
+    if (k === 'nfr' && /^(keine?|nein|nichts|no|none|none specified)[.!]?$/i.test(message)) t.nfr = 'None specified.';
     changed.push(k);
   }
   var next = wsNextAsk_(t);
   var ask = ai && ai.ask_field ? { field: ai.ask_field, question: ai.question || WS_QUESTIONS_[ai.ask_field] } : ai ? null : next;
   if (ai && !ask && next) ask = next; // die KI übersieht ein leeres Feld: der Trichter fragt trotzdem
-  var reply = ai && ai.reply ? ai.reply : changed.length ? 'Übernommen in „' + WS_LABELS_[changed[0]] + '“.' : '';
+  var reply = ai && ai.reply ? ai.reply : changed.length ? 'Updated the ticket.' : '';
   return wsState_(t, { changed: JSON.stringify(t) === before ? [] : changed, reply: reply.slice(0, 500), ask: ask, new_topic: !!(ai && ai.new_topic) });
 }
 
@@ -211,7 +211,7 @@ function wsAskLlm_(c, t, message, history, asked) {
   return { set: set, reply: wsStr_(data.reply), ask_field: af, question: wsStr_(data.question).slice(0, 400), new_topic: data.new_topic === true };
 }
 
-/** Akzeptanzkriterien für Test aus dem fertigen Ticket. Ohne KI: Sätze mit soll/muss aus Soll-Zustand und nfr. */
+/** Acceptance criteria für Test aus dem fertigen Ticket. Ohne KI: Sätze mit soll/muss aus Soll-Zustand und nfr. */
 function wsCriteria_(c, p) {
   var t = wsTicket_(p.ticket), list = null;
   if (c.llm && c.llm.available) {
@@ -227,7 +227,7 @@ function wsCriteria_(c, p) {
   }
   if (!list || !list.length) {
     list = [];
-    sentences_([t.soll, /^keine besonderen/i.test(t.nfr) ? '' : t.nfr].filter(String).join(' ')).filter(function (s) { return rx_('TW_CRITERION_').test(s) || (t.nfr && t.nfr.indexOf(s) >= 0); })
+    sentences_([t.soll, /^(?:keine besonderen|none specified)/i.test(t.nfr) ? '' : t.nfr].filter(String).join(' ')).filter(function (s) { return /\b(must|shall|should|given|when)\b/i.test(s) || rx_('TW_CRITERION_').test(s) || (t.nfr && t.nfr.indexOf(s) >= 0); })
       .forEach(function (s) { list = list.concat(criterionSplit_(s)); });
     if (!list.length && t.soll) list = [t.soll];
   }

@@ -77,29 +77,33 @@ function ovChannels_(c, text, so, need, pre) {
   pre = pre || {};
   var soft = function (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; };
   var t0 = Date.now(), base = ovSearch_(c, text, so), ms = { base: Date.now() - t0 };
+  var tracks = [];
+  if (so.plus) rpTrack_(tracks,base.found,'query');
   // Konsolidierung (17.12.2026): bei einem übersetzten deutschen Wunsch sucht der deutsche Originaltext zusätzlich; je Weg gilt der beste Rang
   // beider Listen. Die englische Fassung bleibt Grundlage für Spur, Karte und Teile.
   if (so.alt && so.alt !== text) {
     try {
       var alt = ovSearch_(c, so.alt, so);
+      if (so.plus) rpTrack_(tracks,alt.found,'original');
       ['lex', 'vec', 'card'].forEach(function (route) { base.lists[route] = ovMergeBest_([base.lists[route] || [], alt.lists[route] || []]); });
       Object.keys(alt.no).forEach(function (k) { if (base.no[k] === undefined) base.no[k] = alt.no[k]; });
     } catch (excA) { if (!(excA instanceof LlmUnavailable || excA instanceof SourceUnavailable)) throw excA; }
     ms.alt = Date.now() - t0 - ms.base;
   }
   // App: Wunsch-Karte und Zerlegung in einem gemeinsamen Aufruf statt nacheinander (spart Wartezeit)
-  if (need.W && need.P && pre.card === undefined && pre.parts === undefined && c.llm.available) {
+  if (((need.W && need.P) || (so.plus && (need.W || need.P))) && pre.card === undefined && pre.parts === undefined && c.llm.available) {
     var tg = Date.now();
-    try { pre = ovPreCalls_(c, text, true, true); } catch (exc0) { soft(exc0); pre = { card: '', parts: null }; }
+    try { pre = ovPreCalls_(c, text, need.W, need.P, so.plus); } catch (exc0) { soft(exc0); pre = { card: '', parts: null }; }
     ms.G = Date.now() - tg;
   }
-  var out = { found: base.found, lists: base.lists, no: base.no, qv: base.found.qvec || null, qw: null, parts: null, card: '', ms: ms };
+  var out = { tracks:tracks, original:so.alt || '', found: base.found, lists: base.lists, no: base.no, qv: base.found.qvec || null, qw: null, parts: null, card: '', ms: ms };
   if (need.W && c.llm.available) {
     var tw = Date.now();
     try { out.card = pre.card !== undefined ? pre.card : wishCard_(c, text); } catch (exc) { soft(exc); }
     if (out.card) {
       try {
         var w = ovSearch_(c, out.card, so);
+        if (so.plus) rpTrack_(tracks,w.found,'wishCard');
         out.lists.lexW = w.lists.lex; out.lists.vecW = w.lists.vec; out.lists.cardW = w.lists.card; out.qw = w.found.qvec || null;
       } catch (exc2) { if (!(exc2 instanceof LlmUnavailable)) throw exc2; }
     }
@@ -115,6 +119,7 @@ function ovChannels_(c, text, so, need, pre) {
       out.parts.forEach(function (p) {
         try {
           var s = ovSearch_(c, rqQuery_(p), so); // mit der Hauptsache des Wunsches (Gutachten 11.12.2026)
+          if (so.plus) rpTrack_(tracks,s.found,'part');
           per.lex.push(s.lists.lex); per.vec.push(s.lists.vec); per.card.push(s.lists.card);
           // für das Urteil (rqCandidates_): dieselbe Suche je Teil, nur zugelassene Treffer, nicht im Text gespeichert
           var fp = {};
@@ -221,6 +226,7 @@ function ovRankScores_(c, query, keys, table, no, batch) {
 function ovRows_(table, order, ch, scores, fused, text, limit) {
   var keys = order.slice(0, limit || OV_SHOW_), t = ch.found.trace || {}, rows = [];
   var named = distinct_(String(text).match(RAG_KEY_) || []);
+  var queryTerms = ch.rp ? [text,ch.original].filter(Boolean).map(function (q) {return distinct_(tokens(q));}) : [];
   var bySeg = new Map(), content = {};
   keys.forEach(function (k) { var a = table.at[k]; if (!a) return; if (!bySeg.has(a.seg)) bySeg.set(a.seg, []); bySeg.get(a.seg).push(k); });
   bySeg.forEach(function (list, seg) { var got = seg.view.content(list); Object.keys(got).forEach(function (k) { content[k] = got[k]; }); });
@@ -231,10 +237,21 @@ function ovRows_(table, order, ch, scores, fused, text, limit) {
     if (no !== undefined) for (var j = 0; j < chunks.length; j++) if (chunks[j][0] === no) { lead = chunks[j]; break; }
     if (!lead) lead = chunks[0] || null;
     var vec = t.vec && t.vec[k] ? t.vec[k].score : null, r = scores ? scores.get(k) : undefined;
+    var aux=ch.rp && ch.rp.signal[k], srcVec=t.vec && t.vec[k], origNo=srcVec && srcVec.no;
+    if (aux && aux.no===no && (origNo!==no || vec===null || aux.vec>vec)) vec=aux.vec;
+    var coverage=0;
+    if (ch.rp) {
+      var present=tokenSet((meta.title[i] || '')+' '+(lead ? lead[2] : ''));
+      queryTerms.forEach(function (q) {
+        coverage=Math.max(coverage,q.filter(function (w) { return present[w]; }).length / Math.max(1,q.length));
+      });
+    }
     rows.push({ source: meta.src[i], doc_id: meta.id[i], title: meta.title[i], url: meta.url[i], status: meta.st[i], res: meta.res[i],
+      enStatus: ch.rp && ch.rp.intent && meta.src[i]==='jira' ? ' | Status: '+String(meta.st[i]||'').slice(0,50)+' / '+String(meta.res[i]||'').slice(0,60) : '',
+      rpMatch: !!(ch.rp && ((ch.rp.support && ch.rp.support[k]>=0.75) || (ch.rp.titleEvidence.has(k) && ch.rp.prior[k]>=0.42))),
       stream: meta.sr[i], epic: meta.ep[i], space: meta.sp[i], updated: meta.up[i] ? new Date(meta.up[i]) : null, card: meta.card[i] || '',
-      card_sim: t.card && t.card[k] ? t.card[k].score : null, rrf: fused.get(k) || 0, lex: t.lex && t.lex[k] ? t.lex[k].score : null, cov: 0,
-      by_key: meta.src[i] === 'jira' && named.indexOf(meta.id[i]) >= 0,
+      card_sim: t.card && t.card[k] ? t.card[k].score : null, rrf: fused.get(k) || 0, lex: t.lex && t.lex[k] ? t.lex[k].score : null, cov: coverage,
+      by_key: meta.src[i] === 'jira' && (named.indexOf(meta.id[i]) >= 0 || !!(ch.rp && ch.rp.named.has(k))),
       chunk_id: k + '#' + (lead ? lead[0] : 0), chunk_no: lead ? lead[0] : 0, heading: lead ? lead[1] : '', text: lead ? lead[2] : (meta.card[i] || meta.title[i]),
       lead: true, vec: lead && no !== undefined && lead[0] === no ? vec : null,
       rerank: typeof r === 'number' ? Math.max(0, Math.min(1, r)) : null });
@@ -269,10 +286,22 @@ function ovRetrieve_(c, text, cfg, so, pre) {
   var inTable = function (k) { return !!table.at[k]; };
   res.fused = res.fused.filter(inTable);
   var passed = (cfg.fin === 'f' ? res.fused : res.pool).filter(inTable);
+  var plus = so.plus && cfg.fin === 'g', poolBefore = null;
+  if (plus) {
+    var beforeN = cfg.n || OV_GEMINI_TOP_;
+    poolBefore = res.fused.slice(0,beforeN);
+    var enhanced = rpPool_(cfg,res.fused,table,ch,text);
+    res.fused = enhanced.order;
+    cfg = Object.assign({},cfg,{n:enhanced.n || beforeN});
+  }
   if (cfg.fin === 'g') { // Kandidaten der neuen Wege, geordnet von Gemini (OvRank.gs → ovRerankG_)
     var g = ovRerankG_(c, text, cfg, res.fused, table, ch, res.f);
     res.order = g.order; passed = g.passed.filter(inTable);
     rk = { scores: g.scores, calls: g.calls, failed: g.failed, note: g.note, list: g.list }; // ohne Bewertung: Messung zählt nicht, App nimmt die Fusion
+  }
+  if (plus && ch.rp.named.size) {
+    var isNamed=function(k) { return ch.rp.named.has(k); };
+    res.order=res.order.filter(isNamed).concat(res.order.filter(function(k){return !isNamed(k);}));
   }
   var rankMs = Date.now() - tr;
   var rows = ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text);
@@ -285,6 +314,8 @@ function ovRetrieve_(c, text, cfg, so, pre) {
   var scored = 0;
   if (rk && rk.scores) passed.forEach(function (k) { if (rk.scores.has(k)) scored += 1; });
   found.ov = { fused: res.fused, passed: passed, scores: rk ? rk.scores : null, lists: ch.lists, w: cfg.w };
+  found.ov.listOk = !cfg.lm || !!(rk && rk.list);
+  if (plus) { found.ov.oldPool=poolBefore; found.ov.extra=enhanced.extra; found.ov.ranked=res.order.slice(0,OV_SHOW_); }
   var orig = legacy ? base.rows : ovRows_(table, res.order, ch, rk ? rk.scores : null, res.f, text, cfg.fin === 'g' ? passed.length : OV_GEMINI_TOP_);
   var used = legacy ? base.used : rk && !rk.failed && cfg.fin !== 'f' ? (cfg.fin === 'g' ? 'gemini' : 'ranking') : 'none';
   var note = (rk && rk.failed ? 'Reranker teilweise ohne Antwort. ' : '') + (base && base.note ? base.note : '');

@@ -69,7 +69,8 @@ function qualityIssues_(text, fromLlm) {
 /** Akzeptanzkriterien als K1, K2 … mit Gegeben, Wenn, Dann. Passt ein Kriterium nicht ins Muster, steht der ganze Satz unter „dann“. */
 function qualityCriteria_(list) {
   return (Array.isArray(list) ? list : []).map(function (c) { return String(c || '').trim(); }).filter(String).slice(0, 12).map(function (c, i) {
-    var m = qualityRules_().gwt.exec(c), w = m ? null : qualityRules_().wt.exec(c);
+    var m = /^given\s+(.+?)[,;]?\s+when\s+(.+?)[,;]?\s+then\s+(.+?)\.?$/is.exec(c) || qualityRules_().gwt.exec(c);
+    var w = m ? null : /^when\s+(.+?)[,;]?\s+then\s+(.+?)\.?$/is.exec(c) || qualityRules_().wt.exec(c);
     return { id: 'K' + (i + 1), given: m ? m[1].trim() : '', when: m ? m[2].trim() : w ? w[1].trim() : '',
       then: (m ? m[3] : w ? w[2] : c).trim().replace(/\.+$/, ''), text: c };
   });
@@ -80,7 +81,9 @@ function qualityStory_(draft) {
   var goal = String(draft.goal || '').trim().replace(/[.!?]+$/, '');
   if (!goal) return '';
   var role = String(draft.role || '').trim(), benefit = String(draft.benefit || '').trim().replace(/[.!?]+$/, '');
-  return (role ? 'Als ' + role + ' möchte ich ' : 'Ich möchte ') + goal + (benefit ? ', damit ' + benefit : '') + '.';
+  if(draft.source==='offline' && enLanguage_(draft.background)==='DE') return draft.background;
+  if(draft.verbatim) return goal+'.';
+  return (role ? 'As ' + role + ', ' : '') + 'I want to ' + goal.replace(/^(?:I want to |to )/i,'') + (benefit ? ' so that ' + benefit.replace(/^so that /i,'') : '') + '.';
 }
 
 /** Gesamtstand für die Oberfläche: 'nicht_testbar', 'unscharf', 'ohne_kriterien' oder 'testbar'. */

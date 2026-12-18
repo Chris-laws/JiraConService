@@ -193,7 +193,7 @@
     get: function (k, fallback) { try { var v = localStorage.getItem(k); return v === null ? fallback : v; } catch (e) { return fallback; } },
     set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ohne Speicher */ } }
   };
-  var S = { path: '/abgleich', ctx: null, lang: store.get('lang', 'de') === 'en' ? 'en' : 'de', side: store.get('side', 'open') === 'closed' ? 'closed' : 'open',
+  var S = { path: '/abgleich', ctx: null, lang: store.get('lang', 'en') === 'de' ? 'de' : 'en', side: store.get('side', 'open') === 'closed' ? 'closed' : 'open',
     busy: false, fatal: '', seq: 0, turns: [], reqTab: 'krit', insp: null, focus: 0, wide: false, data: { ctx: null, busy: false, error: '' },
     form: { text: '', modus: 'pruefen', country: store.get('land', ''), quellen: ['jira', 'confluence'] } };
   var SHOWN = 4;

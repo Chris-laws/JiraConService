@@ -103,8 +103,25 @@ function answerQuestion_(c, question, opts) {
   else {
     found = c.retriever.search(question, { sources: sources });
     found.rows = c.access.filter(found.rows);
+    var plus = rpMode_(opts)==='plus' && !!c.retriever.segments_;
+    if (plus) {
+      // Wissensfragen behalten ihre eigene, kurze Reranking-Stufe und alle Belegregeln.
+      var alt='';
+      if (c.llm.available && enTranslate_(question)) {
+        try { alt=ragTranslate_(c,question); }
+        catch (exc) { if (!(exc instanceof LlmUnavailable || exc instanceof SyntaxError || exc instanceof TypeError)) throw exc; }
+      }
+      found=rpNative_(c,question,alt,sources,[],found);
+      found.rows=c.access.filter(found.rows);
+    }
     rr = rerank_(c, question, found.rows);
+    if (plus) {
+      var named=new Set(rpNamed_(question));
+      var pinned=function (r) { return named.has(r.source+':'+r.doc_id); };
+      rr.rows=rr.rows.filter(pinned).concat(rr.rows.filter(function (r) {return !pinned(r);}));
+    }
     rows = answerRows_(rr.rows);
+    if (plus && rows.length) rows=rpOriginals_(c,rows,sources);
   }
   var out = { question: question, found: false, answer: '', claims: [], sources: [], passages: rows.map(function (r, i) { return answerSource_(r, i + 1); }),
     dropped: [], missing: '', method: 'none', support: 'none', note: '', reranker: rr.used, ms: 0 };

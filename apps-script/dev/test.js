@@ -100,7 +100,7 @@ test('Vertex verweigert (403): Offline-Rechnung mit Hinweis, Ticketentwurf offli
   });
   const ctx = call(rt, 'POST', '/abgleich', { text: [W0], modus: ['wunsch'] }).ctx;
   assert.ok(ctx.notices.some((n) => /Vertex Embeddings nicht erreichbar/.test(n)), JSON.stringify(ctx.notices));
-  assert.ok(ctx.result.draft.source === 'offline' && /KI nicht nutzbar/.test(ctx.result.draft.notice), JSON.stringify(ctx.result.draft).slice(0, 300));
+  assert.ok(ctx.result.draft.source === 'offline' && /Offline draft/.test(ctx.result.draft.notice), JSON.stringify(ctx.result.draft).slice(0, 300));
   assert.strictEqual(ctx.result.streams[0].id, 'disposition');
 });
 
@@ -644,7 +644,7 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   w.rt.abgleichEinrichten();
   const res = call(w.rt, 'POST', '/abgleich', { text: [WISH + ' Kontakt: max@firma.at'], modus: ['wunsch'], country: ['AT'] }).ctx.result;
   assert.strictEqual(res.draft.source, 'gemini');
-  assert.ok(/h3\. 1\. Ziel der Anforderung/.test(res.draft.markup) && /h3\. 6\. Links/.test(res.draft.markup));
+  assert.ok(/h3\. 1\. Goal/.test(res.draft.markup) && /h3\. 6\. Links/.test(res.draft.markup));
   // fertig zum Einfügen: Einordnung (Land, Stream, Epic, Priorität) und offene Fragen sind Jira-Felder bzw. Oberfläche
   assert.ok(!/Land: AT|Stream: |Epic: |Offene Fragen|Einordnung/.test(res.draft.markup), res.draft.markup);
   assert.ok(res.draft.priority, 'Priorität als eigenes Feld');
@@ -652,7 +652,7 @@ test('Wunsch: Entwurf im Aufbau der Vorgabemaske mit Stream und Epic, formuliert
   assert.ok(res.guide.examples.length >= 2 && res.guide.examples[0].sections.includes('1. Ziel'), JSON.stringify(res.guide));
   assert.ok(res.guide.sections.some((s) => s.name === '2. Mehrwert' && s.n >= 2));
   assert.strictEqual(prompts.length, 1);
-  assert.ok(/So sind ähnliche, vorhandene Tickets formuliert/.test(prompts[0]) && /h3\. 1\. Ziel/.test(prompts[0]), 'Vorbilder im Prompt');
+  assert.ok(/Use the following examples only for writing style/.test(prompts[0]) && /h3\. 1\. Ziel/.test(prompts[0]), 'Vorbilder im Prompt');
   assert.ok(!/max@firma\.at/.test(prompts[0]) && /\[E-Mail\]/.test(prompts[0]), 'E-Mail-Adressen gehen nicht an die KI');
 });
 
@@ -1392,6 +1392,8 @@ test('Wissensfrage: Aussagen mit Fundstelle und wörtlichem Zitat aus dem Zusamm
     const c = inner();
     c.llm = { available: true, generate: (prompt, json, opts) => {
       prompts.push({ prompt, json, opts });
+      // Englisch ist die Hauptsprache: eine deutsche Frage wird zuerst übersetzt (English.gs erkennt sie)
+      if (/^Übersetze den Wunsch ins Englische/.test(prompt)) return JSON.stringify({ english: 'Order proposal holidays' });
       if (/Prüfe für jede Aussage/.test(prompt)) return check ? check(prompt) : JSON.stringify({ items: [] });
       return reply(prompt);
     } };
@@ -2384,7 +2386,7 @@ test('Testbarkeit: Kriterien im Muster Gegeben, Wenn, Dann; die Fassung in einem
   assert.deepStrictEqual([k[0].given, k[0].when, k[0].then], ['ein Aktionsartikel ist freigegeben', 'der Start 21 Tage entfernt ist', 'erscheint er nach 15 Minuten in der Übersicht']);
   assert.deepStrictEqual([k[1].given, k[1].when, k[1].then], ['', 'die Aktion storniert wird', 'verschwindet der Artikel']);
   assert.deepStrictEqual([k[2].given, k[2].when, k[2].then], ['', '', 'Die Menge muss größer als null sein']);
-  assert.strictEqual(rt.qualityStory_({ role: 'Disponent im Land', goal: 'Aktionsartikel früher sehen.', benefit: 'ich planen kann' }), 'Als Disponent im Land möchte ich Aktionsartikel früher sehen, damit ich planen kann.');
+  assert.strictEqual(rt.qualityStory_({ role: 'store manager', goal: 'see promotional items earlier.', benefit: 'I can plan' }), 'As store manager, I want to see promotional items earlier so that I can plan.');
   assert.strictEqual(rt.qualityStory_({ role: 'Disponent', goal: '', benefit: 'x' }), '');
   const st = (i, c) => rt.qualityState_(i, c).state;
   assert.strictEqual(st([{ level: 'rot' }, { level: 'gelb' }], k), 'nicht_testbar');
@@ -2401,7 +2403,7 @@ test('Anforderung: der Entwurf trägt Fassung, Kriterien und unscharfe Stellen; 
   assert.ok(d.issues.some((i) => i.quote === 'zeitnah' && i.level === 'rot'), JSON.stringify(d.issues));
   assert.strictEqual(d.quality.state, 'nicht_testbar');
   assert.ok(d.criteria.length >= 1 && d.criteria[0].id === 'K1' && d.criteria[0].then, JSON.stringify(d.criteria));
-  assert.ok(/^(Als|Ich) /.test(d.story), d.story);
+  assert.strictEqual(d.story, text, 'offline: deutscher Wunsch bleibt als Fassung wörtlich erhalten');
   // Ohne Wunsch-Modus bleibt die Prüfung schlank: kein Entwurf
   assert.strictEqual(call(rt, 'POST', '/abgleich', { text: [text] }).ctx.result.draft, null);
 });
@@ -2414,7 +2416,7 @@ test('Anforderung: unscharfe Stellen des Sprachmodells erreichen die Oberfläche
     const c = inner();
     c.llm = { available: true, generate: (prompt) => {
       if (RQ_PROMPT.test(prompt)) throw new w.rt.LlmUnavailable('hier nicht gebraucht');
-      assert.ok(/unclear/.test(prompt) && /Gegeben …, wenn …, dann …/.test(prompt), 'der Auftrag verlangt Kriterien im Muster und unscharfe Stellen');
+      assert.ok(/unclear/.test(prompt) && /Given \.\.\.,? When \.\.\.,? Then/.test(prompt), 'der Auftrag verlangt Kriterien im Muster und unscharfe Stellen');
       return JSON.stringify({ title: 'Leergut schneller buchen', role: 'Filialmitarbeiter', goal: 'Leergut direkt an der Kasse buchen', benefit: 'die Abrechnung stimmt',
         acceptance_criteria: ['Gegeben ein Kunde gibt Leergut ab, wenn die Kasse den Bon druckt, dann steht der Pfandbetrag auf dem Bon.'],
         open_questions: [], unclear: [{ quote: 'möglichst schnell', level: 'rot', problem: 'Keine Zeitangabe.', suggestion: 'innerhalb von 5 Sekunden' },
@@ -2427,7 +2429,7 @@ test('Anforderung: unscharfe Stellen des Sprachmodells erreichen die Oberfläche
   assert.deepStrictEqual(d.issues.map((i) => i.quote), ['möglichst schnell']);
   assert.strictEqual(d.issues[0].suggestion, 'innerhalb von 5 Sekunden');
   assert.deepStrictEqual([d.criteria[0].given, d.criteria[0].when, d.criteria[0].then], ['ein Kunde gibt Leergut ab', 'die Kasse den Bon druckt', 'steht der Pfandbetrag auf dem Bon']);
-  assert.strictEqual(d.story, 'Als Filialmitarbeiter möchte ich Leergut direkt an der Kasse buchen, damit die Abrechnung stimmt.');
+  assert.strictEqual(d.story, 'As Filialmitarbeiter, I want to Leergut direkt an der Kasse buchen so that die Abrechnung stimmt.');
   assert.ok(/\* Gegeben ein Kunde gibt Leergut ab/.test(d.markup), 'die Kriterien stehen unverändert im Jira-Text');
 });
 

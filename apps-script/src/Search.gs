@@ -140,22 +140,32 @@ IndexRetriever.prototype.search = function (text, opts) {
     return d;
   };
   // Zugriffsschutz (Access.gs) vor allem anderen: gilt für jede Fassung, auch nach indexZurueck und aus dem Cache
-  var access = c.access, ok = {};
+  // Pro Segment und Anfrage genau eine Prüfung je Dokument. Keine nutzerübergreifenden Berechtigungsdaten.
+  var access = c.access, permits = new Map(), currentSeg, flags, metaNow;
   var allowed = function (seg, i) {
-    var meta = seg.view.meta(), key = meta.key[i];
-    if (!(key in ok)) ok[key] = access.allows(meta.src[i], meta.id[i], meta.sp[i]);
-    return ok[key] && sources.indexOf(meta.src[i]) >= 0 && !skip[key] && !seg.mask[key];
+    if (seg !== currentSeg) {
+      currentSeg = seg; metaNow = seg.view.meta();
+      flags = permits.get(seg);
+      if (!flags) { flags = new Uint8Array(metaNow.key.length); permits.set(seg, flags); }
+    }
+    if (!flags[i]) {
+      var key = metaNow.key[i];
+      flags[i] = !seg.mask[key] && !skip[key] && sources.indexOf(metaNow.src[i]) >= 0 &&
+        access.allows(metaNow.src[i], metaNow.id[i], metaNow.sp[i]) ? 1 : 2;
+    }
+    return flags[i] === 1;
   };
   // Stichwörter: BM25 je Ticket/Seite
   // Statistik (Zahl der Tickets/Seiten, Dokumentfrequenz, mittlere Länge) über den gültigen Bestand: Haupt-Index ohne
   // verdeckte Einträge plus Delta. So bewertet BM25 dasselbe Ticket gleich, ob es im Haupt-Index oder im Delta steht.
-  var tl = Date.now(), stats = ixLiveStats_(segs), N = stats.N, avgdl = stats.avgdl;
+  var tl = Date.now(), stats = (this.liveStatsFor_ === segs && this.liveStats_) || (this.liveStatsFor_ = segs, this.liveStats_ = ixLiveStats_(segs)), N = stats.N, avgdl = stats.avgdl;
   var post = segs.map(function (seg) { return seg.view.lex(qTerms); }), df = {};
   qTerms.forEach(function (t) {
     df[t] = 0;
     post.forEach(function (p, si) {
       if (!p[t]) return;
-      p[t].split(' ').forEach(function (x) { if (!segs[si].mask[segs[si].view.meta().key[Number(x.slice(0, x.indexOf(':')))]]) df[t] += 1; });
+      var keysHere = segs[si].view.meta().key, mask = segs[si].mask;
+      p[t].split(' ').forEach(function (x) { if (!mask[keysHere[Number(x.slice(0, x.indexOf(':')))]]) df[t] += 1; });
     });
   });
   var useTerms = qTerms.filter(function (t) { return df[t] > 0 && df[t] <= Math.max(3, N * RAG_TERM_SHARE_MAX_); });
@@ -185,13 +195,13 @@ IndexRetriever.prototype.search = function (text, opts) {
     segs.forEach(function (seg) {
       var m = seg.m;
       if (!m.items) return;
-      var at = 0, seen = 0;
+      var at = 0, seen = 0, docs = new Array(seg.view.meta().key.length);
       var scan = function (take) {
         seg.view.partitions(take).forEach(function (p) {
           for (var k = 0; k < p.ids.length; k++) {
             var id = p.ids[k], i = Math.floor(id / 1024), no = id % 1024;
             if (!allowed(seg, i)) continue;
-            var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = get(seg, i);
+            var sim = ixDot_(p.vecs, k * m.dims, q, 0, m.dims), d = docs[i] || (docs[i] = get(seg, i));
             if (no === IX_CARD_NO_) { if (d.card === null || sim > d.card) d.card = sim; }
             else if (d.vec === null || sim > d.vec || (sim === d.vec && no < d.vecNo)) { d.vec = sim; d.vecNo = no; }
           }
@@ -235,7 +245,10 @@ IndexRetriever.prototype.search = function (text, opts) {
   // Zusammenführen: Rang je Weg, geschützte Plätze, Rest nach RRF
   var tf0 = Date.now(), ranks = {};
   ['lex', 'vec', 'card'].forEach(function (route) {
-    var r = sortBy(list.filter(function (d) { return d[route] !== null; }), function (d) { return [-d[route], d.key]; });
+    // Kein neues Schlüsselpaar und keine rekursive Sortierung je Vergleich.
+    var r = list.filter(function (d) { return d[route] !== null; }).sort(function (a,b) {
+      return b[route] - a[route] || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    });
     r.forEach(function (d, n) { d[route + 'Rank'] = n < RAG_POOL_ ? n + 1 : 0; });
     ranks[route] = r;
   });

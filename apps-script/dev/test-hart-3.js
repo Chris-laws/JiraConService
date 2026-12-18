@@ -17,7 +17,7 @@ const keysN = (n, p) => Array.from({ length: n }, (_, i) => 'jira:' + (p || 'K-'
  */
 function spyGemini(rt) {
   const calls = [], U = rt.UrlFetchApp, f1 = U.fetch, fa = U.fetchAll;
-  const kind = (p) => (/^Du prüfst für einen neuen fachlichen Wunsch/.test(p) ? 'punkt' : /^Du ordnest Suchtreffer/.test(p) ? 'liste' : 'sonst');
+  const kind = (p) => (/^Du prüfst für einen neuen fachlichen Wunsch/.test(p) ? 'punkt' : /Du ordnest Suchtreffer/.test(p) ? 'liste' : 'sonst');
   const wrap = (req, resp) => {
     if (!/:generateContent$/.test(req.url)) return resp;
     const prompt = JSON.parse(req.payload).contents[0].parts[0].text, model = (/models\/([^:/]+):generateContent/.exec(req.url) || [])[1];
