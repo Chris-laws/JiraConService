@@ -87,7 +87,7 @@ module.exports = function (test) {
     let r = run({ rq: 2 });
     assert.strictEqual(r.overall.state, 'teilweise');
     assert.strictEqual(r.overall.capped, 'gegenprobe');
-    assert.ok(/nicht vollständig geprüft/.test(r.overall.label), r.overall.label);
+    assert.ok(/nicht vollständig geprüft|not complete/.test(r.overall.label), r.overall.label); // englischer Wunsch: englische Kopfzeile
     // die Teile-Prüfung sieht eine weitere Anforderung und die Ganzprüfung fällt aus: der Grund bleibt stehen
     missing = ['Freigabe durch die Bereichsleitung'];
     r = run({ rq: 2 });
@@ -174,7 +174,7 @@ module.exports = function (test) {
     const r = rt.requirementsAnalyse_(c, 'Wunsch.', [], [], rt.RAG_SOURCES_, { parts, rq: 2 });
     assert.strictEqual(r.overall.state, 'teilweise', JSON.stringify(r.overall));
     assert.strictEqual(JSON.stringify(r.overall.spread), JSON.stringify(['ADFCR-1', 'ADFCR-2']));
-    assert.ok(/verteilt auf 2 Tickets/.test(r.overall.label), r.overall.label);
+    assert.ok(/verteilt auf 2 Tickets|spread across 2 tickets/.test(r.overall.label), r.overall.label); // englischer Wunsch: englische Kopfzeile
     assert.ok(!r.overall.dup && !r.overall.via, 'kein Weg zu „gibt es schon“');
     assert.strictEqual(rt.psAppTruth_(r.overall.state), 'teilweise');
   });
@@ -417,29 +417,6 @@ module.exports = function (test) {
     assert.strictEqual(JSON.stringify(r.overall.whole.counter_pts.uncovered), JSON.stringify(['Gilt nur für Österreich']), 'die Punkte der zweiten Prüfung stehen für die Durchsicht bereit');
     assert.strictEqual(r.items[0].ref.id, 'ADFCR-9', 'gleicher Zusammenhang und Funktion bestätigt: Quelle bleibt als teilweise');
     assert.ok(!ctxCalls.includes('ADFCR-9'), 'Zusammenhang schon von der zweiten Prüfung geprüft: keine weitere Gegenprobe');
-    // 3a-2. nur ein Dringlichkeitswort als „nicht abgedeckt“ (QAS 18.12., R12-281): keine Anforderung, die zweite Prüfung bestätigt
-    strict = Object.assign({}, CONF, { uncovered_requirements: ['Urgently'], fully_covered: true });
-    ctxCalls = [];
-    r = run();
-    assert.strictEqual(r.overall.whole.counter, 'bestaetigt', JSON.stringify(r.overall.whole));
-    strict = Object.assign({}, CONF, { uncovered_requirements: ['Urgently', 'gilt nur für Österreich'], fully_covered: false });
-    r = run();
-    assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt', 'eine echte Lücke neben dem Dringlichkeitswort bleibt eine Lücke');
-    // 3a-3. der erste Kandidat fällt bei der zweiten Prüfung durch, der zweite besteht sie (18.12.): „gibt es schon“ mit dem zweiten Ticket
-    whole['ADFCR-8'] = { ticket_context: 'a', wish_context: 'a', same_context: true, parts: [{ part: 1, verdict: 'identisch', quote: Q8 }, { part: 2, verdict: 'identisch', quote: Q8 }], extra: [], duplicate: true };
-    strict = (prompt) => JSON.stringify(/Ticket ADFCR-9 „/.test(prompt) ? Object.assign({}, CONF, { uncovered_requirements: ['gilt nur für Österreich'], fully_covered: false }) : CONF);
-    strictCalls = 0;
-    r = run();
-    assert.strictEqual(r.overall.state, 'abgedeckt', JSON.stringify(r.overall));
-    assert.strictEqual(r.overall.confirmed.id, 'ADFCR-8');
-    assert.strictEqual(strictCalls, 2, 'höchstens zwei Kandidaten bekommen die zweite Prüfung');
-    strict = (prompt) => JSON.stringify(Object.assign({}, CONF, { uncovered_requirements: ['gilt nur für Österreich'], fully_covered: false }));
-    strictCalls = 0;
-    r = run();
-    assert.strictEqual(r.overall.state, 'teilweise', 'beide abgelehnt: kein „gibt es schon“');
-    assert.strictEqual(strictCalls, 2);
-    whole['ADFCR-8'] = { ticket_context: 'b', wish_context: 'a', same_context: false, parts: [], extra: [], duplicate: false };
-    strict = undefined;
     // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
     strict = 'kein JSON';
     r = run();

@@ -124,12 +124,6 @@ module.exports = function (test) {
     assert.strictEqual(m.recommendation.ticket, null);
   });
 
-  test('Zweite Prüfung: Maßstab gegen Alltagswörter, nur das genannte Ticket zählt', () => {
-    const m = /var RQ_COUNTER_PROMPT_ = ([\s\S]*?);\n\n/.exec(require('fs').readFileSync(__dirname + '/../src/Requirements.gs', 'utf8'));
-    const prompt = eval(m[1]);
-    assert.ok(/Alltagssprache/.test(prompt) && /nur das genannte Ticket/.test(prompt) && /nur für einen Teil/.test(prompt), 'Maßstab fehlt');
-    assert.ok(/uncovered_requirements/.test(prompt), 'Grundstruktur bleibt');
-  });
   test('UrteilGruende.gs: gibt je Teil Urteil, Grund und KI-Angabe sowie die obersten Treffer aus, ohne Tickettexte; ohne Wunsch eine klare Meldung', () => {
     const w = rankWorld(), c = w.rt.buildContainer();
     const lines = w.rt.urteilGruende_(c, 'Bitte den Lieferschein in Polen anpassen');
@@ -418,5 +412,16 @@ module.exports = function (test) {
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Development Backlog' }).state, 'geplant');
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Validation INT' }).state, 'in_umsetzung');
     assert.strictEqual(rt.implStatus_({ source: 'jira', status: 'Rejected' }).state, 'abgelehnt');
+  });
+  test('Antwort: englischer Wunsch bekommt Empfehlung und Stand auf Englisch, deutscher bleibt deutsch', () => {
+    const items = [item('Show stock per store', 'identisch', ref('ADFCR-1'), IMPL.done)];
+    const m = plain(rt.rqMatrix_(items, overall('abgedeckt', { confirmed: { id: 'ADFCR-1' }, covering: [{ id: 'ADFCR-1', source: 'jira' }] }), { hits: HITS }));
+    assert.ok(/Kein neues Ticket nötig/.test(m.recommendation.text), 'ohne Umstellung deutsch');
+    const o = overall('abgedeckt', { label: 'Duplikat von ADFCR-1: das Ticket deckt den ganzen Wunsch' });
+    rt.rqEnMatrix_(m, o);
+    assert.strictEqual(m.recommendation.text, 'Already exists in {id}. No new ticket needed.');
+    assert.strictEqual(o.label, 'Duplicate of ADFCR-1: the ticket covers the whole request');
+    assert.ok(!/[äöüß]|Ticket nötig|Vor einem neuen/.test(m.recommendation.text + o.label));
+    assert.strictEqual(rt.rqEn_('Ein Teil gibt es schon in {id}. Ein neues Ticket nur für das Fehlende anlegen und auf {id} verweisen.'), 'One part already exists in {id}. Create a new ticket only for what is missing and link to {id}.');
   });
 };
