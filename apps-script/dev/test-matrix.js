@@ -124,6 +124,12 @@ module.exports = function (test) {
     assert.strictEqual(m.recommendation.ticket, null);
   });
 
+  test('Zweite Prüfung: Maßstab gegen Alltagswörter, nur das genannte Ticket zählt', () => {
+    const m = /var RQ_COUNTER_PROMPT_ = ([\s\S]*?);\n\n/.exec(require('fs').readFileSync(__dirname + '/../src/Requirements.gs', 'utf8'));
+    const prompt = eval(m[1]);
+    assert.ok(/Alltagssprache/.test(prompt) && /nur das genannte Ticket/.test(prompt) && /nur für einen Teil/.test(prompt), 'Maßstab fehlt');
+    assert.ok(/uncovered_requirements/.test(prompt), 'Grundstruktur bleibt');
+  });
   test('UrteilGruende.gs: gibt je Teil Urteil, Grund und KI-Angabe sowie die obersten Treffer aus, ohne Tickettexte; ohne Wunsch eine klare Meldung', () => {
     const w = rankWorld(), c = w.rt.buildContainer();
     const lines = w.rt.urteilGruende_(c, 'Bitte den Lieferschein in Polen anpassen');

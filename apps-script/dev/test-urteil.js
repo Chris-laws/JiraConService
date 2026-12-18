@@ -417,6 +417,14 @@ module.exports = function (test) {
     assert.strictEqual(JSON.stringify(r.overall.whole.counter_pts.uncovered), JSON.stringify(['Gilt nur für Österreich']), 'die Punkte der zweiten Prüfung stehen für die Durchsicht bereit');
     assert.strictEqual(r.items[0].ref.id, 'ADFCR-9', 'gleicher Zusammenhang und Funktion bestätigt: Quelle bleibt als teilweise');
     assert.ok(!ctxCalls.includes('ADFCR-9'), 'Zusammenhang schon von der zweiten Prüfung geprüft: keine weitere Gegenprobe');
+    // 3a-2. nur ein Dringlichkeitswort als „nicht abgedeckt“ (QAS 18.12., R12-281): keine Anforderung, die zweite Prüfung bestätigt
+    strict = Object.assign({}, CONF, { uncovered_requirements: ['Urgently'], fully_covered: true });
+    ctxCalls = [];
+    r = run();
+    assert.strictEqual(r.overall.whole.counter, 'bestaetigt', JSON.stringify(r.overall.whole));
+    strict = Object.assign({}, CONF, { uncovered_requirements: ['Urgently', 'gilt nur für Österreich'], fully_covered: false });
+    r = run();
+    assert.strictEqual(r.overall.whole.counter, 'nicht_abgedeckt', 'eine echte Lücke neben dem Dringlichkeitswort bleibt eine Lücke');
     // 3b. die zweite Prüfung fällt aus (keine lesbare Antwort): nicht bestätigt
     strict = 'kein JSON';
     r = run();
